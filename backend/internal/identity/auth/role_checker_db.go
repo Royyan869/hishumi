@@ -292,6 +292,21 @@ func (rc *RoleCheckerDB) GetSellerSubscriptionStatus(ctx context.Context, userID
 	return status, nil
 }
 
+// SetRole validation error sentinels.
+//
+// They identify the canonical role-mutation refusals without changing their
+// existing human-readable error strings. Delivery layers use errors.Is to map
+// these refusals to the stable HTTP error contract instead of re-validating
+// role policy themselves.
+var (
+	// ErrInvalidRole is returned when SetRole receives a role outside the
+	// canonical vocabulary {user, admin}.
+	ErrInvalidRole = errors.New("invalid role")
+	// ErrSelfEscalation is returned when a caller attempts to assign the
+	// canonical admin role to themselves.
+	ErrSelfEscalation = errors.New("self-escalation blocked")
+)
+
 // SetRole updates the user's role in the database.
 // This is used by admin operations to promote/demote users.
 // The callerID is logged for audit purposes.
@@ -305,7 +320,7 @@ func (rc *RoleCheckerDB) SetRole(ctx context.Context, callerID uuid.UUID, userID
 	}
 
 	if !validRoles[role] {
-		return fmt.Errorf("invalid role: %s", role)
+		return fmt.Errorf("%w: %s", ErrInvalidRole, role)
 	}
 
 	// SLICE 5: No self-escalation guard in service layer
@@ -313,7 +328,7 @@ func (rc *RoleCheckerDB) SetRole(ctx context.Context, callerID uuid.UUID, userID
 	// This is a safety boundary in case handler check is bypassed
 	if callerID == userID {
 		if role == capabilityEntity.AdminRole {
-			return fmt.Errorf("self-escalation blocked: cannot assign elevated role to self")
+			return fmt.Errorf("%w: cannot assign elevated role to self", ErrSelfEscalation)
 		}
 	}
 

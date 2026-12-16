@@ -11,26 +11,6 @@ export function SiteHeader() {
         <Link href="/" className="flex items-center gap-2" aria-label="HiShumi beranda">
           <BrandLogo />
         </Link>
-        <nav aria-label="Navigasi utama" className="hidden items-center gap-4 sm:flex">
-          <Link
-            href="/for-sale"
-            className="text-sm font-medium text-ink-variant transition hover:text-ink"
-          >
-            For Sale
-          </Link>
-          <Link
-            href="/auction"
-            className="text-sm font-medium text-ink-variant transition hover:text-ink"
-          >
-            Lelang
-          </Link>
-          <Link
-            href="/post"
-            className="text-sm font-medium text-ink-variant transition hover:text-ink"
-          >
-            Post
-          </Link>
-        </nav>
         <div className="ml-auto">
           <SearchLauncher />
         </div>

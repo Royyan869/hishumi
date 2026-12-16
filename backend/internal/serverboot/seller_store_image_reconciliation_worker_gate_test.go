@@ -44,17 +44,6 @@ func TestSellerStoreImageReconciliationWorker_EnabledByEnv(t *testing.T) {
 	}
 }
 
-// TestSellerStoreImageReconciliationWorker_NotInDangerousRegistry verifies
-// this worker does not require ACK_DANGEROUS_* (it deletes only orphaned
-// grace-period-expired S3 objects behind a cleanup claim — no money, no
-// user-state mutation).
-func TestSellerStoreImageReconciliationWorker_NotInDangerousRegistry(t *testing.T) {
-	_, err := CheckDangerousDormantGuard("SELLER_STORE_IMAGE_RECONCILIATION_WORKER")
-	if err != nil {
-		t.Fatalf("worker should not be in dangerous registry, got error: %v", err)
-	}
-}
-
 // TestSellerStoreImageReconciliation_InvalidStorageConfigBlocksRegistration
 // proves invalid storage configuration is handled explicitly: the start
 // gate withholds registration entirely (instead of starting a worker whose

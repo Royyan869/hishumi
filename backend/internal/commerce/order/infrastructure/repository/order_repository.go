@@ -983,8 +983,8 @@ func (r *OrderRepository) UpdateStatusTx(
 }
 
 // UpdatePaymentSelectionTx persists the already-calculated buyer-facing order
-// projections once CorePaymentHandler.CreatePayment has resolved the payment
-// method and fee. The handler computes the canonical payment values first;
+// projections once the canonical payment initiation service has resolved the
+// payment method and fee. The service computes the canonical payment values first;
 // this repository method only stores the projection rows for
 // service_fee_amount and total_payable_amount.
 //

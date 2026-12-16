@@ -786,7 +786,7 @@ func SetupRoutes(
 			// DUAL PROTECTION: RequireAdminMiddleware (existing) + RequireCapability (new)
 			adminRoutes.PUT("/users/:id/role",
 				middleware.RequireCapability("governance.role.assign"),
-				deps.UserHandler.SetRole)
+				deps.RoleHandler.SetRole)
 
 			// Current admin identity (used by admin web on startup)
 			adminRoutes.GET("/me", deps.AdminHandler.GetAdminMe)

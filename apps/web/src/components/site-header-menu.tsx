@@ -1,13 +1,25 @@
 'use client';
 
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 
 const NAV_LINKS = [
+  { href: '/', label: 'Beranda' },
   { href: '/for-sale', label: 'For Sale' },
   { href: '/auction', label: 'Lelang' },
-  { href: '/post', label: 'Post' },
+  { href: '/post', label: 'Komunitas' },
+  { href: '/support', label: 'Pusat Bantuan' },
 ] as const;
+
+type NavHref = (typeof NAV_LINKS)[number]['href'];
+
+function isActiveRoute(href: NavHref, pathname: string): boolean {
+  const current = pathname.replace(/\/+$/, '') || '/';
+  if (href === '/') return current === '/';
+  if (href === '/support') return current === '/support';
+  return current === href || current.startsWith(`${href}/`);
+}
 
 function HamburgerIcon() {
   return (
@@ -35,15 +47,29 @@ function CloseIcon() {
 }
 
 /**
- * Mobile-only navigation menu (<sm). The desktop nav in SiteHeader always
- * stays in the SSR HTML; this panel renders only on interaction, so it adds
- * no server-rendered weight for sm+ viewports.
+ * Sole primary navigation menu in the Topbar, available at every breakpoint.
+ * The panel is a dropdown anchored under the sticky header (never a modal or
+ * full-screen drawer).
  *
- * Closes on: link tap, Escape, or pointer down outside the component.
+ * Closes on: link selection, Escape, pointer down outside the component, or
+ * any route change (including browser back/forward via `usePathname`).
  */
 export function SiteHeaderMenu() {
-  const [open, setOpen] = useState(false);
+  const pathname = usePathname() ?? '/';
+  const [menu, setMenu] = useState({ pathname, open: false });
   const rootRef = useRef<HTMLDivElement>(null);
+
+  // Close and reset on any route change, including browser back/forward.
+  // Adjusting state during render is React's documented pattern for resetting
+  // state when a value (here: pathname) changes.
+  if (menu.pathname !== pathname) {
+    setMenu({ pathname, open: false });
+  }
+  const open = menu.open;
+
+  function close() {
+    setMenu((current) => ({ ...current, open: false }));
+  }
 
   useEffect(() => {
     if (!open) {
@@ -51,12 +77,12 @@ export function SiteHeaderMenu() {
     }
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
-        setOpen(false);
+        close();
       }
     }
     function onPointerDown(event: PointerEvent) {
       if (!rootRef.current?.contains(event.target as Node)) {
-        setOpen(false);
+        close();
       }
     }
     document.addEventListener('keydown', onKeyDown);
@@ -68,34 +94,42 @@ export function SiteHeaderMenu() {
   }, [open]);
 
   return (
-    <div ref={rootRef} className="sm:hidden">
+    <div ref={rootRef}>
       <button
         type="button"
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => setMenu((current) => ({ pathname, open: !current.open }))}
         aria-label={open ? 'Tutup menu navigasi' : 'Buka menu navigasi'}
         aria-expanded={open}
-        aria-controls="mobile-nav-panel"
+        aria-controls="site-nav-panel"
         className="inline-flex h-10 w-10 items-center justify-center rounded-button text-ink transition hover:bg-surface-variant"
       >
         {open ? <CloseIcon /> : <HamburgerIcon />}
       </button>
       {open ? (
         <nav
-          id="mobile-nav-panel"
-          aria-label="Navigasi utama mobile"
-          className="absolute inset-x-0 top-full animate-fade-in border-b border-outline-variant bg-surface"
+          id="site-nav-panel"
+          aria-label="Navigasi utama"
+          className="absolute inset-x-0 top-full z-50 max-h-[calc(100dvh-3.5rem)] animate-fade-in overflow-y-auto border-b border-outline-variant bg-surface shadow-xl"
         >
           <div className="mx-auto flex w-full max-w-content flex-col gap-1 px-4 py-3 sm:px-6">
-            {NAV_LINKS.map((link) => (
-              <Link
-                key={link.href}
-                href={link.href}
-                onClick={() => setOpen(false)}
-                className="rounded-button px-3 py-3 text-base font-medium text-ink-variant transition hover:bg-surface-variant hover:text-ink"
-              >
-                {link.label}
-              </Link>
-            ))}
+            {NAV_LINKS.map((link) => {
+              const active = isActiveRoute(link.href, pathname);
+              return (
+                <Link
+                  key={link.href}
+                  href={link.href}
+                  onClick={close}
+                  aria-current={active ? 'page' : undefined}
+                  className={`rounded-button px-3 py-3 text-base font-medium transition ${
+                    active
+                      ? 'bg-surface-variant font-semibold text-ink'
+                      : 'text-ink-variant hover:bg-surface-variant hover:text-ink'
+                  }`}
+                >
+                  {link.label}
+                </Link>
+              );
+            })}
           </div>
         </nav>
       ) : null}

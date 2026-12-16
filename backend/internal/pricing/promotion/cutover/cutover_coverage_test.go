@@ -48,7 +48,7 @@ func TestFreezeGuardCoverage_AllWritersGuarded(t *testing.T) {
 		"backend/internal/pricing/promotion/delivery/application/delivery_service.go",
 		"backend/internal/pricing/promotion/delivery/application/qualification_service.go",
 		"backend/internal/pricing/promotion/delivery/application/measurement.go",
-		"backend/internal/serverboot/payment_billing_intent.go",
+		"backend/internal/finance/billing/application/billing_payment_initiation_service.go",
 		"backend/internal/finance/billing/application/billing_settlement.go",
 		"backend/internal/integration/payment/application/payment_webhook.go",
 		"backend/internal/worker/payment_discovery_worker.go",

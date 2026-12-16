@@ -117,7 +117,7 @@ export function PostFeedCard({ item }: { item: PostFeedCardItem }) {
           </div>
           {isRepost ? (
             <span className="inline-flex shrink-0 items-center rounded-badge border border-outline-variant bg-surface-variant px-2 py-0.5 text-xs text-ink-variant">
-              Repost
+              Posting ulang
             </span>
           ) : null}
         </div>
@@ -129,7 +129,7 @@ export function PostFeedCard({ item }: { item: PostFeedCardItem }) {
             {caption}
           </p>
         ) : (
-          <p className="text-sm text-ink-variant">Post tanpa teks</p>
+          <p className="text-sm text-ink-variant">Postingan tanpa teks</p>
         )}
         {image ? (
           // NOTE: intentionally NOT <CardImage>. The commerce CardImage is a
@@ -143,7 +143,7 @@ export function PostFeedCard({ item }: { item: PostFeedCardItem }) {
           <span className="block aspect-[4/5] w-full overflow-hidden rounded-button border border-outline-variant bg-surface-variant">
             <img
               src={image}
-              alt={caption ?? 'Post HiShumi'}
+              alt={caption ?? 'Postingan HiShumi'}
               loading="lazy"
               decoding="async"
               className="h-full w-full object-cover"
@@ -162,7 +162,7 @@ export function PostFeedCard({ item }: { item: PostFeedCardItem }) {
 
       <Link
         href={`/post/${item.id}`}
-        aria-label={`Lihat post${authorName ? ` oleh ${authorName}` : ''}`}
+        aria-label={`Lihat postingan${authorName ? ` oleh ${authorName}` : ''}`}
         className="absolute inset-0 z-0 rounded-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-primary"
       />
     </article>

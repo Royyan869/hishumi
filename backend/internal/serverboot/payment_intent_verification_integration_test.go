@@ -20,10 +20,13 @@ import (
 	orderentity "github.com/hishumi/backend/internal/commerce/order/entity"
 	orderrepo "github.com/hishumi/backend/internal/commerce/order/infrastructure/repository"
 	paymentmethodrepo "github.com/hishumi/backend/internal/commerce/paymentmethod/infrastructure/repository"
+	billingapp "github.com/hishumi/backend/internal/finance/billing/application"
 	billingrepo "github.com/hishumi/backend/internal/finance/billing/infrastructure/repository"
 	paymentapp "github.com/hishumi/backend/internal/integration/payment/application"
 	paymentrepo "github.com/hishumi/backend/internal/integration/payment/infrastructure/repository"
+	paymenthttp "github.com/hishumi/backend/internal/integration/payment/delivery/http"
 	"github.com/hishumi/backend/internal/platform/logger"
+	contractapp "github.com/hishumi/backend/internal/pricing/promotion/contract/application"
 	pricingtokenentity "github.com/hishumi/backend/internal/pricing/token/entity"
 	pricingtokeninfrepo "github.com/hishumi/backend/internal/pricing/token/infrastructure/repository"
 	"github.com/hishumi/backend/pkg/database"
@@ -49,9 +52,13 @@ type paymentIntentHarness struct {
 	pricingTokenService interface {
 		GetSnapshot(ctx context.Context, tx db.Tx, token uuid.UUID) (*pricingtokenentity.PricingToken, error)
 	}
-	handler  *CorePaymentHandler
-	buyerID  uuid.UUID
-	sellerID uuid.UUID
+	billingPaymentInitiation *billingapp.BillingPaymentInitiationService
+	initiation               *paymentapp.PaymentInitiationService
+	query                    *paymentapp.PaymentQueryService
+	log                      *logger.Logger
+	handler                  *paymenthttp.PaymentHandler
+	buyerID                  uuid.UUID
+	sellerID                 uuid.UUID
 }
 
 type paymentSnapshot struct {
@@ -175,33 +182,66 @@ func newPaymentIntentHarness(t *testing.T, gateway paymentapp.SnapGateway) *paym
 	err = insertPaymentIntentUsers(ctx, tdb, buyerID, sellerID)
 	require.NoError(t, err)
 
-	appDB := database.NewFromPgx(db.NewFromPool(tdb.Pool()))
+	pgxDB := db.NewFromPool(tdb.Pool())
+	appDB := database.NewFromPgx(pgxDB)
 	log, err := logger.New("error", "json", "stdout")
 	require.NoError(t, err)
 
-	h := &CorePaymentHandler{
-		db:                  appDB,
-		paymentRepo:         paymentRepo,
-		orderRepo:           orderRepo,
-		billingRepo:         billingRepo,
-		paymentMethodRepo:   paymentMethodRepo,
-		pricingTokenService: &testPricingTokenSnapshotReader{tdb: tdb},
-		snapService:         paymentapp.NewSnapService(gateway, ""),
-		log:                 log,
-	}
+	contractService := contractapp.NewPromotionContractService(pgxDB, nil, nil, nil, nil)
+	billingPaymentInitiation := billingapp.NewBillingPaymentInitiationService(appDB, billingRepo, paymentRepo, contractService)
+	pricingTokenReader := &testPricingTokenSnapshotReader{tdb: tdb}
+	initiation := paymentapp.NewPaymentInitiationService(
+		appDB,
+		paymentRepo,
+		nil,
+		billingPaymentInitiation,
+		orderRepo,
+		paymentMethodRepo,
+		pricingTokenReader,
+		paymentapp.NewSnapService(gateway, ""),
+		log,
+	)
+	query := paymentapp.NewPaymentQueryService(
+		appDB,
+		paymentRepo,
+		orderRepo,
+		paymentMethodRepo,
+		pricingTokenReader,
+		nil,
+		log,
+	)
 
 	return &paymentIntentHarness{
-		tdb:                 tdb,
-		appDB:               appDB,
-		orderRepo:           orderRepo,
-		paymentRepo:         paymentRepo,
-		billingRepo:         billingRepo,
-		paymentMethodRepo:   paymentMethodRepo,
-		pricingTokenService: &testPricingTokenSnapshotReader{tdb: tdb},
-		handler:             h,
-		buyerID:             buyerID,
-		sellerID:            sellerID,
+		tdb:                      tdb,
+		appDB:                    appDB,
+		orderRepo:                orderRepo,
+		paymentRepo:              paymentRepo,
+		billingRepo:              billingRepo,
+		paymentMethodRepo:        paymentMethodRepo,
+		pricingTokenService:      pricingTokenReader,
+		billingPaymentInitiation: billingPaymentInitiation,
+		initiation:               initiation,
+		query:                    query,
+		log:                      log,
+		handler:                  paymenthttp.NewPaymentHandler(initiation, query, log),
+		buyerID:                  buyerID,
+		sellerID:                 sellerID,
 	}
+}
+
+func (h *paymentIntentHarness) setSnapGateway(gateway paymentapp.SnapGateway) {
+	h.initiation = paymentapp.NewPaymentInitiationService(
+		h.appDB,
+		h.paymentRepo,
+		nil,
+		h.billingPaymentInitiation,
+		h.orderRepo,
+		h.paymentMethodRepo,
+		h.pricingTokenService,
+		paymentapp.NewSnapService(gateway, ""),
+		h.log,
+	)
+	h.handler = paymenthttp.NewPaymentHandler(h.initiation, h.query, h.log)
 }
 
 func seedCanonicalPaymentMethods(ctx context.Context, tdb *testdb.TestDB) error {
@@ -540,7 +580,7 @@ func TestCreatePayment_BasicFlowAndPreviewAuthority(t *testing.T) {
 		return nil
 	}
 	successGateway.response = &midtrans.SnapResponse{Token: "tok-success", RedirectURL: "https://midtrans.example/redirect"}
-	h.handler.snapService = paymentapp.NewSnapService(successGateway, "")
+	h.setSnapGateway(successGateway)
 
 	resp := h.runCreatePayment(t, paymentOrderID, "bank_transfer")
 	require.NoError(t, err)

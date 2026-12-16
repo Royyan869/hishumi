@@ -297,7 +297,7 @@ test('active feed author links to the canonical public profile', async () => {
 test('repost renders the wire marker only, never an invented attribution', async () => {
   const { html } = await get('/post');
   const text = visibleText(html);
-  assert.match(text, /Repost/, 'the wire repost marker is shown');
+  assert.match(text, /Posting ulang/, 'the wire repost marker is shown');
   assert.ok(!text.includes(ORIG_AUTHOR_ID), 'original author id is never displayed');
   assert.ok(
     !html.includes(`href="/profile/${ORIG_AUTHOR_ID}"`),
@@ -346,10 +346,10 @@ test('API failure -> failure state, never an empty feed', async () => {
   // generateMetadata (the error boundary owns the body, so only the title is
   // asserted here).
   const title = (html.match(/<title>([^<]*)<\/title>/) ?? [])[1] ?? '';
-  assert.match(title, /Gagal memuat post/);
+  assert.match(title, /Gagal memuat postingan komunitas/);
   assert.doesNotMatch(
     visibleText(html),
-    /Belum ada post publik/,
+    /Belum ada postingan komunitas publik/,
     'a failure is not an empty list',
   );
 });
@@ -361,7 +361,7 @@ test('invalid cursor -> honest invalid-link note with a way back', async () => {
   assert.ok(html.includes('href="/post"'), 'a way back to the feed exists');
   assert.doesNotMatch(
     visibleText(html),
-    /Belum ada post publik/,
+    /Belum ada postingan komunitas publik/,
     'an invalid cursor is not an empty feed',
   );
 });
@@ -370,7 +370,7 @@ test('empty feed -> 200 with the honest empty state and no item links', async ()
   state.empty = true;
   const { status, html } = await get('/post');
   assert.equal(status, 200);
-  assert.match(visibleText(html), /Belum ada post publik/);
+  assert.match(visibleText(html), /Belum ada postingan komunitas publik/);
   assert.ok(!html.includes('href="/post/'), 'no item is invented');
   assert.doesNotMatch(html, /href="\/post\?cursor=/, 'no pagination control on an empty feed');
 });
@@ -396,8 +396,8 @@ test('sidebar carries only approved navigation', async () => {
 
 test('header links to /post and the shared banner appears exactly once', async () => {
   const { html } = await get('/post');
-  assert.ok(html.includes('href="/post"'), 'header links to the Post index');
-  assert.match(html, />Post</, 'the header link text is Post');
+  assert.ok(html.includes('href="/post"'), 'header links to the Komunitas index');
+  assert.match(html, />Komunitas</, 'the header link text is Komunitas');
   const banners = html.match(/aria-label="Promosi aplikasi HiShumi"/g) ?? [];
   assert.equal(banners.length, 1, 'exactly one shared banner per page');
   assert.match(

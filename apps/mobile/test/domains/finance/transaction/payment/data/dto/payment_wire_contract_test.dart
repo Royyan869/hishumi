@@ -14,8 +14,8 @@ import 'package:hishumi/shared/services/logger_service.dart';
 /// CROSS-LANGUAGE PAYMENT WIRE CONTRACT PROOF (Dart half).
 ///
 /// Single source of truth: test/fixtures/payment_wire_contract.json.
-/// The Go half (backend/internal/serverboot/payment_wire_contract_test.go)
-/// proves the canonical handler (CorePaymentHandler.CreatePayment /
+/// The Go half (backend/internal/integration/payment/delivery/http/payment_wire_contract_test.go)
+/// proves the canonical handler (PaymentHandler.CreatePayment /
 /// GetPayment) emits exactly the keys declared in that fixture. This half
 /// proves the mobile parsers consume exactly those keys — through the REAL
 /// datasource and repository, not through a hand-rolled map.

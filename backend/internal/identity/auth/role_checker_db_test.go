@@ -2,16 +2,17 @@
 //
 // SCOPE: these tests pin the CURRENT production contract of
 // RoleCheckerDB.SetRole (internal/identity/auth/role_checker_db.go). Production
-// signals rejection with fmt.Errorf message contracts, not sentinel error
-// types, so the assertions below verify the exact messages the production
-// method returns.
+// wraps the exported ErrInvalidRole/ErrSelfEscalation sentinels so delivery
+// layers can map refusals with errors.Is while the exact human-readable error
+// strings remain stable; the assertions below verify both contracts.
 //
 // SCOPE BOUNDARY: RoleCheckerDB.SetRole does NOT itself check the
 // governance.role.assign capability. That capability gate lives at the
-// route/handler boundary (RequireCapability + CoreUserHandler.SetRole). These
-// tests therefore exercise only the two role-write guards that really live
-// inside the production method — role-vocabulary validation and the
-// self-escalation guard — both of which return before any database access.
+// route/handler boundary (RequireCapability + platform/admin HTTP
+// RoleHandler.SetRole). These tests therefore exercise only the two role-write
+// guards that really live inside the production method — role-vocabulary
+// validation and the self-escalation guard — both of which return before any
+// database access.
 package auth
 
 import (
@@ -55,6 +56,7 @@ func TestRoleCheckerDB_SetRole_InvalidRoleRejected(t *testing.T) {
 		t.Run("role_"+name, func(t *testing.T) {
 			err := checker.SetRole(context.Background(), callerID, targetID, invalidRole)
 			require.Error(t, err, "a role outside {user, admin} must be rejected")
+			assert.ErrorIs(t, err, ErrInvalidRole)
 			assert.Equal(t, "invalid role: "+invalidRole, err.Error())
 		})
 	}
@@ -72,6 +74,7 @@ func TestRoleCheckerDB_SetRole_SelfEscalationBlocked(t *testing.T) {
 
 	err := checker.SetRole(context.Background(), selfID, selfID, capabilityEntity.AdminRole)
 	require.Error(t, err, "assigning the admin role to self must be blocked")
+	assert.ErrorIs(t, err, ErrSelfEscalation)
 	assert.Equal(t, "self-escalation blocked: cannot assign elevated role to self", err.Error())
 }
 

@@ -1,6 +1,6 @@
 # HiShumi Central Architecture Issue Registry
 
-**Status:** ACTIVE / Phase 2 - Backend Assessment 02: ARC-BE-002 CLOSED and locked; other backend findings remain IDENTIFIED.
+**Status:** ACTIVE / Phase 2 - Backend Assessment 02: ARC-BE-002 and ARC-BE-005 CLOSED and locked; ARC-BE-001, ARC-BE-003, and ARC-BE-004 remain IDENTIFIED.
 **Authority:** Subordinate to `cara-kerja.md`, `GUIDE_CLEANUP.md`, `HISHUMI_CLEANUP_FIRST.md`, and governed by `docs/engineering/ARCHITECTURE_HEALTH_PROGRAM.md`.
 **Rule:** An identified issue is not automatically a confirmed architectural defect. Never fabricate findings or counts.
 
@@ -54,9 +54,9 @@ Side transitions: any non-closed state → `DEFERRED` (with reason) or → `UNRE
 | ARC-BE-002 | Worker start/stop lifecycle split between two manual lists and drifted | Backend | DUPLICATED | P2 | CLOSED |
 | ARC-BE-003 | Dead shipping stub service and stub repositories in dependencies.go | Backend | OBSOLETE | P3 | IDENTIFIED |
 | ARC-BE-004 | Dependencies struct exposes fields with zero readers | Backend | OBSOLETE | P3 | IDENTIFIED |
-| ARC-BE-005 | Dangerous-dormant worker guard is unbound in production (empty registry, no caller) | Backend | OBSOLETE | P2 | IDENTIFIED |
+| ARC-BE-005 | Dangerous-dormant worker guard is unbound in production (empty registry, no caller) | Backend | OBSOLETE | P2 | CLOSED |
 
-Counters (factual, 2026-12-17): identified = 4, confirmed = 0, closed = 1, deferred = 0, unresolved = 0.
+Counters (factual, 2026-12-17): identified = 3, confirmed = 0, closed = 2, deferred = 0, unresolved = 0.
 
 ---
 
@@ -136,7 +136,7 @@ Counters (factual, 2026-12-17): identified = 4, confirmed = 0, closed = 1, defer
 - **Category (anti-pattern):** Dead Code / Zombie Code (unwired safety scaffold)
 - **Classification:** OBSOLETE
 - **Severity:** P2 (operational/engineering debt: a guard described as preventing dangerous worker enablement has no production invocation; no dangerous workers currently registered so no active failure proven)
-- **Status:** IDENTIFIED
+- **Status:** CLOSED (obsolete guard removed; implementation and verification accepted by ChatGPT; closure recorded 2026-12-17)
 - **Evidence:** `dangerousDormantWorkers = map[string]string{}` is empty (`dependencies.go:508`); `CheckDangerousDormantGuard` (`:514-528`) and `dangerousDormantGuard` (`:532-547`) are defined with comment "production callers should use dangerousDormantGuard" (`:512-513`). Repository-wide search: `dangerousDormantGuard(` appears only as its definition (`:532`); `CheckDangerousDormantGuard(` appears only in its definition (`:514`), its own body call (`:533`), and `*_test.go` files (`dangerous_dormant_guard_test.go:18,26,39,53,74,84`, `auction_worker_gate_test.go:111`, `reconciliation_worker_gate_test.go:47`, `seller_store_image_reconciliation_worker_gate_test.go:52`). No production startup/wiring call site invokes either function. Producer: `dependencies.go`; consumer: tests only. Ownership: `serverboot` carries a guard mechanism that is not connected to worker registration/enablement.
 - **Root cause:** UNKNOWN — investigating (guard may have been intentionally kept for a future dangerous worker per comment `:502-507`, but no hook exists in `InitServices`/`workerEnabled` that would invoke it even if an entry were added)
 - **Impact:** The documented safeguard cannot fire for any worker at runtime; reading the code/comments implies protection that is not wired. No active dangerous-dormant worker entry exists today, so no current runtime failure proven. Dead safety scaffolding adds maintenance/authority confusion.
@@ -145,7 +145,7 @@ Counters (factual, 2026-12-17): identified = 4, confirmed = 0, closed = 1, defer
 - **Dependencies:** None
 - **Related issues:** ARC-BE-002 (worker enablement/lifecycle authority)
 - **Owner decision required:** NO
-- **Closure evidence:** (empty — IDENTIFIED)
+- **Closure evidence:** Implemented and accepted 2026-12-17: removed obsolete `dangerousDormantWorkers`, `CheckDangerousDormantGuard`, `dangerousDormantGuard`, and their dedicated comments from `backend/internal/serverboot/dependencies.go`; deleted `backend/internal/serverboot/dangerous_dormant_guard_test.go`; removed the dead "not in dangerous registry" assertions from `backend/internal/serverboot/auction_worker_gate_test.go`, `reconciliation_worker_gate_test.go`, and `seller_store_image_reconciliation_worker_gate_test.go`; corrected `backend/.env.example` to remove obsolete explicit-ACK/two-key documentation while retaining the valid `DISABLE_*` worker gates. Validation: targeted serverboot worker-gate tests PASS (18 tests); `go test ./internal/serverboot -count=1` PASS; `go build ./cmd/core_server ./cmd/corpus_driver` PASS; `go list ./...` PASS; residue search for guard symbols and obsolete ACK/two-key claims returned zero matches in backend code/config; `git diff --check` PASS (only existing CRLF warnings). Worker activation, lifecycle, and business behavior unchanged. Final decision: CLOSED — obsolete guard removed.
 
 ### Template
 

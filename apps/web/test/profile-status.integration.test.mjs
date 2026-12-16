@@ -598,7 +598,7 @@ test('seller profile -> localized tabs and Tentang content follow the public pro
   assert.match(visibleText(html), /3/);
 
   assert.match(html, /<button[^>]*aria-selected="true"[^>]*>Koleksi<\/button>/);
-  assert.match(html, /<button[^>]*aria-selected="false"[^>]*>Post<\/button>/);
+  assert.match(html, /<button[^>]*aria-selected="false"[^>]*>Postingan<\/button>/);
   assert.match(html, />Ulasan<\/button>/);
   assert.match(html, />Tentang<\/button>/);
   assert.equal((html.match(/<button[^>]*role="tab"/g) ?? []).length, 8);
@@ -653,7 +653,7 @@ test('profile cover: confirmed missing renders the official default', async () =
 test('non-seller profile -> Post and Tentang tabs are rendered, with Post selected', async () => {
   const { status, html } = await profilePage(ACTIVE_ID);
   assert.equal(status, 200);
-  assert.match(html, /<button[^>]*aria-selected="true"[^>]*>Post<\/button>/);
+  assert.match(html, /<button[^>]*aria-selected="true"[^>]*>Postingan<\/button>/);
   assert.match(html, />Tentang<\/button>/);
   assert.equal((html.match(/<button[^>]*role="tab"/g) ?? []).length, 3);
   assert.doesNotMatch(html, />Koleksi</);
@@ -829,7 +829,7 @@ test('profile without content -> honest empty state, no fabricated cards', async
   const { status, html } = await profilePage(EMPTY_ID);
   assert.equal(status, 200);
   const text = visibleText(html);
-  assert.match(text, /Belum ada post\./);
+  assert.match(text, /Belum ada postingan\./);
   assert.ok(!html.includes('href="/post/'), 'no content card is invented');
   assert.ok(!text.includes('Koi pertama saya'), 'no content leaked from another profile');
 });
@@ -839,8 +839,8 @@ test('content-list failure -> profile still 200 with identity + inline note, no 
   assert.equal(status, 200, 'a content-list failure must not change the profile status');
   const text = visibleText(html);
   assert.match(text, /@failposts/, 'the profile identity still renders');
-  assert.match(text, /Post tidak dapat dimuat saat ini/, 'inline failure note is shown');
-  assert.ok(!text.includes('Belum ada post'), 'a failure is not an empty list');
+  assert.match(text, /Postingan tidak dapat dimuat saat ini/, 'inline failure note is shown');
+  assert.ok(!text.includes('Belum ada postingan'), 'a failure is not an empty list');
   assert.ok(!html.includes('href="/post/'), 'no content card is invented on failure');
 });
 

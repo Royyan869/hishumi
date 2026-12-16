@@ -1,5 +1,5 @@
 {
-  "_authority": "backend/internal/serverboot/dependencies.go — CorePaymentHandler.CreatePayment / GetPayment gin.H responses. This file is the SINGLE cross-language definition of the payment wire contract: the Go test backend/internal/serverboot/payment_wire_contract_test.go proves the canonical handler emits exactly these keys, and the Dart test apps/mobile/test/domains/finance/transaction/payment/data/dto/payment_wire_contract_test.dart proves the mobile parsers consume them. Do not duplicate this shape anywhere else.",
+  "_authority": "backend/internal/integration/payment/delivery/http/payment_handler.go — PaymentHandler.CreatePayment / GetPayment gin.H responses. This file is the SINGLE cross-language definition of the payment wire contract: the Go test backend/internal/integration/payment/delivery/http/payment_wire_contract_test.go proves the canonical handler emits exactly these keys, and the Dart test apps/mobile/test/domains/finance/transaction/payment/data/dto/payment_wire_contract_test.dart proves the mobile parsers consume them. Do not duplicate this shape anywhere else.",
 
   "create_payment_request": {
     "order_id": "5c1e2f3a-4b5c-4d6e-8f90-1a2b3c4d5e6f",
@@ -8,7 +8,7 @@
   },
 
   "create_payment": {
-    "handler": "func (h *CorePaymentHandler) CreatePayment(",
+    "handler": "func (h *PaymentHandler) CreatePayment(",
     "forbidden_response_keys": ["id", "amount", "currency", "net_amount", "total_amount", "base_amount"],
     "response": {
       "payment_id": "9f6f0b0a-1d2e-4c3b-8a4f-2b7c1e5d6a90",
@@ -25,7 +25,7 @@
   },
 
   "list_payment_methods": {
-    "handler": "func (h *CorePaymentHandler) ListPaymentMethods(",
+    "handler": "func (h *PaymentHandler) ListPaymentMethods(",
     "forbidden_response_keys": ["buyer_funded_base_amount", "total_amount", "net_amount"],
     "response": {
       "order_id": "5c1e2f3a-4b5c-4d6e-8f90-1a2b3c4d5e6f",
@@ -43,7 +43,7 @@
   },
 
   "get_payment": {
-    "handler": "func (h *CorePaymentHandler) GetPayment(",
+    "handler": "func (h *PaymentHandler) GetPayment(",
     "forbidden_response_keys": ["net_amount", "midtrans_status", "buyer_payment_fee_amount"],
     "response": {
       "id": "9f6f0b0a-1d2e-4c3b-8a4f-2b7c1e5d6a90",

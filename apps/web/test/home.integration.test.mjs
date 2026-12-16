@@ -381,7 +381,7 @@ test('empty lists -> 200 with honest empty states and no dummy items', async () 
   const text = visibleText(html);
   assert.match(text, /Belum ada produk For Sale/);
   assert.match(text, /Belum ada lelang/);
-  assert.doesNotMatch(text, /Belum ada post publik|Daftar post tidak dapat dimuat/);
+  assert.doesNotMatch(text, /Belum ada postingan komunitas publik|Daftar postingan tidak dapat dimuat/);
   assert.ok(!html.includes('href="/for-sale/'), 'no For Sale item when the list is empty');
   assert.ok(!html.includes('href="/auction/'), 'no Auction item when the list is empty');
   assert.ok(!html.includes('href="/post/'), 'no Post item on Homepage');
@@ -425,7 +425,7 @@ test('all sections fail -> 200 with three error notes (no crash, no fake 404)', 
   const text = visibleText(html);
   assert.match(text, /Daftar For Sale tidak dapat dimuat/);
   assert.match(text, /Daftar lelang tidak dapat dimuat/);
-  assert.doesNotMatch(text, /Daftar post tidak dapat dimuat|Belum ada post publik/);
+  assert.doesNotMatch(text, /Daftar postingan tidak dapat dimuat|Belum ada postingan komunitas publik/);
 });
 
 // ── Read-only boundary ──────────────────────────────────────────────────────
@@ -469,7 +469,7 @@ test('Home introduces the brand pillars with honest links only (public domain in
   // fabricated stats, rankings, or testimonials.
   assert.match(text, /Jelajahi HiShumi/);
   assert.match(text, /For Sale/);
-  assert.match(text, /Auction/);
+  assert.match(text, /Lelang/);
   assert.match(text, /Komunitas/);
   assert.doesNotMatch(text, /testimoni/i, 'no fabricated testimonials');
   assert.doesNotMatch(text, /peringkat/i, 'no fabricated rankings');

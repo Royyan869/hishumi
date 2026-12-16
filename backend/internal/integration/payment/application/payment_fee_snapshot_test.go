@@ -1,4 +1,4 @@
-package serverboot
+package application
 
 import (
 	"errors"
@@ -106,8 +106,8 @@ func TestResolveOrderPaymentAmounts_InvalidBoundSnapshotFailsClosed(t *testing.T
 	method := snapshotTestMethod(code, paymentmethodentity.FeeTypeFlat, 4_000, 0)
 
 	_, err := resolveOrderPaymentAmounts(order, method)
-	if !errors.Is(err, errOrderPaymentSnapshotInvalid) {
-		t.Fatalf("error = %v, want errOrderPaymentSnapshotInvalid", err)
+	if !errors.Is(err, ErrOrderPaymentSnapshotInvalid) {
+		t.Fatalf("error = %v, want ErrOrderPaymentSnapshotInvalid", err)
 	}
 }
 
@@ -134,8 +134,8 @@ func TestResolveOrderPaymentAmounts_MissingBaseFailsClosed(t *testing.T) {
 	method := snapshotTestMethod(code, paymentmethodentity.FeeTypeFlat, 4_000, 0)
 
 	_, err := resolveOrderPaymentAmounts(order, method)
-	if !errors.Is(err, errOrderPaymentSnapshotInvalid) {
-		t.Fatalf("error = %v, want errOrderPaymentSnapshotInvalid", err)
+	if !errors.Is(err, ErrOrderPaymentSnapshotInvalid) {
+		t.Fatalf("error = %v, want ErrOrderPaymentSnapshotInvalid", err)
 	}
 }
 
@@ -143,7 +143,7 @@ func TestResolveOrderPaymentAmounts_MissingBaseFailsClosed(t *testing.T) {
 // forgets the BoundSnapshot branch, a bound order's fee/total can never be
 // overwritten. Only an unbound order may be bound.
 func TestUpdatePaymentSelectionTx_OnlyBindsUnboundOrders(t *testing.T) {
-	src, err := os.ReadFile("../commerce/order/infrastructure/repository/order_repository.go")
+	src, err := os.ReadFile("../../../commerce/order/infrastructure/repository/order_repository.go")
 	if err != nil {
 		t.Fatalf("read order repository: %v", err)
 	}
@@ -168,9 +168,9 @@ func TestUpdatePaymentSelectionTx_OnlyBindsUnboundOrders(t *testing.T) {
 }
 
 func TestCreatePayment_SkipsSnapshotWriteForBoundOrders(t *testing.T) {
-	src, err := os.ReadFile("dependencies.go")
+	src, err := os.ReadFile("payment_initiation_service.go")
 	if err != nil {
-		t.Fatalf("read dependencies.go: %v", err)
+		t.Fatalf("read payment_initiation_service.go: %v", err)
 	}
 	code := string(src)
 	if !strings.Contains(code, "resolveOrderPaymentAmounts(order, *method)") {

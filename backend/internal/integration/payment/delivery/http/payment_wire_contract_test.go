@@ -1,4 +1,4 @@
-package serverboot
+package http
 
 import (
 	"encoding/json"
@@ -16,7 +16,7 @@ import (
 // Dart half:
 //
 //	apps/mobile/test/domains/finance/transaction/payment/data/dto/payment_wire_contract_test.dart
-const paymentWireContractFixture = "../../../apps/mobile/test/fixtures/payment_wire_contract.json"
+const paymentWireContractFixture = "../../../../../../apps/mobile/test/fixtures/payment_wire_contract.json"
 
 type paymentWireBlock struct {
 	Handler       string                     `json:"handler"`
@@ -61,14 +61,7 @@ func loadPaymentWireFixture(t *testing.T) paymentWireFixture {
 func ginHKeysInFunc(t *testing.T, src, signature string) map[string]bool {
 	t.Helper()
 
-	start := strings.Index(src, signature)
-	if start < 0 {
-		t.Fatalf("function %q not found in dependencies.go", signature)
-	}
-	body := src[start:]
-	if next := strings.Index(body[len(signature):], "\nfunc "); next >= 0 {
-		body = body[:len(signature)+next]
-	}
+	body := funcBodyFrom(t, src, signature)
 
 	keys := make(map[string]bool)
 	const marker = "gin.H{"
@@ -136,11 +129,7 @@ func ginHKeysInFunc(t *testing.T, src, signature string) map[string]bool {
 func TestPaymentWireContract_BackendEmitsFixtureKeys(t *testing.T) {
 	fixture := loadPaymentWireFixture(t)
 
-	src, err := os.ReadFile("dependencies.go")
-	if err != nil {
-		t.Fatalf("read dependencies.go: %v", err)
-	}
-	code := string(src)
+	code := readSourceFile(t, "payment_handler.go")
 
 	if len(fixture.CreatePaymentRequest) == 0 {
 		t.Fatal("fixture must declare the canonical create-payment request body")
@@ -197,16 +186,12 @@ func TestPaymentWireContract_BackendEmitsFixtureKeys(t *testing.T) {
 // net_amount must stay absent: migration 000037 dropped payments.net_amount, so
 // no payment response may re-emit it.
 func TestPaymentWireContract_NoDroppedMoneyColumnOnPaymentReads(t *testing.T) {
-	src, err := os.ReadFile("dependencies.go")
-	if err != nil {
-		t.Fatalf("read dependencies.go: %v", err)
-	}
-	code := string(src)
+	code := readSourceFile(t, "payment_handler.go")
 
 	for _, signature := range []string{
-		"func (h *CorePaymentHandler) CreatePayment(",
-		"func (h *CorePaymentHandler) GetPayment(",
-		"func (h *CorePaymentHandler) ListPaymentMethods(",
+		"func (h *PaymentHandler) CreatePayment(",
+		"func (h *PaymentHandler) GetPayment(",
+		"func (h *PaymentHandler) ListPaymentMethods(",
 	} {
 		emitted := ginHKeysInFunc(t, code, signature)
 		if emitted["net_amount"] {

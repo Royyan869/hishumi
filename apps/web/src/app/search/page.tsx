@@ -12,13 +12,13 @@ export const metadata: Metadata = {
     type: 'website',
     url: '/search',
     title: 'Cari — HiShumi',
-    description: 'Cari koi, produk, lelang, post, dan anggota komunitas HiShumi.',
+    description: 'Cari koi, produk, lelang, postingan, dan anggota komunitas HiShumi.',
     images: [{ url: fallbackSocialImage() }],
   },
   twitter: {
     card: 'summary_large_image',
     title: 'Cari — HiShumi',
-    description: 'Cari koi, produk, lelang, post, dan anggota komunitas HiShumi.',
+    description: 'Cari koi, produk, lelang, postingan, dan anggota komunitas HiShumi.',
     images: [fallbackSocialImage()],
   },
 };

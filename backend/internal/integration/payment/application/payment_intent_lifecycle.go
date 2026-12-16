@@ -1,4 +1,4 @@
-package serverboot
+package application
 
 import (
 	"context"
@@ -93,7 +93,7 @@ func isSnapExistingTransactionPossible(err error) bool {
 // observe the URL persisted by the request that won gateway initialization. It
 // returns the freshly-read payment (including its authoritative status) when a
 // usable URL appears. Callers must fail honestly when nil is returned.
-func (h *CorePaymentHandler) waitForPersistedPayment(
+func (s *PaymentInitiationService) waitForPersistedPayment(
 	ctx context.Context,
 	paymentID uuid.UUID,
 ) *paymentrepo.Payment {
@@ -102,9 +102,9 @@ func (h *CorePaymentHandler) waitForPersistedPayment(
 
 	for attempt := 0; attempt < attempts; attempt++ {
 		var payment *paymentrepo.Payment
-		err := h.db.WithTx(ctx, func(tx db.Tx) error {
+		err := s.db.WithTx(ctx, func(tx db.Tx) error {
 			var err error
-			payment, err = h.paymentRepo.GetByID(ctx, tx, paymentID)
+			payment, err = s.paymentRepo.GetByID(ctx, tx, paymentID)
 			return err
 		})
 		if err == nil && hasUsablePaymentURL(payment) {

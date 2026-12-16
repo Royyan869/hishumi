@@ -1,4 +1,4 @@
-package serverboot
+package application
 
 import (
 	"context"
@@ -9,14 +9,16 @@ import (
 	"github.com/google/uuid"
 	paymentmethodentity "github.com/hishumi/backend/internal/commerce/paymentmethod/entity"
 	billingentity "github.com/hishumi/backend/internal/finance/billing/entity"
+	billingrepo "github.com/hishumi/backend/internal/finance/billing/infrastructure/repository"
 	"github.com/hishumi/backend/internal/identity/auth"
 	paymentrepo "github.com/hishumi/backend/internal/integration/payment/infrastructure/repository"
 	"github.com/hishumi/backend/internal/pricing/promotion/cutover"
+	"github.com/hishumi/backend/pkg/database"
 	"github.com/hishumi/backend/pkg/db"
 	"github.com/jackc/pgx/v5"
 )
 
-// Canonical payment-intent errors surfaced to the HTTP layer.
+// Canonical billing payment-intent errors surfaced to the HTTP layer.
 var (
 	// ErrPaymentIntentProcessing means an active capture payment owns the
 	// billing's active slot. It must be finalized, never replaced.
@@ -30,11 +32,6 @@ var (
 	// its attempts. The caller may retry; no provider call or row was made.
 	ErrPaymentIntentContention = errors.New("billing payment intent contention; retry")
 
-	// Promotion review/funding guard errors for billing payment initiation.
-	ErrPromotionNotApproved         = errors.New("promotion campaign is not approved")
-	ErrPromotionNotPayable          = errors.New("promotion campaign is not payable")
-	ErrPromotionCreativeInvalidated = errors.New("promotion creative is invalidated")
-
 	// errPaymentIntentRestart is internal: rollback and restart with the
 	// payment-first lock shape because an active payment appeared after billing
 	// was acquired, or the row changed between hint and lock.
@@ -43,26 +40,112 @@ var (
 
 const maxPaymentIntentAttempts = 3
 
-// claimBillingPaymentIntent implements the canonical two-shape payment-intent
+// PromotionFundingPaymentGuard is the consumer-side contract for the promotion
+// contract application authority. The guard executes inside the caller's
+// transaction and preserves the payment -> billing -> contract lock order.
+type PromotionFundingPaymentGuard interface {
+	LockPromotionContractForPayment(
+		ctx context.Context,
+		tx db.Tx,
+		billing *billingentity.BillingTransaction,
+		now time.Time,
+	) (time.Time, error)
+}
+
+// BillingPaymentClaim is the result of a committed billing payment-intent
+// claim. The caller creates/reuses the Snap session only after the claim
+// transaction has committed.
+type BillingPaymentClaim struct {
+	Payment  *paymentrepo.Payment
+	Deadline time.Time
+}
+
+type paymentIntentTransactor interface {
+	WithTx(ctx context.Context, fn func(tx db.Tx) error) error
+}
+
+type billingPaymentBillingRepository interface {
+	GetForUpdate(ctx context.Context, tx db.Tx, id uuid.UUID) (*billingentity.BillingTransaction, error)
+}
+
+type billingPaymentRepository interface {
+	FindActiveBillingPayment(ctx context.Context, tx db.Tx, billingID uuid.UUID) (*paymentrepo.Payment, error)
+	GetByIDForUpdate(ctx context.Context, tx db.Tx, paymentID uuid.UUID) (*paymentrepo.Payment, error)
+	FindPendingBillingPayment(ctx context.Context, tx db.Tx, billingID uuid.UUID) (*paymentrepo.Payment, error)
+	MarkAsFailed(ctx context.Context, tx db.Tx, paymentID uuid.UUID, status string) error
+	CreatePayment(ctx context.Context, tx db.Tx, input paymentrepo.CreatePaymentInput) (*paymentrepo.Payment, error)
+}
+
+var (
+	_ paymentIntentTransactor         = (*database.DB)(nil)
+	_ billingPaymentBillingRepository = (*billingrepo.BillingRepository)(nil)
+	_ billingPaymentRepository        = (*paymentrepo.PaymentRepository)(nil)
+)
+
+// BillingPaymentInitiationService owns billing payment-intent claim, reuse,
+// locking and creation transactions. It never calls Snap or a payment gateway.
+type BillingPaymentInitiationService struct {
+	db             paymentIntentTransactor
+	billingRepo    billingPaymentBillingRepository
+	paymentRepo    billingPaymentRepository
+	promotionGuard PromotionFundingPaymentGuard
+}
+
+// NewBillingPaymentInitiationService constructs the canonical billing
+// payment-intent service from the existing repositories and promotion guard.
+func NewBillingPaymentInitiationService(
+	db *database.DB,
+	billingRepo *billingrepo.BillingRepository,
+	paymentRepo *paymentrepo.PaymentRepository,
+	promotionGuard PromotionFundingPaymentGuard,
+) *BillingPaymentInitiationService {
+	return &BillingPaymentInitiationService{
+		db:             db,
+		billingRepo:    billingRepo,
+		paymentRepo:    paymentRepo,
+		promotionGuard: promotionGuard,
+	}
+}
+
+// ClaimBillingPaymentIntent implements the canonical two-shape payment-intent
 // protocol. It never calls the payment provider; the caller creates/reuses the
 // Snap session only after this transaction has committed.
-func (h *CorePaymentHandler) claimBillingPaymentIntent(
+func (s *BillingPaymentInitiationService) ClaimBillingPaymentIntent(
 	ctx context.Context,
 	billingID uuid.UUID,
 	userID uuid.UUID,
 	method *paymentmethodentity.Method,
-) (*paymentrepo.Payment, error) {
-	return runBoundedPaymentIntent(func() (*paymentrepo.Payment, error) {
-		active, err := h.findActiveBillingPaymentHint(ctx, billingID)
+) (*BillingPaymentClaim, error) {
+	var deadline time.Time
+	payment, err := runBoundedPaymentIntent(func() (*paymentrepo.Payment, error) {
+		active, err := s.findActiveBillingPaymentHint(ctx, billingID)
 		if err != nil {
 			return nil, err
 		}
 
+		var (
+			claimed   *paymentrepo.Payment
+			claimedAt time.Time
+			claimErr  error
+		)
 		if active != nil {
-			return h.claimBillingPaymentWithActive(ctx, billingID, userID, method, active.ID)
+			claimed, claimedAt, claimErr = s.claimBillingPaymentWithActive(ctx, billingID, userID, method, active.ID)
+		} else {
+			claimed, claimedAt, claimErr = s.claimBillingPaymentWithoutActive(ctx, billingID, userID, method)
 		}
-		return h.claimBillingPaymentWithoutActive(ctx, billingID, userID, method)
+		if claimErr != nil {
+			return nil, claimErr
+		}
+		deadline = claimedAt
+		return claimed, nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return &BillingPaymentClaim{
+		Payment:  payment,
+		Deadline: deadline,
+	}, nil
 }
 
 // runBoundedPaymentIntent is the restart boundary: only the internal
@@ -89,14 +172,14 @@ func runBoundedPaymentIntent(
 	return nil, ErrPaymentIntentContention
 }
 
-func (h *CorePaymentHandler) findActiveBillingPaymentHint(
+func (s *BillingPaymentInitiationService) findActiveBillingPaymentHint(
 	ctx context.Context,
 	billingID uuid.UUID,
 ) (*paymentrepo.Payment, error) {
 	var active *paymentrepo.Payment
-	err := h.db.WithTx(ctx, func(tx db.Tx) error {
+	err := s.db.WithTx(ctx, func(tx db.Tx) error {
 		var err error
-		active, err = h.paymentRepo.FindActiveBillingPayment(ctx, tx, billingID)
+		active, err = s.paymentRepo.FindActiveBillingPayment(ctx, tx, billingID)
 		return err
 	})
 	return active, err
@@ -105,21 +188,22 @@ func (h *CorePaymentHandler) findActiveBillingPaymentHint(
 // claimBillingPaymentWithActive is Shape 1: an active payment is known, so it is
 // locked before billing. The caller must never re-enter this with the billing
 // lock already held.
-func (h *CorePaymentHandler) claimBillingPaymentWithActive(
+func (s *BillingPaymentInitiationService) claimBillingPaymentWithActive(
 	ctx context.Context,
 	billingID uuid.UUID,
 	userID uuid.UUID,
 	method *paymentmethodentity.Method,
 	activePaymentID uuid.UUID,
-) (*paymentrepo.Payment, error) {
+) (*paymentrepo.Payment, time.Time, error) {
 	var out *paymentrepo.Payment
-	err := h.db.WithTx(ctx, func(tx db.Tx) error {
+	var deadline time.Time
+	err := s.db.WithTx(ctx, func(tx db.Tx) error {
 		// Cutover freeze: first lock, before the payment row lock. Freeze-first
 		// order is preserved on this shape.
 		if err := cutover.AssertWritable(ctx, tx); err != nil {
 			return err
 		}
-		payment, err := h.paymentRepo.GetByIDForUpdate(ctx, tx, activePaymentID)
+		payment, err := s.paymentRepo.GetByIDForUpdate(ctx, tx, activePaymentID)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				// The row vanished between hint and lock; retry with a new hint.
@@ -127,7 +211,7 @@ func (h *CorePaymentHandler) claimBillingPaymentWithActive(
 			}
 			return err
 		}
-		billing, err := h.billingRepo.GetForUpdate(ctx, tx, billingID)
+		billing, err := s.billingRepo.GetForUpdate(ctx, tx, billingID)
 		if err != nil {
 			return err
 		}
@@ -150,11 +234,11 @@ func (h *CorePaymentHandler) claimBillingPaymentWithActive(
 			return ErrPaymentIntentUnderReview
 		}
 
-		now, err := h.dbClockTx(ctx, tx)
+		now, err := s.dbClockTx(ctx, tx)
 		if err != nil {
 			return err
 		}
-		deadline, err := h.lockPromotionContractForPayment(ctx, tx, billing, now)
+		deadline, err = s.fundingDeadline(ctx, tx, billing, now)
 		if err != nil {
 			return err
 		}
@@ -164,26 +248,26 @@ func (h *CorePaymentHandler) claimBillingPaymentWithActive(
 			// authority that a pending row is still reusable (status pending
 			// and not expired). We additionally compare against the DB clock so
 			// a transaction-start NOW() cannot resurrect an expired row.
-			pending, err := h.paymentRepo.FindPendingBillingPayment(ctx, tx, billingID)
+			pending, err := s.paymentRepo.FindPendingBillingPayment(ctx, tx, billingID)
 			if err != nil {
 				return err
 			}
 			canReuse := pending != nil && pending.ID == payment.ID && payment.ExpiredAt.After(now)
 			if !canReuse {
-				if err := h.paymentRepo.MarkAsFailed(ctx, tx, payment.ID, paymentrepo.PaymentStatusExpire); err != nil {
+				if err := s.paymentRepo.MarkAsFailed(ctx, tx, payment.ID, paymentrepo.PaymentStatusExpire); err != nil {
 					return err
 				}
 			} else if payment.PaymentMethodCode != nil && *payment.PaymentMethodCode == method.Code {
 				out = payment
 				return nil
 			} else {
-				if err := h.paymentRepo.MarkAsFailed(ctx, tx, payment.ID, paymentrepo.PaymentStatusCancel); err != nil {
+				if err := s.paymentRepo.MarkAsFailed(ctx, tx, payment.ID, paymentrepo.PaymentStatusCancel); err != nil {
 					return err
 				}
 			}
 		}
 
-		created, err := h.createBillingPaymentTx(ctx, tx, billing, userID, method, deadline, now)
+		created, err := s.createBillingPaymentTx(ctx, tx, billing, userID, method, deadline, now)
 		if err != nil {
 			if paymentrepo.IsUniqueViolation(err) {
 				return errPaymentIntentRestart
@@ -194,30 +278,31 @@ func (h *CorePaymentHandler) claimBillingPaymentWithActive(
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
-	return out, nil
+	return out, deadline, nil
 }
 
 // claimBillingPaymentWithoutActive is Shape 2: no active payment is known.
 // It locks billing first and re-reads the active set under the billing lock. If
 // an active payment appears, it rolls back and asks the caller to restart with
 // Shape 1.
-func (h *CorePaymentHandler) claimBillingPaymentWithoutActive(
+func (s *BillingPaymentInitiationService) claimBillingPaymentWithoutActive(
 	ctx context.Context,
 	billingID uuid.UUID,
 	userID uuid.UUID,
 	method *paymentmethodentity.Method,
-) (*paymentrepo.Payment, error) {
+) (*paymentrepo.Payment, time.Time, error) {
 	var out *paymentrepo.Payment
-	err := h.db.WithTx(ctx, func(tx db.Tx) error {
+	var deadline time.Time
+	err := s.db.WithTx(ctx, func(tx db.Tx) error {
 		// Cutover freeze: first lock, before the billing row lock.
 		// If an active payment appears under the billing lock the
 		// transaction still rolls back and restarts with Shape 1.
 		if err := cutover.AssertWritable(ctx, tx); err != nil {
 			return err
 		}
-		billing, err := h.billingRepo.GetForUpdate(ctx, tx, billingID)
+		billing, err := s.billingRepo.GetForUpdate(ctx, tx, billingID)
 		if err != nil {
 			return err
 		}
@@ -228,7 +313,7 @@ func (h *CorePaymentHandler) claimBillingPaymentWithoutActive(
 			return fmt.Errorf("billing is not pending")
 		}
 
-		active, err := h.paymentRepo.FindActiveBillingPayment(ctx, tx, billingID)
+		active, err := s.paymentRepo.FindActiveBillingPayment(ctx, tx, billingID)
 		if err != nil {
 			return err
 		}
@@ -237,16 +322,16 @@ func (h *CorePaymentHandler) claimBillingPaymentWithoutActive(
 			return errPaymentIntentRestart
 		}
 
-		now, err := h.dbClockTx(ctx, tx)
+		now, err := s.dbClockTx(ctx, tx)
 		if err != nil {
 			return err
 		}
-		deadline, err := h.lockPromotionContractForPayment(ctx, tx, billing, now)
+		deadline, err = s.fundingDeadline(ctx, tx, billing, now)
 		if err != nil {
 			return err
 		}
 
-		created, err := h.createBillingPaymentTx(ctx, tx, billing, userID, method, deadline, now)
+		created, err := s.createBillingPaymentTx(ctx, tx, billing, userID, method, deadline, now)
 		if err != nil {
 			if paymentrepo.IsUniqueViolation(err) {
 				return errPaymentIntentRestart
@@ -257,12 +342,12 @@ func (h *CorePaymentHandler) claimBillingPaymentWithoutActive(
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
-	return out, nil
+	return out, deadline, nil
 }
 
-func (h *CorePaymentHandler) dbClockTx(ctx context.Context, tx db.Tx) (time.Time, error) {
+func (s *BillingPaymentInitiationService) dbClockTx(ctx context.Context, tx db.Tx) (time.Time, error) {
 	var now time.Time
 	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
 		return time.Time{}, fmt.Errorf("read database clock: %w", err)
@@ -270,24 +355,23 @@ func (h *CorePaymentHandler) dbClockTx(ctx context.Context, tx db.Tx) (time.Time
 	return now, nil
 }
 
-func (h *CorePaymentHandler) currentDBTime(ctx context.Context) (time.Time, error) {
+// CurrentDBTime returns PostgreSQL's current timestamp. Callers use it for
+// post-claim payment lifecycle checks (e.g. whether a persisted URL is still
+// fresh) without trusting the application clock.
+func (s *BillingPaymentInitiationService) CurrentDBTime(ctx context.Context) (time.Time, error) {
 	var now time.Time
-	err := h.db.WithTx(ctx, func(tx db.Tx) error {
+	err := s.db.WithTx(ctx, func(tx db.Tx) error {
 		var err error
-		now, err = h.dbClockTx(ctx, tx)
+		now, err = s.dbClockTx(ctx, tx)
 		return err
 	})
 	return now, err
 }
 
-// lockPromotionContractForPayment locks the contract row after billing (canonical
-// payment -> billing -> contract order) and validates the current schema's
-// paymentability guard: status prepared and funding deadline open.
-//
-// The approved_at/approval_source/creative-eligibility guard lands with the
-// Promotion review migration; this payment-intent scope must not guess columns
-// that do not exist yet.
-func (h *CorePaymentHandler) lockPromotionContractForPayment(
+// fundingDeadline returns the payment expiry deadline. Promotion contract
+// funding delegates to the canonical promotion guard inside the claim
+// transaction; all other billing types keep the existing DB-now + 24h window.
+func (s *BillingPaymentInitiationService) fundingDeadline(
 	ctx context.Context,
 	tx db.Tx,
 	billing *billingentity.BillingTransaction,
@@ -296,62 +380,13 @@ func (h *CorePaymentHandler) lockPromotionContractForPayment(
 	if billing.Type != billingentity.TypePromotionContractFunding {
 		return now.Add(24 * time.Hour), nil
 	}
-
-	var status, kind, approvalSource string
-	var approvedAt *time.Time
-	var deadline *time.Time
-	err := tx.QueryRow(ctx, `
-		SELECT status::text, kind::text, funding_expires_at, approved_at,
-		       COALESCE(approval_source, '')
-		FROM promotion_contracts
-		WHERE id = $1
-		FOR UPDATE
-	`, billing.TargetID).Scan(&status, &kind, &deadline, &approvedAt, &approvalSource)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("lock promotion contract for payment: %w", err)
+	if s.promotionGuard == nil {
+		return time.Time{}, fmt.Errorf("promotion funding payment guard not configured")
 	}
-	if status != "prepared" {
-		return time.Time{}, ErrPromotionNotPayable
-	}
-	// Approval authority is required: a billing row alone never authorizes
-	// payment. Explicit Admin approval or a legacy implicit approval is valid.
-	if approvedAt == nil || (approvalSource != "admin" && approvalSource != "legacy_implicit") {
-		return time.Time{}, ErrPromotionNotApproved
-	}
-	if deadline == nil || !deadline.After(now) {
-		return time.Time{}, ErrPromotionNotPayable
-	}
-	// External creative must still be active (creative status + live media).
-	if kind == "external" {
-		var ok int
-		err := tx.QueryRow(ctx, `
-			SELECT 1
-			FROM promotion_contract_targets t
-			JOIN promotion_contract_creatives cc ON cc.id = t.target_id
-			WHERE t.contract_id = $1
-			  AND t.target_type = 'external_creative'
-			  AND cc.status = 'active'
-			  AND cc.normalized_destination_url <> ''
-			  AND EXISTS (
-			      SELECT 1
-			      FROM promotion_contract_creative_media m
-			      JOIN promotion_creative_media_assets a ON a.id = m.asset_id
-			      WHERE m.creative_id = cc.id
-			        AND a.media_type IN ('image', 'video')
-			  )
-			LIMIT 1
-		`, billing.TargetID).Scan(&ok)
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return time.Time{}, ErrPromotionCreativeInvalidated
-			}
-			return time.Time{}, fmt.Errorf("lock promotion creative: %w", err)
-		}
-	}
-	return *deadline, nil
+	return s.promotionGuard.LockPromotionContractForPayment(ctx, tx, billing, now)
 }
 
-func (h *CorePaymentHandler) createBillingPaymentTx(
+func (s *BillingPaymentInitiationService) createBillingPaymentTx(
 	ctx context.Context,
 	tx db.Tx,
 	billing *billingentity.BillingTransaction,
@@ -374,7 +409,7 @@ func (h *CorePaymentHandler) createBillingPaymentTx(
 	referenceID := billing.ID
 	methodCode := method.Code
 
-	created, err := h.paymentRepo.CreatePayment(ctx, tx, paymentrepo.CreatePaymentInput{
+	created, err := s.paymentRepo.CreatePayment(ctx, tx, paymentrepo.CreatePaymentInput{
 		UserID:            userID,
 		PaymentNumber:     paymentNumber,
 		MidtransOrderID:   midtransOrderID,

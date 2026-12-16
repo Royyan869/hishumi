@@ -117,7 +117,7 @@ export function PostDetailView({
 
         {hasMedia ? (
           <div className="min-w-0">
-            <MediaGallery media={content.media ?? []} title={caption ?? 'Post HiShumi'} />
+            <MediaGallery media={content.media ?? []} title={caption ?? 'Postingan HiShumi'} />
           </div>
         ) : null}
 

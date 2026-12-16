@@ -35,14 +35,14 @@ export async function ProfilePostsSection({
   if (!state.ok) {
     return (
       <p className="rounded-button border border-outline-variant bg-surface-variant px-3 py-2 text-sm text-ink-variant">
-        Post tidak dapat dimuat saat ini. Muat ulang halaman untuk mencoba lagi.
+        Postingan tidak dapat dimuat saat ini. Muat ulang halaman untuk mencoba lagi.
       </p>
     );
   }
 
   const items = state.data.data ?? [];
   if (items.length === 0) {
-    return <p className="text-sm text-ink-variant">Belum ada post.</p>;
+    return <p className="text-sm text-ink-variant">Belum ada postingan.</p>;
   }
 
   return (

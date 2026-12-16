@@ -207,7 +207,7 @@ function PillarsSection() {
       ),
     },
     {
-      title: 'Auction',
+      title: 'Lelang',
       href: '/auction',
       icon: (
         <path d="m14.5 3.5 6 6-2.5 2.5-6-6 2.5-2.5ZM9 11l6 6-2 2-6-6 2-2Zm-5 9H2v-2l8.5-8.5 2 2L4 20Z" />

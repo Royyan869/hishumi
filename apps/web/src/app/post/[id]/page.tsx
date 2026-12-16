@@ -31,8 +31,8 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   try {
     const content = await getPostCached(id);
     const caption = nonEmpty(content.caption);
-    const title = excerpt(caption, 60) ?? 'Post';
-    const description = excerpt(caption, 160) ?? 'Lihat post ini di HiShumi.';
+    const title = excerpt(caption, 60) ?? 'Postingan';
+    const description = excerpt(caption, 160) ?? 'Lihat postingan ini di HiShumi.';
     // Always absolute; the brand fallback applies when the post carries no
     // usable media, so shares never render imageless.
     const image = previewImage(content) ?? fallbackSocialImage();
@@ -58,7 +58,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
     };
   } catch (error) {
     return {
-      title: error instanceof NotFoundError ? 'Post tidak ditemukan' : 'Gagal memuat post',
+      title: error instanceof NotFoundError ? 'Postingan tidak ditemukan' : 'Gagal memuat postingan',
       robots: { index: false, follow: false },
     };
   }

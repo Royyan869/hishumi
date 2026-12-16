@@ -14,7 +14,7 @@ export type SearchType = (typeof SEARCH_TYPES)[number];
 
 export const SEARCH_LABELS: Record<SearchType, string> = {
   all: 'Semua',
-  posts: 'Post',
+  posts: 'Postingan',
   users: 'Pengguna',
   'for-sale': 'For Sale',
   auctions: 'Lelang',
@@ -49,8 +49,8 @@ function UserRow({ user }: { user: SearchUserResult }) {
 }
 
 function PostRow({ post }: { post: SearchPostResult }) {
-  const username = nonEmpty(post.author?.username) ?? 'Post komunitas';
-  const caption = nonEmpty(post.caption) ?? 'Lihat post ini';
+  const username = nonEmpty(post.author?.username) ?? 'Komunitas HiShumi';
+  const caption = nonEmpty(post.caption) ?? 'Lihat postingan ini';
   return (
     <Link
       href={`/post/${post.id}`}
@@ -157,7 +157,7 @@ export function QuickSearchResults({
       <Group label="Pengguna" items={results.users.ok ? results.users.items : []} render={(item) => <UserRow user={item} />} href={`/search?${params}&type=users`} />
       <Group label="For Sale" items={results.forSale.ok ? results.forSale.items : []} render={(item) => <ForSaleRow item={item} />} href={`/search?${params}&type=for-sale`} />
       <Group label="Lelang" items={results.auctions.ok ? results.auctions.items : []} render={(item) => <AuctionRow auction={item} />} href={`/search?${params}&type=auctions`} />
-      <Group label="Post" items={results.posts.ok ? results.posts.items : []} render={(item) => <PostRow post={item} />} href={`/search?${params}&type=posts`} />
+      <Group label="Postingan" items={results.posts.ok ? results.posts.items : []} render={(item) => <PostRow post={item} />} href={`/search?${params}&type=posts`} />
       <Link href={`/search?${params}`} className="rounded-button bg-brand-primary px-4 py-3 text-center text-sm font-semibold text-white hover:opacity-90">
         Lihat semua hasil untuk “{query}”
       </Link>

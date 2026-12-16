@@ -1,4 +1,4 @@
-package serverboot
+package application
 
 import (
 	"errors"

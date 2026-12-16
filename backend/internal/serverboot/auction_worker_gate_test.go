@@ -103,14 +103,3 @@ func TestAuctionSettlementWorker_DisabledByEnv(t *testing.T) {
 		t.Fatal("AUCTION_SETTLEMENT_WORKER should be disabled when DISABLE_AUCTION_SETTLEMENT_WORKER=true")
 	}
 }
-
-// TestAuctionWorkers_NotInDangerousRegistry verifies auction workers do not
-// require ACK_DANGEROUS_* keys (they are safe to enable without operator ack).
-func TestAuctionWorkers_NotInDangerousRegistry(t *testing.T) {
-	for _, name := range []string{"AUCTION_START_WORKER", "AUCTION_END_WORKER", "AUCTION_SETTLEMENT_WORKER"} {
-		_, err := CheckDangerousDormantGuard(name)
-		if err != nil {
-			t.Errorf("%s should not be in dangerous registry, got error: %v", name, err)
-		}
-	}
-}

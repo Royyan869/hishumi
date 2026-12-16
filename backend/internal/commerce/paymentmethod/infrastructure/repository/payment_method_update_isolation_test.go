@@ -11,8 +11,8 @@ import (
 // ever mutate the payment_methods table. This is the structural half of
 // "existing payment/order amounts are not mutated by config change" — the
 // other half (Payment.GrossAmount for an already-created payment stays
-// exactly as computed at creation time) follows from CorePaymentHandler.
-// CreatePayment reading payment_methods fresh and snapshotting the result
+// exactly as computed at creation time) follows from the canonical payment
+// initiation service reading payment_methods fresh and snapshotting the result
 // onto the payment/order rows, which it never re-reads or re-writes after
 // creation.
 func TestUpdate_OnlyTouchesPaymentMethodsTable(t *testing.T) {

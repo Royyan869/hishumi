@@ -38,30 +38,30 @@ export async function generateMetadata({ searchParams }: PageProps): Promise<Met
   try {
     await getFeedPage(cursor);
     return {
-      title: 'Post',
+      title: 'Komunitas',
       // Every cursor window shares one canonical identity: cursor values are
       // opaque navigation state, never separate SEO entities.
       alternates: { canonical: '/post' },
       openGraph: {
         type: 'website',
         url: '/post',
-        title: 'Post — HiShumi',
+        title: 'Komunitas — HiShumi',
         description:
-          'Post publik yang dibagikan komunitas HiShumi.',
+          'Postingan komunitas publik di HiShumi.',
         images: [{ url: fallbackSocialImage() }],
       },
       twitter: {
         card: 'summary_large_image',
-        title: 'Post — HiShumi',
+        title: 'Komunitas — HiShumi',
         description:
-          'Post publik yang dibagikan komunitas HiShumi.',
+          'Postingan komunitas publik di HiShumi.',
         images: [fallbackSocialImage()],
       },
     };
   } catch {
     // An upstream failure must read as a failure, never as an empty feed.
     return {
-      title: 'Gagal memuat post',
+      title: 'Gagal memuat postingan komunitas',
       alternates: { canonical: '/post' },
       robots: { index: false, follow: false },
     };

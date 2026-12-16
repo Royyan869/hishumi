@@ -373,7 +373,7 @@ test('invalid id -> 404', async () => {
 test('unknown id -> 404 with not-found title', async () => {
   const { status, title } = await contentPage(UNKNOWN_ID);
   assert.equal(status, 404);
-  assert.match(title ?? '', /Post tidak ditemukan/);
+  assert.match(title ?? '', /Postingan tidak ditemukan/);
 });
 
 test('invisible content (private/followers-only) -> 404, no content leak', async () => {
@@ -386,7 +386,7 @@ test('invisible content (private/followers-only) -> 404, no content leak', async
 test('upstream 5xx -> 5xx with a DISTINCT error title (never a fake 404)', async () => {
   const { status, title } = await contentPage(FAIL_ID);
   assert.ok(status >= 500 && status < 600, `expected 5xx, got ${status}`);
-  assert.match(title ?? '', /Gagal memuat post/);
+  assert.match(title ?? '', /Gagal memuat postingan/);
   assert.doesNotMatch(title ?? '', /tidak ditemukan/);
 });
 
@@ -538,5 +538,5 @@ test('unreachable upstream -> 5xx with error title', async () => {
     await delay(300);
   }
   assert.ok(result.status >= 500 && result.status < 600, `expected 5xx, got ${result.status}`);
-  assert.match(result.title ?? '', /Gagal memuat post/);
+  assert.match(result.title ?? '', /Gagal memuat postingan/);
 });

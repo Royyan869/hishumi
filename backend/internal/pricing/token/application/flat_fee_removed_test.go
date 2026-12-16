@@ -12,7 +12,7 @@ import (
 //   Preview-time (token generation) service fee MUST be zero for every active
 //   pricing path. The buyer has not yet chosen a payment method at preview
 //   time, so no payment fee can be computed. The actual payment fee is
-//   calculated later by CorePaymentHandler.CreatePayment from the
+//   calculated later by the canonical payment initiation service from the
 //   payment_methods table once a method is selected — see
 //   paymentmethod/entity.CalculateFee.
 //

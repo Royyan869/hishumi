@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	billingapp "github.com/hishumi/backend/internal/finance/billing/application"
+	paymentapp "github.com/hishumi/backend/internal/integration/payment/application"
 	paymentrepo "github.com/hishumi/backend/internal/integration/payment/infrastructure/repository"
 	"github.com/hishumi/backend/pkg/db"
 	"github.com/hishumi/backend/pkg/money"
@@ -56,10 +58,10 @@ func TestPaymentIntent_DiscoveredAfterBillingRestarts(t *testing.T) {
 	_, err = lockTx.Exec(ctx, `SELECT 1 FROM billing_transactions WHERE id = $1 FOR UPDATE`, billingID)
 	require.NoError(t, err)
 
-	resultCh := make(chan *BillingPaymentResult, 1)
+	resultCh := make(chan *paymentapp.BillingPaymentResult, 1)
 	errCh := make(chan error, 1)
 	go func() {
-		res, err := h.handler.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
+		res, err := h.initiation.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
 		if err != nil {
 			errCh <- err
 			return
@@ -112,12 +114,12 @@ func TestPaymentIntent_ConcurrentFirstInitiation(t *testing.T) {
 
 	start := make(chan struct{})
 	var wg sync.WaitGroup
-	results := make(chan *BillingPaymentResult, 2)
+	results := make(chan *paymentapp.BillingPaymentResult, 2)
 	errs := make(chan error, 2)
 	run := func() {
 		defer wg.Done()
 		<-start
-		res, err := h.handler.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
+		res, err := h.initiation.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
 		if err != nil {
 			errs <- err
 			return
@@ -178,12 +180,12 @@ func TestPaymentIntent_CaptureAndChallengeBlockReplacement(t *testing.T) {
 	}
 
 	setStatus(paymentrepo.PaymentStatusCapture)
-	_, err := h.handler.InitiateBillingPayment(ctx, h.buyerID, billingID, "qris")
-	require.True(t, errors.Is(err, ErrPaymentIntentProcessing), "capture must block replacement, got %v", err)
+	_, err := h.initiation.InitiateBillingPayment(ctx, h.buyerID, billingID, "qris")
+	require.True(t, errors.Is(err, billingapp.ErrPaymentIntentProcessing), "capture must block replacement, got %v", err)
 
 	setStatus(paymentrepo.PaymentStatusChallenge)
-	_, err = h.handler.InitiateBillingPayment(ctx, h.buyerID, billingID, "qris")
-	require.True(t, errors.Is(err, ErrPaymentIntentUnderReview), "challenge must block replacement, got %v", err)
+	_, err = h.initiation.InitiateBillingPayment(ctx, h.buyerID, billingID, "qris")
+	require.True(t, errors.Is(err, billingapp.ErrPaymentIntentUnderReview), "challenge must block replacement, got %v", err)
 
 	require.Equal(t, 1, countActiveBillingPayments(t, h.tdb, billingID))
 }
@@ -202,7 +204,7 @@ func TestPaymentIntent_CancellationWinsInitiation(t *testing.T) {
 
 	errCh := make(chan error, 1)
 	go func() {
-		_, err := h.handler.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
+		_, err := h.initiation.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
 		errCh <- err
 	}()
 	waitForLockWait(t, h.tdb, "billing_transactions")
@@ -236,7 +238,7 @@ func TestPaymentIntent_WebhookWinsMethodSwitch(t *testing.T) {
 	ctx := context.Background()
 	billingID := seedPendingBilling(t, h, 20_000)
 
-	first, err := h.handler.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
+	first, err := h.initiation.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
 	require.NoError(t, err)
 
 	lockTx, err := h.tdb.Pool().Begin(ctx)
@@ -246,7 +248,7 @@ func TestPaymentIntent_WebhookWinsMethodSwitch(t *testing.T) {
 
 	errCh := make(chan error, 1)
 	go func() {
-		_, err := h.handler.InitiateBillingPayment(ctx, h.buyerID, billingID, "qris")
+		_, err := h.initiation.InitiateBillingPayment(ctx, h.buyerID, billingID, "qris")
 		errCh <- err
 	}()
 

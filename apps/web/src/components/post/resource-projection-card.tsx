@@ -47,11 +47,11 @@ function nestedResourceLabel(
     case 'profile':
       return 'Profil';
     case 'post':
-      return 'Post';
+      return 'Postingan';
     case 'for_sale':
       return 'For Sale';
     case 'auction':
-      return 'Auction';
+      return 'Lelang';
     default:
       return null;
   }
@@ -117,7 +117,7 @@ function SourcePost({ projection }: { projection: ResourceProjection }) {
         {mediaUrl && !isVideo ? (
           <img
             src={mediaUrl}
-            alt={caption ?? 'Post yang dibagikan'}
+            alt={caption ?? 'Postingan yang dibagikan'}
             loading="lazy"
             decoding="async"
             className="mt-3 aspect-[4/5] w-full rounded-button object-cover"
@@ -151,12 +151,12 @@ function CommerceSource({ projection }: { projection: ResourceProjection }) {
   const isSale = projection.resource_type === 'for_sale';
   const payload = isSale ? projection.for_sale : projection.auction;
   if (!payload) return null;
-  const title = nonEmpty(payload.title) ?? (isSale ? 'For Sale' : 'Auction');
+  const title = nonEmpty(payload.title) ?? (isSale ? 'For Sale' : 'Lelang');
   const image = nonEmpty(payload.thumbnail_url) ?? nonEmpty(firstMedia(payload.media)?.url);
   const saleAmount = isSale ? validAmount(projection.for_sale?.price?.amount) : null;
   const bid = !isSale ? validAmount(projection.auction?.current_bid) : null;
   const buyNow = !isSale ? validAmount(projection.auction?.buy_now_price) : null;
-  const subtitle = isSale ? 'For Sale' : 'Auction';
+  const subtitle = isSale ? 'For Sale' : 'Lelang';
   const statusLabel = commerceStatusLabel(projection);
   // STAGE 4C: badge Nego is a verbatim read of `negotiation_enabled`
   // (backend-computed, viewer-independent). Strict `=== true` only; false,

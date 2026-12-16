@@ -459,7 +459,7 @@ test('nested badge renders for known types only, without extra navigation', asyn
   const { html } = await getIndex();
   const text = visibleText(html);
   assert.match(text, /Caption nested Unik[\s\S]*?For Sale/);
-  assert.match(text, /Caption video Unik[\s\S]*?Auction/);
+  assert.match(text, /Caption video Unik[\s\S]*?Lelang/);
   // Exactly the two badge elements page-wide: the substring also appears
   // in the embedded flight payload, so count rendered elements, not raw
   // occurrences (repost badge shares classes but no repost items exist;

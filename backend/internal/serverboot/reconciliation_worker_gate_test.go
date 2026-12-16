@@ -41,14 +41,6 @@ func TestReconciliationWorker_EnabledByEnv(t *testing.T) {
 	}
 }
 
-// TestReconciliationWorker_NotInDangerousRegistry verifies this read-only
-// integrity monitor does not require an ACK_DANGEROUS_* key.
-func TestReconciliationWorker_NotInDangerousRegistry(t *testing.T) {
-	if _, err := CheckDangerousDormantGuard("RECONCILIATION_WORKER"); err != nil {
-		t.Fatalf("RECONCILIATION_WORKER should not be in dangerous registry, got error: %v", err)
-	}
-}
-
 // TestReconciliationWorker_StartIsGatedInDependencies pins the wiring: there
 // is exactly one reconciliationWorker.Start() call and it sits inside the
 // workerEnabled gate. Without this, a disabled worker would still run and

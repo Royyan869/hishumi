@@ -459,7 +459,7 @@ func TestLedgerScenario_FullRefundAfterRelease_PolicyParked(t *testing.T) {
 // a /100 or *100 minor-unit scaling in a live money path. This complements
 // (does not replace) the PASS_18V structural guards in
 // internal/pricing/token/application/flat_fee_removed_test.go and
-// internal/serverboot/payment_method_default_killed_test.go, which cover the
+// internal/integration/payment/delivery/http/payment_method_default_killed_test.go, which cover the
 // checkout/payment-creation layer; this one covers the ledger layer itself.
 func TestFinanceService_NoFlatFeeOrCheckoutfeeResidue(t *testing.T) {
 	raw, err := os.ReadFile("finance_service.go")

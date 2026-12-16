@@ -3,7 +3,7 @@
 // Admin governance for the canonical payment_methods table introduced in
 // PASS_18V. This handler is NOT money authority by itself — it only ever
 // writes to payment_methods. The actual buyer payment fee/gross amount is
-// still computed exclusively by CorePaymentHandler.CreatePayment at
+// still computed exclusively by the canonical payment initiation service at
 // payment-creation time, reading this table fresh. An edit here changes
 // nothing about any order or payment that already exists.
 package http

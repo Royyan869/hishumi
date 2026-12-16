@@ -31,7 +31,7 @@ export function SearchView({
       <main className="mx-auto flex w-full max-w-content flex-col gap-4 px-4 py-10 sm:px-6">
         <h1 className="text-3xl font-bold tracking-tight">Cari di HiShumi</h1>
         <p className="max-w-2xl text-ink-variant">
-          Cari koi, produk, lelang, post, atau anggota komunitas. Gunakan kapsul Cari di bagian atas untuk mulai.
+          Cari koi, produk, lelang, postingan, atau anggota komunitas. Gunakan kapsul Cari di bagian atas untuk mulai.
         </p>
         <Link href="/" className="text-sm font-medium text-brand-primary hover:underline">Kembali ke beranda →</Link>
       </main>

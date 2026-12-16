@@ -7,6 +7,7 @@ import (
 	"errors"
 	"testing"
 
+	contractapp "github.com/hishumi/backend/internal/pricing/promotion/contract/application"
 	"github.com/stretchr/testify/require"
 )
 
@@ -36,9 +37,9 @@ func TestBillingPaymentInitiation_RequiresCampaignApproval(t *testing.T) {
 	`, billingID)
 	require.NoError(t, err)
 
-	_, err = h.handler.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
+	_, err = h.initiation.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
 	require.Error(t, err)
-	require.True(t, errors.Is(err, ErrPromotionNotPayable), "want PROMOTION_NOT_PAYABLE, got %v", err)
+	require.True(t, errors.Is(err, contractapp.ErrPromotionNotPayable), "want PROMOTION_NOT_PAYABLE, got %v", err)
 
 	var payments int
 	require.NoError(t, h.tdb.Pool().QueryRow(ctx, `

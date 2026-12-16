@@ -1,4 +1,4 @@
-package serverboot
+package application
 
 import (
 	"os"
@@ -8,30 +8,31 @@ import (
 
 // TestInitiateBillingPayment_MethodAwareReuse is a source contract for F1.
 //
-// The canonical billing→payment engine must never silently reuse a pending
+// The canonical billing payment engine must never silently reuse a pending
 // billing payment created for a DIFFERENT payment method: a method switch
 // terminalizes the superseded attempt and creates a fresh canonical payment,
 // mirroring the canonical seller-subscription lifecycle. The reuse candidate
 // must come from the deterministic, active-only lookup (F2), never the
 // unscoped GetPaymentByReference.
 func TestInitiateBillingPayment_MethodAwareReuse(t *testing.T) {
-	src, err := os.ReadFile("dependencies.go")
+	src, err := os.ReadFile("payment_initiation_service.go")
 	if err != nil {
-		t.Fatalf("read dependencies.go: %v", err)
+		t.Fatalf("read payment initiation service: %v", err)
 	}
-	intentSrc, err := os.ReadFile("payment_billing_intent.go")
+	intentSrc, err := os.ReadFile("../../../finance/billing/application/billing_payment_initiation_service.go")
 	if err != nil {
-		t.Fatalf("read payment_billing_intent.go: %v", err)
+		t.Fatalf("read billing payment initiation service: %v", err)
 	}
-	body := funcBodyFrom(t, string(src), "func (h *CorePaymentHandler) InitiateBillingPayment(")
-	withActive := funcBodyFrom(t, string(intentSrc), "func (h *CorePaymentHandler) claimBillingPaymentWithActive(")
-	withoutActive := funcBodyFrom(t, string(intentSrc), "func (h *CorePaymentHandler) claimBillingPaymentWithoutActive(")
-	hint := funcBodyFrom(t, string(intentSrc), "func (h *CorePaymentHandler) findActiveBillingPaymentHint(")
+	body := funcBodyFrom(t, string(src), "func (s *PaymentInitiationService) InitiateBillingPayment(")
+	withActive := funcBodyFrom(t, string(intentSrc), "func (s *BillingPaymentInitiationService) claimBillingPaymentWithActive(")
+	withoutActive := funcBodyFrom(t, string(intentSrc), "func (s *BillingPaymentInitiationService) claimBillingPaymentWithoutActive(")
+	hint := funcBodyFrom(t, string(intentSrc), "func (s *BillingPaymentInitiationService) findActiveBillingPaymentHint(")
 	all := body + withActive + withoutActive + hint
 
-	// The endpoint delegates to the one canonical two-shape intent claim.
-	if !strings.Contains(body, "claimBillingPaymentIntent(") {
-		t.Fatal("InitiateBillingPayment must delegate to claimBillingPaymentIntent")
+	// The endpoint delegates to the one canonical two-shape intent claim
+	// owned by the billing application service.
+	if !strings.Contains(body, "ClaimBillingPaymentIntent(") {
+		t.Fatal("InitiateBillingPayment must delegate to the canonical billing payment initiation service")
 	}
 	// Shape 1's hint and Shape 2's re-read both use the active-only lookup.
 	if !strings.Contains(hint, "FindActiveBillingPayment(") ||
@@ -68,12 +69,16 @@ func TestInitiateBillingPayment_MethodAwareReuse(t *testing.T) {
 // (never logged and swallowed), and the ambiguous "transaction may already
 // exist" gateway answer must be resolved through the bounded durable-URL lookup.
 func TestInitiateBillingPayment_URLCannotFailSilently(t *testing.T) {
-	src, err := os.ReadFile("dependencies.go")
+	src, err := os.ReadFile("payment_initiation_service.go")
 	if err != nil {
-		t.Fatalf("read dependencies.go: %v", err)
+		t.Fatalf("read payment initiation service: %v", err)
+	}
+	handlerSrc, err := os.ReadFile("../delivery/http/payment_handler.go")
+	if err != nil {
+		t.Fatalf("read payment handler: %v", err)
 	}
 
-	initiate := funcBodyFrom(t, string(src), "func (h *CorePaymentHandler) InitiateBillingPayment(")
+	initiate := funcBodyFrom(t, string(src), "func (s *PaymentInitiationService) InitiateBillingPayment(")
 	for _, want := range []string{
 		"UpdatePendingPaymentURL(",
 		"persist billing payment URL",
@@ -88,9 +93,9 @@ func TestInitiateBillingPayment_URLCannotFailSilently(t *testing.T) {
 		t.Fatal("InitiateBillingPayment must not log-and-continue when the URL persistence fails")
 	}
 
-	create := funcBodyFrom(t, string(src), "func (h *CorePaymentHandler) CreateBillingPayment(")
+	create := funcBodyFrom(t, string(handlerSrc), "func (h *PaymentHandler) CreateBillingPayment(")
 	for _, want := range []string{
-		"errors.Is(err, repository.ErrPaymentNotPending)",
+		"IsPaymentNotPending(err)",
 		"Failed to persist billing payment URL",
 	} {
 		if !strings.Contains(create, want) {

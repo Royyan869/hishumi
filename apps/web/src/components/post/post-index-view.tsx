@@ -37,7 +37,7 @@ export function IndexSidebar() {
           </Link>
         ))}
         <p aria-current="page" className="rounded-button bg-surface-variant px-2 py-1.5 text-sm font-medium">
-          Post
+          Komunitas
         </p>
       </nav>
     </aside>
@@ -73,9 +73,9 @@ export function PostIndexView({
       </nav>
 
       <header className="flex flex-col gap-1">
-        <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">Post</h1>
+        <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">Komunitas</h1>
         <p className="max-w-2xl text-base text-ink-variant">
-          Post publik yang dibagikan komunitas HiShumi.
+          Postingan komunitas publik di HiShumi.
         </p>
       </header>
 
@@ -83,24 +83,24 @@ export function PostIndexView({
         <div className="mx-auto flex w-full max-w-2xl flex-col gap-4">
           {invalidCursor ? (
             <Note>
-              Tautan halaman tidak valid. Kembali ke{' '}
+              Tautan halaman tidak valid.{' '}
               <Link href="/post" className="font-medium text-brand-primary hover:underline">
-                awal feed
+                Kembali ke Komunitas
               </Link>{' '}
-              untuk melihat post terbaru.
+              untuk melihat postingan terbaru.
             </Note>
           ) : items.length === 0 ? (
             <Note>
               {cursor !== null ? (
                 <>
-                  Tidak ada lagi post pada halaman ini. Kembali ke{' '}
+                  Tidak ada lagi postingan pada halaman ini.{' '}
                   <Link href="/post" className="font-medium text-brand-primary hover:underline">
-                    awal feed
+                    Kembali ke Komunitas
                   </Link>
                   .
                 </>
               ) : (
-                'Belum ada post publik yang tersedia saat ini.'
+                'Belum ada postingan komunitas publik yang tersedia saat ini.'
               )}
             </Note>
           ) : (
@@ -114,7 +114,7 @@ export function PostIndexView({
                   href="/post"
                   className="inline-flex h-11 items-center justify-center rounded-button border border-outline-variant bg-surface px-5 text-sm font-semibold transition hover:bg-surface-variant"
                 >
-                  Awal feed
+                  Kembali ke Komunitas
                 </Link>
               ) : (
                 <span />

@@ -2,16 +2,16 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 
 export const metadata: Metadata = {
-  title: 'Post tidak ditemukan',
+  title: 'Postingan tidak ditemukan',
   robots: { index: false, follow: false },
 };
 
 export default function PostNotFound() {
   return (
     <main className="mx-auto flex min-h-[60vh] w-full max-w-content flex-col items-center justify-center gap-4 px-6 text-center">
-      <h1 className="text-2xl font-bold">Post tidak ditemukan</h1>
+      <h1 className="text-2xl font-bold">Postingan tidak ditemukan</h1>
       <p className="max-w-md text-sm text-ink-variant">
-        Tautan mungkin salah, atau post ini tidak tersedia untuk publik.
+        Tautan mungkin salah, atau postingan ini tidak tersedia untuk publik.
       </p>
       <Link
         href="/"

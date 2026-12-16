@@ -10,7 +10,7 @@ import './globals.css';
 
 const ROOT_TITLE = 'HiShumi — Komunitas Koi Indonesia';
 const ROOT_DESCRIPTION =
-  'HiShumi Web: lihat post, For Sale, lelang, dan profil publik komunitas koi Indonesia.';
+  'HiShumi Web: lihat postingan komunitas, For Sale, lelang, dan profil publik komunitas koi Indonesia.';
 const ROOT_SOCIAL_IMAGE = fallbackSocialImage();
 
 export const metadata: Metadata = {

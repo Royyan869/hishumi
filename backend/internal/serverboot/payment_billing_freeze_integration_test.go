@@ -28,7 +28,7 @@ func TestBillingPaymentInitiation_CutoverFreeze(t *testing.T) {
 			`UPDATE public.promotion_cutover_freeze SET frozen = false, frozen_at = NULL, updated_at = clock_timestamp() WHERE id = 1`)
 	})
 
-	_, err = h.handler.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
+	_, err = h.initiation.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
 	require.Error(t, err)
 	require.True(t, errors.Is(err, cutover.ErrPromotionFrozen),
 		"initiation while frozen must fail with the freeze guard, got %v", err)

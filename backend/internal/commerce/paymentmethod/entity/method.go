@@ -6,8 +6,8 @@
 // validates it is enabled, and calculates the fee from this table. Mobile/
 // admin never calculate or submit a fee amount — admin (PASS_18W) may edit
 // the table itself, subject to ValidateConfig, but a config edit only ever
-// affects payments created after the edit (see CorePaymentHandler.CreatePayment,
-// which reads the row fresh at payment-creation time).
+// affects payments created after the edit (see the canonical payment
+// initiation service, which reads the row fresh at payment-creation time).
 
 package entity
 

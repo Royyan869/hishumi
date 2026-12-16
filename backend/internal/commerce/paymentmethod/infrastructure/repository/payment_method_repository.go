@@ -162,8 +162,8 @@ type UpdateMethodInput struct {
 // SAFETY: this only ever updates the payment_methods row itself. It never
 // touches orders or payments — a config edit affects payment creation from
 // this point forward only; Payment.GrossAmount for already-created payments
-// is never recalculated (see CorePaymentHandler.CreatePayment, which reads
-// this table fresh at creation time and snapshots the result onto the
+// is never recalculated (see the canonical payment initiation service, which
+// reads this table fresh at creation time and snapshots the result onto the
 // payment/order rows).
 func (r *PaymentMethodRepository) Update(ctx context.Context, tx db.Tx, code string, input UpdateMethodInput) (*entity.Method, error) {
 	var minFee, maxFee *int64

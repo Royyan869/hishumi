@@ -108,11 +108,11 @@ func TestInitiateBillingPayment_SameMethodReusesPending(t *testing.T) {
 
 	billingID := seedPendingBilling(t, h, 20_000)
 
-	first, err := h.handler.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
+	first, err := h.initiation.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
 	require.NoError(t, err)
 	require.NotNil(t, first)
 
-	second, err := h.handler.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
+	second, err := h.initiation.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
 	require.NoError(t, err)
 
 	require.Equal(t, first.PaymentID, second.PaymentID, "same method must reuse the pending payment")
@@ -145,10 +145,10 @@ func TestInitiateBillingPayment_MethodSwitchSupersedesPending(t *testing.T) {
 
 	billingID := seedPendingBilling(t, h, 20_000)
 
-	first, err := h.handler.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
+	first, err := h.initiation.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
 	require.NoError(t, err)
 
-	second, err := h.handler.InitiateBillingPayment(ctx, h.buyerID, billingID, "qris")
+	second, err := h.initiation.InitiateBillingPayment(ctx, h.buyerID, billingID, "qris")
 	require.NoError(t, err)
 
 	require.NotEqual(t, first.PaymentID, second.PaymentID, "different method must not reuse the stale payment")
@@ -182,7 +182,7 @@ func TestFindPendingBillingPayment_ExcludesTerminalRows(t *testing.T) {
 
 	billingID := seedPendingBilling(t, h, 20_000)
 
-	first, err := h.handler.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
+	first, err := h.initiation.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
 	require.NoError(t, err)
 
 	// Terminalize the first payment (deny/cancel/expire family).
@@ -200,7 +200,7 @@ func TestFindPendingBillingPayment_ExcludesTerminalRows(t *testing.T) {
 	}))
 
 	// Retrying after the failure creates a fresh pending payment, not a 500.
-	second, err := h.handler.InitiateBillingPayment(ctx, h.buyerID, billingID, "qris")
+	second, err := h.initiation.InitiateBillingPayment(ctx, h.buyerID, billingID, "qris")
 	require.NoError(t, err)
 	require.NotEqual(t, first.PaymentID, second.PaymentID)
 
@@ -232,7 +232,7 @@ func TestInitiateBillingPayment_RetryAfterTransientGatewayFailure_RecoversSameIn
 	ctx := context.Background()
 	billingID := seedPendingBilling(t, h, 20_000)
 
-	first, err := h.handler.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
+	first, err := h.initiation.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
 	require.Error(t, err)
 	require.Nil(t, first)
 
@@ -246,7 +246,7 @@ func TestInitiateBillingPayment_RetryAfterTransientGatewayFailure_RecoversSameIn
 	t.Logf("before retry: payments=%d payment_id=%s midtrans_order_id=%s status=%s url=%v",
 		len(rows), rows[0].ID, midtransOrderID, rows[0].Status, rows[0].PaymentURL)
 
-	second, err := h.handler.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
+	second, err := h.initiation.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
 	require.NoError(t, err)
 	require.NotNil(t, second)
 	require.Equal(t, intentID, second.PaymentID, "retry must reuse the SAME billing intent")
@@ -276,11 +276,11 @@ func TestInitiateBillingPayment_RetryWhenGatewaySaysExistingTransaction_FailsWit
 	ctx := context.Background()
 	billingID := seedPendingBilling(t, h, 20_000)
 
-	first, err := h.handler.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
+	first, err := h.initiation.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
 	require.Error(t, err)
 	require.Nil(t, first)
 
-	second, retryErr := h.handler.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
+	second, retryErr := h.initiation.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
 	require.Error(t, retryErr)
 	require.Nil(t, second)
 	require.Contains(t, retryErr.Error(), "already in progress")
@@ -320,7 +320,7 @@ func TestInitiateBillingPayment_URLCannotBeAttachedAfterPaymentLeavesPending(t *
 		}))
 	}
 
-	result, persistErr := h.handler.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
+	result, persistErr := h.initiation.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
 	require.Error(t, persistErr)
 	require.Nil(t, result)
 	require.ErrorIs(t, persistErr, paymentrepo.ErrPaymentNotPending)

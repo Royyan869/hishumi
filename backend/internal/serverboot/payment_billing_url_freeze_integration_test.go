@@ -32,7 +32,7 @@ func TestBillingPaymentURLPersist_FrozenDocumentedException(t *testing.T) {
 	ctx := context.Background()
 	billingID := seedPendingBilling(t, h, 20_000)
 
-	claimed, err := h.handler.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
+	claimed, err := h.initiation.InitiateBillingPayment(ctx, h.buyerID, billingID, "bank_transfer")
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
 

@@ -215,7 +215,7 @@ test('repost with LIVE projection still renders the resource card', async () => 
   const { html } = await getIndex();
   assert.ok(html.includes(`/auction/${REPOST_AUCTION_ID}`), 'repost links to /auction/:id');
   assert.match(visibleText(html), new RegExp(REPOST_AUCTION_TITLE));
-  assert.match(visibleText(html), /Repost/, 'repost badge is preserved');
+  assert.match(visibleText(html), /Posting ulang/, 'repost badge is preserved');
 });
 
 test('TOMBSTONE projection keeps the existing fallback', async () => {
