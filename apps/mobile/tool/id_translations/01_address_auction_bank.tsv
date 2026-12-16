@@ -1,0 +1,59 @@
+# Address, app bar, attachments, auction, bank, blocked, bottom sheet.
+addressDeleteMessage	Apakah Anda yakin ingin menghapus alamat ini?\n\n{label}\n{address}
+addressDeleteTitle	Hapus Alamat
+addressInfoAddressBody	Tempat tersimpan untuk menerima atau mengirim barang
+addressInfoAddressTitle	Alamat
+addressInfoClose	Mengerti
+addressInfoPrimaryBody	Satu alamat per akun menjadi default di mana-mana
+addressInfoPrimaryNote	Alamat utama digunakan sebagai tujuan default dan titik asal untuk setiap produk.\nMinimal 1 alamat, maksimal 10 per akun.
+addressInfoTitle	Informasi Alamat
+addressLoginRequired	Silakan masuk untuk melanjutkan
+addressPinHint	Tandai lokasi untuk memudahkan pengiriman
+addressPinSaved	Lokasi Berhasil Ditandai
+addressPinSelect	Pilih Lokasi di Peta
+appBarMessagesTooltip	Pesan
+appBarNotificationsTooltip	Notifikasi
+appBarSearchTooltip	Cari
+attachmentComingSoonBody	Segera hadir...
+attachmentLocationLabel	Lampiran Lokasi
+attachmentUnsupported	Lampiran tidak didukung: {type}
+auctionBidIncrementLabel	Kenaikan Bid
+auctionBuyNowAction	Beli Sekarang - {amount}
+auctionBuyNowLabel	Beli Sekarang
+auctionBuyNowUnavailable	Beli Sekarang tidak tersedia
+auctionDetailTitle	Detail Lelang
+auctionOpenBidLabel	Bid Terbuka
+auctionRelistBuyNowInvalid	Harga Beli Sekarang harus berupa angka bila diisi.
+auctionRelistBuyNowNumber	Harga Beli Sekarang harus berupa angka
+auctionShareCurrentBid	Bid saat ini: {amount}
+backTooltip	Kembali
+bankAccountHolder	Nama Pemilik Rekening
+bankAccountNumber	Nomor Rekening
+bankAccountsTitle	Rekening Bank
+bankAdd	Tambah Rekening Bank
+bankAddAnother	Tambah Rekening Lain
+bankAddedSuccess	Rekening bank berhasil ditambahkan
+bankDelete	Hapus
+bankDeleteMessage	Apakah Anda yakin ingin menghapus rekening bank ini?\n\n{bankName} - {accountNumber}
+bankDeleteTitle	Hapus Rekening Bank
+bankEdit	Ubah
+bankEditTitle	Ubah Rekening Bank
+bankEmptyBody	Tambahkan rekening bank Anda untuk menerima pembayaran dari penjualan.
+bankEmptyTitle	Belum Ada Rekening Bank
+bankLoadFailed	Gagal memuat rekening bank
+bankLoginRequired	Silakan masuk untuk melanjutkan
+bankSectionTitle	Rekening Bank Anda
+bankSecureNote	Informasi rekening bank Anda terenkripsi dan aman.
+bankSetPrimary	Jadikan Utama
+bankUpdatedSuccess	Rekening bank berhasil diperbarui
+blockedEmptyBody	Pengguna yang Anda blokir akan muncul di sini.\nAnda tidak akan melihat postingan atau pesan mereka.
+blockedEmptyTitle	Belum Ada Pengguna Diblokir
+blockedLoadFailed	Gagal memuat pengguna yang diblokir
+blockedLoginRequired	Silakan masuk untuk melihat pengguna yang diblokir
+blockedUnblockMessage	Apakah Anda yakin ingin membuka blokir @{username}? Mereka akan dapat berinteraksi dengan Anda lagi.
+blockedUnblockTitle	Buka Blokir Pengguna
+bottomSheetCancel	Batal
+bottomSheetNoItems	Tidak ada item ditemukan
+bottomSheetSave	Simpan
+catalogCreateAuctionBuyNowFloor	Beli Sekarang minimal harga awal + 1x kenaikan bid.
+catalogCreateAuctionBuyNowLabel	Harga Beli Sekarang (opsional)

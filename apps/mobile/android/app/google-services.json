@@ -1,0 +1,98 @@
+{
+  "project_info": {
+    "project_number": "1079914053843",
+    "project_id": "hishumi",
+    "storage_bucket": "hishumi.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1079914053843:android:c3b70fa71634c2f8e15426",
+        "android_client_info": {
+          "package_name": "com.hishumi.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "1079914053843-1k546uh3lhc141u4kvp4u2fb8rrjgik0.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.hishumi.app",
+            "certificate_hash": "acedb54c313127580f6cb46425bcb7d52be3d781"
+          }
+        },
+        {
+          "client_id": "1079914053843-2ja9oj7d4erbvfos1rp3rou7rimo6h9a.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCaEOGP1Plca56W9LSVPpiawF4lWbU_3xg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "1079914053843-2ja9oj7d4erbvfos1rp3rou7rimo6h9a.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "1079914053843-l7u7munvo067nce4t9muf4dm02lkfulr.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.hishumi.app"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1079914053843:android:8e6ec187771dd075e15426",
+        "android_client_info": {
+          "package_name": "com.hishumi.app.dev"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "1079914053843-1jr4p0mj43qgml9btan5lp0qdbqvqtlv.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.hishumi.app.dev",
+            "certificate_hash": "02392399946dcaf3e8d3cd87ffd53eec0781df24"
+          }
+        },
+        {
+          "client_id": "1079914053843-2ja9oj7d4erbvfos1rp3rou7rimo6h9a.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCaEOGP1Plca56W9LSVPpiawF4lWbU_3xg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "1079914053843-2ja9oj7d4erbvfos1rp3rou7rimo6h9a.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "1079914053843-l7u7munvo067nce4t9muf4dm02lkfulr.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.hishumi.app"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

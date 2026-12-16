@@ -1,0 +1,19 @@
+{
+  "name": "hishumi-image-processor",
+  "version": "2.0.0",
+  "description": "Hishumi Lambda: image variants (thumbnail/medium/large/webp) for hishumi-uploads",
+  "main": "index.js",
+  "private": true,
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.600.0",
+    "sharp": "^0.35.5"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "package:win": "npm install --omit=dev && node scripts/build-zip.js",
+    "package:linux": "npm install --omit=dev --os=linux --cpu=x64 --libc=glibc && node scripts/build-zip.js",
+    "test": "node --test test/handler.test.js"
+  }
+}

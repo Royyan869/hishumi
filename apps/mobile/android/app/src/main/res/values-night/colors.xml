@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 12+ native splash background, dark mode. Matches the dark
+         Flutter splash gradient edges (surfaceContainerLowest = darkGray900
+         #0D1117 in AppColors). Full-bleed: NOT an icon background layer, so
+         no white square is composited behind the logo. -->
+    <color name="splash_background">#0D1117</color>
+</resources>

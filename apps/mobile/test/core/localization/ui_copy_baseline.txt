@@ -1,0 +1,2 @@
+# UI copy cleanup ledger — regenerate with: dart tool/l10n_census.dart
+# Each line is "<file>|<literal>". The ratchet may only shrink this set.

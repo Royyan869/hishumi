@@ -1,0 +1,17 @@
+{
+  "name": "hishumi-video-processor",
+  "version": "2.0.0",
+  "description": "Hishumi Lambda: faststart remux + poster for hishumi-uploads/videos/* (idempotent via hishumi-processed metadata)",
+  "main": "index.js",
+  "private": true,
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.600.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "package:linux": "npm install --omit=dev --os=linux --cpu=x64 --libc=glibc && node scripts/build-zip.js",
+    "test": "node --test test/handler.test.js"
+  }
+}

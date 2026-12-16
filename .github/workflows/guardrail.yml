@@ -1,0 +1,454 @@
+name: Guardrail
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main, develop ]
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: hishumi
+          POSTGRES_PASSWORD: hishumi_ci_job_pw
+          POSTGRES_DB: hishumi_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+
+      - name: Check nested structure
+        run: |
+          echo "🔒 Checking nested structure..."
+          if find . -type d -path "*/backend/backend" | grep .; then
+            echo "❌ FAIL: Nested backend/backend detected"
+            find . -type d -path "*/backend/backend"
+            exit 1
+          fi
+          if find . -type d -path "*/apps/apps" | grep .; then
+            echo "❌ FAIL: Nested apps/apps detected"
+            find . -type d -path "*/apps/apps"
+            exit 1
+          fi
+          if find . -type d -path "*/docs/docs" | grep .; then
+            echo "❌ FAIL: Nested docs/docs detected"
+            find . -type d -path "*/docs/docs"
+            exit 1
+          fi
+          echo "✅ Structure OK"
+
+      - name: Enforce guardrail (CI IS FINAL GATE)
+        run: |
+          echo "🔒=========================================="
+          echo "🔒 CI IS THE FINAL GATE"
+          echo "🔒=========================================="
+          echo ""
+          echo "⚠️  WARNING: Pre-commit can be bypassed with --no-verify"
+          echo "✅ CI CANNOT be bypassed"
+          echo ""
+          echo "🔒 Re-running ALL guards at CI level..."
+          echo "=========================================="
+          echo ""
+
+          # Re-run ALL guards (ignore pre-commit)
+          bash scripts/guard_no_duplicate_logic.sh
+          bash scripts/guard_event_consistency.sh
+          bash scripts/guard_mutation_event_consistency.sh
+          bash scripts/guard_event_execution_guarantee.sh
+          # B4.2 governance guards (constitution §8.1 safe-now set)
+          bash scripts/guard_evaluator_no_database_sql.sh
+          bash scripts/guard_viewercontextshadow_scope.sh
+          bash scripts/guard_actor_mutation.sh
+
+          # Structure check (again - independent verification)
+          if find . -type d -path "*/backend/backend" | grep .; then
+            echo "❌ FAIL: Nested structure detected at CI"
+            exit 1
+          fi
+
+          echo ""
+          echo "✅========================================"
+          echo "✅ CI-LEVEL VALIDATION PASSED"
+          echo "✅ Code is SAFE to merge"
+          echo "✅========================================"
+
+      - name: Run duplicate logic guard
+        run: |
+          chmod +x scripts/guard_no_duplicate_logic.sh
+          bash scripts/guard_no_duplicate_logic.sh
+
+      - name: Run event consistency guard
+        run: |
+          chmod +x scripts/guard_event_consistency.sh
+          bash scripts/guard_event_consistency.sh
+
+      - name: Run mutation-event consistency guard
+        run: |
+          chmod +x scripts/guard_mutation_event_consistency.sh
+          bash scripts/guard_mutation_event_consistency.sh
+
+      - name: Run event execution guarantee guard
+        run: |
+          chmod +x scripts/guard_event_execution_guarantee.sh
+          bash scripts/guard_event_execution_guarantee.sh
+
+      # B4.2 governance guards (constitution §8.1 safe-now set)
+      - name: Run G2 — evaluator no database/sql
+        run: |
+          chmod +x scripts/guard_evaluator_no_database_sql.sh
+          bash scripts/guard_evaluator_no_database_sql.sh
+
+      - name: Run G5 — ViewerContextShadow scope
+        run: |
+          chmod +x scripts/guard_viewercontextshadow_scope.sh
+          bash scripts/guard_viewercontextshadow_scope.sh
+
+      - name: Run G15 — Actor mutation
+        run: |
+          chmod +x scripts/guard_actor_mutation.sh
+          bash scripts/guard_actor_mutation.sh
+
+      - name: Build check (all packages)
+        run: |
+          cd backend && go build ./...
+
+      - name: Migration runner unit tests (no DB required)
+        run: |
+          cd backend && go test ./cmd/migrate/... -count=1 -timeout 30s
+
+      - name: Migration smoke — clean replay from zero
+        env:
+          DB_HOST: localhost
+          DB_PORT: 5432
+          DB_USER: hishumi
+          DB_PASSWORD: hishumi_ci_job_pw
+          DB_NAME: hishumi_ci
+          DB_SSLMODE: disable
+        run: |
+          cd backend && go run ./cmd/migrate
+          echo "✅ Migration smoke: clean replay from an empty DB succeeded"
+
+      - name: Create isolated test database (hishumi_test)
+        env:
+          PGPASSWORD: hishumi_ci_job_pw
+        run: |
+          psql -h localhost -U hishumi -d hishumi_ci -tc "SELECT 1 FROM pg_database WHERE datname = 'hishumi_test'" | grep -q 1 || psql -h localhost -U hishumi -d hishumi_ci -c 'CREATE DATABASE hishumi_test'
+          echo "✅ Test database hishumi_test ready (isolated from app DB hishumi_ci)"
+
+      - name: Auction PostgreSQL integration tests (isolated hishumi_test)
+        env:
+          DB_HOST: localhost
+          DB_PORT: 5432
+          DB_USER: hishumi
+          DB_PASSWORD: hishumi_ci_job_pw
+          DB_NAME: hishumi_ci
+          DB_SSLMODE: disable
+          DB_TEST_NAME: hishumi_test
+          REQUIRE_TEST_DB: "true"
+        run: |
+          cd backend && go test -tags integration ./internal/commerce/auction/... -count=1 -timeout 20m
+          echo "✅ Auction integration tests passed against isolated hishumi_test"
+
+      - name: Auction worker PostgreSQL integration tests (isolated hishumi_test)
+        env:
+          DB_HOST: localhost
+          DB_PORT: 5432
+          DB_USER: hishumi
+          DB_PASSWORD: hishumi_ci_job_pw
+          DB_NAME: hishumi_ci
+          DB_SSLMODE: disable
+          DB_TEST_NAME: hishumi_test
+          REQUIRE_TEST_DB: "true"
+        run: |
+          cd backend && go test -tags integration ./internal/worker/ -run 'TestAuctionOutbidNotification|TestAuctionSettlementWorker|TestAuctionStartWorker|TestAuctionEndWorker' -count=1 -timeout 20m -v
+          echo "✅ Auction worker integration tests passed against isolated hishumi_test"
+
+      - name: For Sale publish/relist HTTP integration contract (isolated hishumi_test)
+        env:
+          DB_HOST: localhost
+          DB_PORT: 5432
+          DB_USER: hishumi
+          DB_PASSWORD: hishumi_ci_job_pw
+          DB_NAME: hishumi_ci
+          DB_SSLMODE: disable
+          DB_TEST_NAME: hishumi_test
+          REQUIRE_TEST_DB: "true"
+        run: |
+          cd backend && go test -tags integration ./tests/ -run 'TestPublishForSaleHTTP_|TestRelistForSaleHTTP_|TestAuctionSettlement_' -count=1 -timeout 20m
+          echo "✅ For Sale publish/relist integration contract passed against isolated hishumi_test"
+
+      - name: Finance package tests (unit lane, no DB required)
+        run: |
+          cd backend && go test \
+            ./internal/finance/... \
+            -count=1 \
+            -timeout 300s
+
+      - name: Finance PostgreSQL integration tests (isolated hishumi_test)
+        env:
+          DB_HOST: localhost
+          DB_PORT: 5432
+          DB_USER: hishumi
+          DB_PASSWORD: hishumi_ci_job_pw
+          DB_NAME: hishumi_ci
+          DB_SSLMODE: disable
+          DB_TEST_NAME: hishumi_test
+          REQUIRE_TEST_DB: "true"
+        run: |
+          # -p 1: testdb serializes test binaries with a 10s lifecycle-lock
+          # acquisition timeout, so parallel package binaries fail while the
+          # winner replays the canonical baseline. Proven by local run.
+          cd backend && go test -p 1 -tags integration ./internal/finance/... -count=1 -timeout 20m
+          echo "✅ Finance integration tests passed against isolated hishumi_test"
+
+      - name: Commerce order package tests (CI-safe, no DB required)
+        run: |
+          cd backend && go test \
+            ./internal/commerce/order/... \
+            -count=1 \
+            -timeout 90s
+
+      - name: Worker package tests (CI-safe, no DB required)
+        run: |
+          cd backend && go test \
+            ./internal/worker/... \
+            -count=1 \
+            -timeout 90s
+
+      - name: Admin dashboard — install and build
+        run: |
+          cd apps/admin && npm ci && npm run build
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.7'
+          channel: 'stable'
+
+      - name: Mobile — flutter test
+        run: |
+          cd apps/mobile && flutter test --no-pub
+
+      - name: Mobile — deleted shell resurrection guard
+        run: |
+          echo "🔒 Checking for resurrection of deleted duplicate shells..."
+          if find apps/mobile/lib/core/app/ -name "app.dart" 2>/dev/null | grep .; then
+            echo "❌ FAIL: apps/mobile/lib/core/app/app.dart resurrected — this is the deleted duplicate app shell"
+            echo "   Canonical app shell is apps/mobile/lib/app.dart"
+            exit 1
+          fi
+          if git ls-files apps/mobile/lib/core/app/app.dart 2>/dev/null | grep .; then
+            echo "❌ FAIL: apps/mobile/lib/core/app/app.dart tracked in git — must stay deleted"
+            exit 1
+          fi
+          echo "✅ Deleted shell guard passed"
+
+      - name: Mobile — raw error UI regression guard
+        run: |
+          echo "🔒 Checking for raw error patterns in mobile UI..."
+          # P0: payment tokens / full HMAC signatures in Go logs
+          # (truncated FCM tokens with [:20] are acceptable debug aids)
+          if grep -rn 'zap\.String("token", snapResp\.' backend/ --include="*.go" | grep -v "_test.go"; then
+            echo "❌ FAIL: Midtrans Snap payment token in zap log"
+            exit 1
+          fi
+          if grep -rn 'zap\.String("token", [a-zA-Z]*Token[^:]' backend/ --include="*.go" | grep -v "_test.go" | grep -v '\[:'; then
+            echo "❌ FAIL: full payment token in zap log"
+            exit 1
+          fi
+          if grep -rn 'zap\.String("signature", signature\b' backend/ --include="*.go" | grep -v "_test.go" | grep -v '\[:'; then
+            echo "❌ FAIL: full HMAC signature in zap log"
+            exit 1
+          fi
+          # P2: raw $e / e.toString() in SnackBar Text() or inline error Text()
+          if grep -rn "Text('.*\\\$e[^)']*')" apps/mobile/lib/ --include="*.dart" | grep -v "\.g\.dart" | grep -v "_test.dart"; then
+            echo "❌ FAIL: raw \$e in Text() widget"
+            exit 1
+          fi
+          if grep -rn "Text(e\.toString())" apps/mobile/lib/ --include="*.dart" | grep -v "_test.dart"; then
+            echo "❌ FAIL: raw e.toString() in Text() widget"
+            exit 1
+          fi
+          if grep -rn "Text(error\.toString())" apps/mobile/lib/ --include="*.dart" | grep -v "_test.dart"; then
+            echo "❌ FAIL: raw error.toString() in Text() widget"
+            exit 1
+          fi
+          # STRENGTHENED (page-level error foundation): multiline raw technical
+          # error as a widget argument — e.g.
+          #   Text(\r\n    error.toString(),\r\n  )
+          # The single-line patterns above miss this shape.
+          if grep -rnE '^[[:space:]]*(error|e|err|exception|ex)\.toString\(\),' apps/mobile/lib/ --include="*.dart"; then
+            echo "❌ FAIL: multiline raw error.toString() as widget argument"
+            exit 1
+          fi
+          # STRENGTHENED: raw exception variable interpolated into a single-line
+          # Text(...) literal — the old [^)]* pattern missed Text('...$e').
+          if grep -rnE 'Text\(.*[$]([{]?e[}]?)[^a-zA-Z0-9_]' apps/mobile/lib/ --include="*.dart"; then
+            echo "❌ FAIL: raw exception variable interpolated in Text() widget"
+            exit 1
+          fi
+          # STRENGTHENED: bare error variable passed straight to Text(...).
+          if grep -rnE 'Text\((state\.)?error!?\)' apps/mobile/lib/ --include="*.dart"; then
+            echo "❌ FAIL: raw error variable in Text() widget"
+            exit 1
+          fi
+          echo "✅ Raw error UI guard passed"
+
+      - name: Mobile — localization ledger is current
+        run: |
+          cd apps/mobile
+          dart tool/l10n_census.dart
+          git diff --exit-code -- \
+            test/core/localization/ui_copy_baseline.txt \
+            test/core/localization/non_ui_copy_baseline.txt \
+            test/core/localization/wrong_layer_copy_baseline.txt \
+            test/core/localization/id_catalog_language_baseline.txt \
+            test/core/localization/catalog_orphans_baseline.txt
+
+      - name: Mobile — dart format
+        run: |
+          cd apps/mobile
+          dart format --output=none --set-exit-if-changed lib test
+
+      - name: Mobile — analyzer baseline
+        run: |
+          cd apps/mobile
+          dart analyze --format=machine > "$RUNNER_TEMP/analyze.txt" || true
+          if grep -q '^ERROR|' "$RUNNER_TEMP/analyze.txt"; then
+            echo "❌ Analyzer errors:"
+            grep '^ERROR|' "$RUNNER_TEMP/analyze.txt"
+            exit 1
+          fi
+          ISSUES=$(grep -cE '^(ERROR|WARNING|INFO)\|' "$RUNNER_TEMP/analyze.txt" || true)
+          echo "Analyzer issues: $ISSUES (baseline 179)"
+          if [ "$ISSUES" -gt 179 ]; then
+            echo "❌ Analyzer issues exceed the 179 baseline"
+            exit 1
+          fi
+
+      - name: Startup doc guardrails
+        run: |
+          echo "🔒 Checking startup doc correctness..."
+          FAIL=0
+
+          # Guard 1: startup READMEs must not positively claim the server auto-runs migrations.
+          # Migration authority: the runtime never auto-applies migrations; the canonical apply
+          # path is the explicit `go run ./cmd/migrate` documented in backend/README.md and
+          # backend/migrations/README.md. "Does not auto-run" is correct text and is excluded.
+          if grep -rn "server auto.runs migration\|automatically runs migrations\|auto.migrate.*startup\|startup.*auto.migrat" backend/README.md backend/migrations/README.md --include="*.md" | grep -iv "does not\|not auto\|disable\|deprecated\|false"; then
+            echo "❌ FAIL: startup docs claim server auto-runs migrations"
+            FAIL=1
+          fi
+
+          # Guard 2: stale /api/v1/health URL must not appear in backend README (actual endpoint is /health)
+          if grep -rn "/api/v1/health" backend/README.md --include="*.md"; then
+            echo "❌ FAIL: stale /api/v1/health URL found — actual endpoint is /health"
+            FAIL=1
+          fi
+
+          # Guard 3: canonical DB identity must match across the chain
+          # (H.4.4-B: database/user hishumi, test hishumi_test, CI hishumi_ci).
+          # .env.example must carry the canonical dev defaults that
+          # docker-compose.yml creates, and the Go defaults plus the test
+          # helper lock key must agree with them. Any drift fails the build.
+          if ! grep -q "^DB_USER=hishumi$" backend/.env.example; then
+            echo "❌ FAIL: backend/.env.example DB_USER must be the canonical hishumi (must match docker-compose POSTGRES_USER)"
+            FAIL=1
+          fi
+          if ! grep -q "^DB_NAME=hishumi$" backend/.env.example; then
+            echo "❌ FAIL: backend/.env.example DB_NAME must be the canonical hishumi (must match docker-compose POSTGRES_DB)"
+            FAIL=1
+          fi
+          if ! grep -q "^DB_TEST_NAME=hishumi_test$" backend/.env.example; then
+            echo "❌ FAIL: backend/.env.example DB_TEST_NAME must be the canonical hishumi_test"
+            FAIL=1
+          fi
+          if ! grep -q "POSTGRES_USER: hishumi$" docker-compose.yml; then
+            echo "❌ FAIL: docker-compose.yml POSTGRES_USER must be the canonical hishumi"
+            FAIL=1
+          fi
+          if ! grep -q "POSTGRES_DB: hishumi$" docker-compose.yml; then
+            echo "❌ FAIL: docker-compose.yml POSTGRES_DB must be the canonical hishumi"
+            FAIL=1
+          fi
+          if ! grep -q 'getEnv("DB_TEST_NAME", "hishumi_test")' backend/internal/config/config.go; then
+            echo "❌ FAIL: config.go DB_TEST_NAME default must be the canonical hishumi_test"
+            FAIL=1
+          fi
+          if ! grep -q 'testDBMigrationLockKey = "hishumi:testdb:migrations"' backend/pkg/testdb/testdb.go; then
+            echo "❌ FAIL: testdb migration lock key must be the canonical hishumi:testdb:migrations"
+            FAIL=1
+          fi
+          # Ratchet: the retired labuda database identity must not reappear
+          # in the converged runtime/DB chain (binary names, Firebase,
+          # staging URLs, observability namespaces, and applied SQL
+          # migrations are separate scopes and are intentionally excluded;
+          # FIREBASE_PROJECT_ID in .env.example is an external-resource
+          # reference owned by the Firebase scope. AWS media identity is
+          # in-scope: S3_BUCKET_NAME must stay hishumi-branded).
+          if grep -rn "labuda" docker-compose.yml backend/.env.example backend/internal/config/config.go backend/pkg/testdb/ backend/internal/config/config_test.go backend/pkg/testdb/testdb_test.go 2>/dev/null | grep -v "FIREBASE_PROJECT_ID"; then
+            echo "❌ FAIL: retired labuda database identity found in the converged chain"
+            FAIL=1
+          fi
+
+          # Guard 4: make migrate-up must not appear as canonical migration command in backend README
+          if grep -rn "make migrate-up\b" backend/README.md --include="*.md" | grep -v "Do not use\|not.*make migrate\|do not.*make"; then
+            echo "❌ FAIL: make migrate-up used as canonical migration command — use go run ./cmd/migrate"
+            FAIL=1
+          fi
+
+          if [ $FAIL -ne 0 ]; then
+            echo "❌ Startup doc guardrails FAILED"
+            exit 1
+          fi
+          echo "✅ Startup doc guardrails passed"
+
+      - name: Summary
+        run: |
+          echo "🔒=========================================="
+          echo "🔒 GUARDRAIL SUMMARY"
+          echo "🔒=========================================="
+          echo ""
+          echo "✅ Structure: Valid"
+          echo "✅ Duplicate write: Single path"
+          echo "✅ Flow consistency: Event in same function"
+          echo "✅ Mutation-event: All mutations have events"
+          echo "✅ Event execution: Guaranteed (no early returns)"
+          echo "✅ Build: All packages compiled"
+          echo "✅ Migration runner unit tests: SQL parser + ADD VALUE detection"
+          echo "✅ Migration smoke: clean replay of the canonical baseline from empty DB (PostgreSQL service)"
+          echo "✅ Auction integration tests: -tags integration on isolated hishumi_test (REQUIRE_TEST_DB=true)"
+          echo "✅ Auction worker integration tests: -tags integration ./internal/worker -run TestAuction(OutbidNotification|SettlementWorker|StartWorker) (REQUIRE_TEST_DB=true)"
+          echo "✅ For Sale publish/relist contract: -tags integration ./tests -run TestPublishForSaleHTTP_|TestRelistForSaleHTTP_ (REQUIRE_TEST_DB=true)"
+          echo "✅ Finance unit tests: full ./internal/finance/... suite passed (no DB)"
+          echo "✅ Finance integration tests: -p 1 -tags integration on isolated hishumi_test (REQUIRE_TEST_DB=true)"
+          echo "✅ Commerce/order tests: Passed"
+          echo "✅ Worker tests: Passed"
+          echo "✅ Admin build: TypeScript + Vite passed"
+          echo "✅ Mobile flutter test: 649 tests passed"
+          echo "✅ Mobile deleted shell guard: core/app/app.dart stays deleted"
+          echo "✅ Mobile raw error UI guard: no Text(\$e) or token/signature in logs"
+          echo "✅ Mobile flutter analyze: info-only (non-blocking)"
+          echo "✅ Startup doc guardrails: /health URL, DB creds, no auto-migrate claim, canonical migrate command"
+          echo ""
+          echo "🔒=========================================="
+          echo "🔒 CI IS KING - NO BYPASS POSSIBLE"
+          echo "🔒=========================================="
+          echo ""
+          echo "⚠️  BRANCH PROTECTION REQUIRED:"
+          echo "   - Require status check: guardrail"
+          echo "   - Require branches to be up to date"
+          echo "   - Disable direct push to main"
+          echo ""

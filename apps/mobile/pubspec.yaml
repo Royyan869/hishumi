@@ -1,0 +1,150 @@
+name: hishumi
+description: "HiShumi - Social Commerce Platform untuk Komunitas Koi Indonesia"
+publish_to: 'none'
+
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.9.2
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+
+  # Core Dependencies
+  cupertino_icons: ^1.0.8
+
+  # Firebase - Canonical services only
+  firebase_core: ^4.1.1
+  firebase_auth: ^6.1.0
+  firebase_messaging: ^16.0.3  # Push notifications
+  firebase_analytics: ^12.0.3  # Product analytics
+  firebase_crashlytics: ^5.0.0  # Crash/error monitoring
+  firebase_performance: ^0.11.0  # Performance monitoring
+  google_sign_in: ^6.2.1
+
+  # AWS SDK (video storage + deletion)
+  # aws_s3_api: ^2.1.0  # Video storage for large files - not compatible
+
+  # State Management - Latest
+  flutter_riverpod: ^3.0.0
+  riverpod_annotation: ^4.0.0
+
+  # Networking - Latest
+  dio: ^5.7.0
+  web_socket_channel: ^3.0.1  # WebSocket for real-time communication
+
+  # Payment Gateway
+  webview_flutter: ^4.11.1  # WebView untuk in-app payment flow
+
+  # Local Storage - Latest
+  shared_preferences: ^2.3.2
+  flutter_secure_storage: ^10.0.0
+
+  # UI/UX - Latest
+  go_router: ^17.0.1
+  cached_network_image: ^3.4.1
+  camera: ^0.11.3
+  permission_handler: ^12.0.1
+  image_picker: ^1.1.2
+  file_picker: ^10.3.3
+  blurhash_dart: ^1.2.1
+  flutter_blurhash: ^0.9.1
+  image: ^4.2.0
+  video_player: ^2.9.2
+  video_player_web: ^2.3.2
+  chewie: ^1.8.5  # Video player with built-in controls
+  emoji_picker_flutter: ^4.3.0
+  visibility_detector: ^0.4.0+2
+  flutter_local_notifications: ^20.0.0  # Local notifications (Phase 1: notification module)
+  fl_chart: ^1.1.1  # Charts and graphs for analytics
+
+  # Utils - Latest
+  intl: ^0.20.2
+  timezone: ^0.10.1  # Canonical WIB (Asia/Jakarta) <-> UTC conversion authority
+  get_it: ^9.2.0
+  logger: ^2.4.0
+  logging: ^1.3.0
+  meta: ^1.17.0
+  riverpod: ^3.0.0
+  uuid: ^4.5.0
+  equatable: ^2.0.5
+  http: ^1.5.0
+  json_annotation: ^4.9.0
+  freezed_annotation: ^3.0.0
+  wechat_assets_picker: ^10.1.0
+  geolocator: ^14.0.2
+  geocoding: ^4.0.0
+
+  # Share Module
+  share_plus: ^12.0.1
+  url_launcher: ^6.3.1
+  crop_your_image: ^2.0.0
+  google_maps_flutter: ^2.14.0
+  google_places_flutter: ^2.1.1
+
+  # Contact Picker
+  flutter_contacts: ^1.1.9+2
+
+  # File Export
+  csv: ^6.0.0  # CSV file generation
+  pdf: ^3.11.1  # PDF file generation
+  path_provider: ^2.1.4  # Get device directories for file storage
+
+  # QR Code & Barcode
+  qr_flutter: ^4.1.0  # QR code generation for entry tags
+  mobile_scanner: ^7.1.4  # Barcode scanning for judging
+  printing: ^5.14.2  # PDF printing for entry tags - locked due to 5.14.2 bug
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter
+  # Imported directly by the polling/stream-identity tests; leaving it only
+  # transitive made the analyzer flag those imports as undeclared.
+  fake_async: ^1.3.3
+  flutter_lints: ^6.0.0
+  mockito: ^5.6.3
+  build_runner: ^2.10.5
+  json_serializable: ^6.8.0
+  freezed: ^3.0.0
+  riverpod_generator: ^4.0.0+1
+  flutter_launcher_icons: ^0.14.1
+
+flutter:
+  uses-material-design: true
+  generate: true
+
+  assets:
+    - assets/images/
+
+  fonts:
+    - family: Inter
+      fonts:
+        - asset: assets/fonts/inter/Inter-Regular.ttf
+        - asset: assets/fonts/inter/Inter-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/inter/Inter-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/inter/Inter-Bold.ttf
+          weight: 700
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: "assets/images/app_logo.png"
+  adaptive_icon_background: "#FFFFFF"
+  adaptive_icon_foreground: "assets/images/app_logo.png"
+  web:
+    generate: true
+    image_path: "assets/images/app_logo.png"
+    background_color: "#0175C2"
+    theme_color: "#0175C2"
+  windows:
+    generate: true
+    image_path: "assets/images/app_logo.png"
+    icon_size: 256
+  remove_alpha_ios: true

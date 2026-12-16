@@ -1,0 +1,2 @@
+# Indonesian-catalog language ledger — regenerate with: dart tool/l10n_census.dart
+# Each line is "<key>|<value>" for a value that still reads as English.

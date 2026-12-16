@@ -1,0 +1,155 @@
+# HiShumi Architecture Health Program — Control Document
+
+**Status:** ACTIVE / Phase 2 — Architectural Health Assessment (all 4 applications mapped; Backend ASSESSING; Backend Assessment 01 recorded; Backend Assessment 02 / ARC-BE-002 CLOSED and locked)
+**Authority:** Subordinate to `cara-kerja.md`, `GUIDE_CLEANUP.md`, `HISHUMI_CLEANUP_FIRST.md`. In case of conflict, those three documents prevail.
+**Scope:** Program control, registry, and phase governance. Mapping facts live in mapping files; findings live in the issue registry; this document declares no assessment verdicts itself.
+
+Related documents:
+
+- Central issue registry: `docs/engineering/ARCHITECTURE_ISSUE_REGISTRY.md`
+- Session handoff template: `docs/engineering/SESSION_HANDOFF_TEMPLATE.md`
+- Anti-pattern taxonomy: `docs/engineering/ANTI_PATTERN_TAXONOMY.md`
+
+---
+
+## A. Program Objective
+
+HiShumi is a zero-to-one application. The desired architectural end-state is:
+
+1. One business concept = one canonical authority, in every application and across applications.
+2. No duplicate authority, no competing implementation, no zombie compatibility layer without an explicit current Owner requirement.
+3. Every proven-obsolete implementation is removed end-to-end (producer, consumer, contract, schema, test, docs, residue), not hidden.
+4. Complexity exists only when justified by a current business or technical requirement: business truth → simple model → one authority → implementation.
+5. Every scope closes with positive proof (canonical works) and, where resurrection risk exists, negative proof / residue search (obsolete stays dead).
+6. Closed scopes stay locked; reopening requires a legitimate trigger per `cara-kerja.md` §6 / `HISHUMI_CLEANUP_FIRST.md` §14.
+7. Any session can continue from documents + codebase without re-discovering settled facts.
+
+This program is the permanent control system for reaching and holding that state. It does not replace existing governance; it operationalizes it across sessions and applications.
+
+Non-objectives:
+
+- This program never overrides Owner business truth, ChatGPT architectural direction, or Codex executor roles defined in `cara-kerja.md`.
+- This program never authorizes rollback, restore, or resurrection of rejected designs via Git history.
+- This program never grants backward-compatibility obligations; those require an explicit current requirement.
+
+---
+
+## B. Application Inventory
+
+Repository paths below were verified against the current filesystem on 2026-12-16. Technology labels describe the primary stack per application directory.
+
+| Application | Technology | Repository path | Assessment status | Current active scope | Overall status |
+|-------------|------------|-----------------|-------------------|----------------------|----------------|
+| Backend | Go | `backend/` | ASSESSING | None (Assessment 01 closed; ARC-BE-002 CLOSED and locked) | ASSESSMENT IN PROGRESS (Phase 2) |
+| Mobile | Flutter | `apps/mobile/` | MAPPED | None | AWAITING ASSESSMENT (Phase 2) |
+| Admin | React (Vite) | `apps/admin/` | MAPPED | None | AWAITING ASSESSMENT (Phase 2) |
+| Website | Next.js | `apps/web/` | MAPPED | None | AWAITING ASSESSMENT (Phase 2) |
+
+Rules:
+
+- This table is the only authoritative tracker of per-application program state.
+- `Assessment status` allowed values: `NOT MAPPED` → `MAPPING` → `MAPPED` → `ASSESSING` → `ASSESSED`.
+- `Current active scope` holds at most one entry per application (one active implementation scope globally; see §E).
+- `Overall status` reflects program phase position, not code quality judgments. No quality verdict is declared in this control document.
+- Paths are factual and verified. Do not invent new paths here; verify first.
+
+---
+
+## C. Program Phases
+
+### Phase 0. Program Foundation
+
+Establish this control document, the central issue registry, the handoff standard, and the anti-pattern taxonomy. Declare no findings. Exit criteria: all four documents exist, cross-referenced, Markdown-validated, Git status clean and understood.
+
+### Phase 1. Repository Architecture Mapping
+
+Per application, record factual structure: entry points, layers, authorities, producers/consumers, contracts, persistence, routing, state, workers, tests/fixtures. Mapping asserts what EXISTS, never what SHOULD exist. No severity, no refactoring.
+
+Status: complete for all four applications — Backend, Mobile, Admin, Website mapping handoffs filed 2026-12-16; Phase 1 gate met.
+
+### Phase 2. Architectural Health Assessment (current)
+
+Focused, evidence-backed assessment per mapped scope. Stop when sufficient evidence exists to classify (per `cara-kerja.md` §2.3 / `GUIDE_CLEANUP.md` §6). Out-of-scope findings go to the registry, not into the active scope.
+
+Current progress: Backend Assessment 01 — Composition Root & Dependency Wiring scope handoff filed 2026-12-16; findings recorded in registry as IDENTIFIED. Backend Assessment 02 — Worker Lifecycle: `ARC-BE-002` implementation and closure handoffs filed 2026-12-17; ChatGPT approved the implementation and ARC-BE-002 is `CLOSED` with its implementation surface locked (other backend findings remain IDENTIFIED). Backend remains `ASSESSING` — not `ASSESSED`; Phase 2 is not complete.
+
+### Phase 3. Issue Classification and Prioritization
+
+Every finding enters the registry as `IDENTIFIED`, then moves only on evidence: `INVESTIGATING` → `CONFIRMED` (or `DEFERRED` / `UNRESOLVED`). Severity follows `cara-kerja.md` §7 (P0/P1/P2/P3). Classification follows the registry taxonomy (CANONICAL / REQUIRED, OBSOLETE, OVERCOMPLICATED, DUPLICATED, MISPLACED RESPONSIBILITY, INCOMPLETE, AMBIGUOUS). An identified issue is not automatically a confirmed defect.
+
+### Phase 4. Controlled Refactoring
+
+One active implementation scope at a time, following the mandatory cycle: Problem → Business Truth → Focused Audit → Design Decision → Implementation → Verification → Scoped Cleanup → Close. Cleanup is part of closure, bounded to the proven scope. No global cleanup passes.
+
+### Phase 5. Cross-Application Convergence
+
+Resolve cross-application authority conflicts (ARC-CROSS-XXX): backend contract vs. mobile/admin/web consumers, duplicated business logic, divergent lifecycles. Converge callers to one canonical authority, then purge competitors end-to-end.
+
+### Phase 6. Final Architectural Health Review
+
+Verify measurable completion criteria (§F) across all four applications. Confirm registry state (every issue CLOSED, DEFERRED with reason, or UNRESOLVED with owner decision routed). Lock the program state with a handoff.
+
+Phase gating: a phase is entered only when the previous phase's exit criteria and required proofs are met. Skipping phases is forbidden.
+
+---
+
+## D. Global Progress
+
+All counters are factual as of 2026-12-17, updated per filed mapping/assessment/implementation handoffs and the issue registry. Do not edit without evidence.
+
+| Metric | Count |
+|--------|-------|
+| Applications mapped | 4 |
+| Applications assessed | 0 |
+| Confirmed issues | 0 |
+| Issues closed | 1 |
+| Issues deferred | 0 |
+| Unresolved decisions | 0 |
+
+Update rules:
+
+- `Applications mapped/assessed` increment only when the corresponding per-application mapping/assessment handoff is filed.
+- `Confirmed issues` counts registry issues in `CONFIRMED`, `READY`, `IN PROGRESS`, or `VERIFYING`.
+- `Issues closed/deferred` count registry issues in `CLOSED` / `DEFERRED`.
+- `Unresolved decisions` counts registry issues in `UNRESOLVED` plus any open `Owner decision required = YES` without a recorded decision.
+- Never fabricate counts. Zero is a valid factual count when no qualifying issues/decisions exist.
+
+---
+
+## E. Execution Governance
+
+Binding rules, derived from `cara-kerja.md` §§8–10 and `HISHUMI_CLEANUP_FIRST.md` §§12–16:
+
+1. **One active implementation scope.** Maximum one scope under implementation across the whole program at any time.
+2. **One active verification scope.** Verification of a just-implemented scope may overlap handoff preparation but does not authorize starting a new implementation scope.
+3. **One next priority.** Exactly one queued next priority may be named in a handoff. Everything else is backlog in the registry.
+4. **Findings outside scope go to the registry.** Record with status `IDENTIFIED`, classify severity, do not expand the active scope — except a genuine P0/P1 blocker, escalated per rule 5.
+5. **P0/P1 blocker escalation.** A P0 stops the release path; a P1 blocking the active scope or internal beta is escalated to ChatGPT/Owner with Facts → Risks → Options → Recommendation before any scope expansion. The expansion, if approved, becomes the new single active scope.
+6. **Closed scopes cannot be reopened without a legitimate trigger.** Triggers only: real runtime bug, regression, failing build/test/migration/integration proof, proven active authority conflict, backend contract change, security/data/financial/authorization risk, negative-contract regression, or changed Owner business truth. Cosmetic preference, hypothetical reuse, or old-test greenness never qualifies.
+7. **Agent report = claim.** `PASS`, `clean`, `no competing authority`, `safe to delete` require cited evidence. Insufficient evidence = `UNPROVEN`, not `PASS`.
+8. **No resurrection machinery.** No rollback/restore of rejected designs via Git; no alias/fallback/compatibility shim without an explicit current requirement. If a past need genuinely recurs, rebuild from current business requirement → current canonical authority → current architecture → current proof.
+9. **Bounded cleanup.** Scoped cleanup is mandatory before closure but stays inside the proven scope. Global cleanup passes are forbidden.
+
+---
+
+## F. Definition of Program Completion
+
+The program is complete only when ALL of the following hold simultaneously, with evidence on file:
+
+1. All four applications have status `ASSESSED`, with mapping + assessment handoffs filed.
+2. Every registry issue is in a terminal state: `CLOSED` (with closure evidence) or `DEFERRED` (with reason + re-entry trigger). Zero issues in `IDENTIFIED`, `INVESTIGATING`, `CONFIRMED`, `READY`, `IN PROGRESS`, or `VERIFYING`.
+3. Zero `UNRESOLVED` issues and zero open `Owner decision required` items without a recorded Owner decision.
+4. Per closed scope: canonical authority is singular and documented; competing authorities are purged end-to-end; residue search is clean; positive proof passes; negative proof passes wherever resurrection risk existed.
+5. No active duplicate authority, fallback to a rejected design, or compatibility layer lacking an explicit current requirement — verified by final residue sweep per application.
+6. Protected-path and diff discipline held on the final scopes (no out-of-scope changes in closing diffs).
+7. Final handoff filed per `SESSION_HANDOFF_TEMPLATE.md` declaring program-level closure, with Git status recorded and understood.
+
+Until then, report only phase-level completion (e.g., "Phase 0 complete"), never whole-program completion.
+
+---
+
+## Document Maintenance
+
+- Owner of this document's technical direction: ChatGPT. Executor of updates: Codex/agent.
+- Amendments require: reason, evidence or governance reference, and a handoff entry. No silent edits to phases, gates, or completion criteria.
+- Existing governance (`cara-kerja.md`, `GUIDE_CLEANUP.md`, `HISHUMI_CLEANUP_FIRST.md`) is never edited from this program without explicit justification recorded here.

@@ -1,0 +1,93 @@
+# Chat, checkout, create sheet, discount.
+chatBlockAction	Blokir
+chatBlockConsequenceChatHidden	Chat dengan pengguna ini akan disembunyikan
+chatBlockConsequenceFollowRemoved	Hubungan mengikuti akan dihapus
+chatBlockConsequenceView	Anda tidak akan melihat konten dari pengguna ini
+chatBlockConsequenceVisibility	Pengguna ini tidak akan dapat melihat konten Anda
+chatBlockedSuccess	{name} telah diblokir
+chatComposerHint	Ketik pesan...
+chatCopyAction	Salin
+chatDayToday	Hari Ini
+chatDayYesterday	Kemarin
+chatDialogCancel	Batal
+chatEmptyThreadBody	Kirim pesan untuk memulai percakapan
+chatFailedLoadMessages	Gagal memuat pesan
+chatInfoSemantic	Info Obrolan
+chatListDeleteAction	Hapus chat
+chatListDeleteBody	Ini akan menghapus chat untuk Anda. Orang lain masih dapat melihatnya.
+chatListDeleteConfirm	Hapus
+chatListDeleteTitle	Hapus chat?
+chatListMarkAllRead	Tandai semua telah dibaca
+chatListSearchHint	Cari chat...
+chatListTitle	Pesan
+chatNoMessages	Belum ada pesan
+chatReplyPreviewPlaceholder	Pratinjau isi pesan...
+chatReplyingTo	Membalas...
+chatReportMessage	Laporkan Pesan
+chatReportUser	Laporkan Pengguna
+chatRetry	Coba Lagi
+chatSupportInfoOrderId	ID Pesanan: {id}
+chatUnknownDisplayName	pengguna ini
+checkoutRefreshAction	Muat Ulang
+createSheetCheckingSeller	Memeriksa status seller
+createSheetCheckingSellerSubtitle	Alat seller akan muncul setelah data akun Anda siap.
+createSheetTitle	Buat
+discountAmountValueLabel	Jumlah Diskon (Rp) *
+discountBasicInfoTitle	Informasi Dasar
+discountCodeHintExample	Contoh: KOHAKU50
+discountCodeImmutableNote	Kode diskon tidak dapat diubah setelah dibuat
+discountCreateAction	Buat Diskon
+discountCreateSuccess	Diskon berhasil dibuat!
+discountDeactivateTitle	Nonaktifkan Diskon
+discountDeleteConfirmBody	Apakah Anda yakin ingin menghapus diskon "{code}"? Tindakan ini tidak dapat dibatalkan.
+discountDeleteTitle	Hapus Diskon
+discountDeleteUsedBody	Diskon ini telah digunakan {count} kali dan tidak dapat dihapus.
+discountDescriptionHintExample	Contoh: diskon 50% untuk semua Kohaku
+discountDescriptionLabel	Deskripsi (Opsional)
+discountDiscardTitle	Buang Perubahan?
+discountEditAction	Ubah
+discountEmptyActive	Tidak ada diskon aktif
+discountEmptyExpired	Tidak ada diskon kedaluwarsa
+discountEmptyInactive	Tidak ada diskon nonaktif
+discountExpiresOnLabel	Berlaku Sampai *
+discountExpiryTitle	Tanggal Kedaluwarsa
+discountGuideClose	Mengerti
+discountGuideDeleteBody	Hapus diskon secara permanen dari sistem.
+discountGuideDeleteRule1	• Hanya diskon yang belum pernah digunakan yang dapat dihapus
+discountGuideDeleteRule2	• Diskon yang sudah digunakan tidak dapat dihapus (untuk jejak audit)
+discountGuideDeleteRule3	• Tindakan ini tidak dapat dibatalkan
+discountGuideEditBody	Ubah informasi diskon yang telah dibuat.
+discountGuideEditRuleUnused	• Diskon belum pernah digunakan: Semua kolom dapat diubah
+discountGuideEditRuleUsed	• Diskon sudah digunakan: Hanya beberapa kolom yang dapat diubah (status, deskripsi, perpanjang periode, tambah batas)
+discountGuideEditTitle	Ubah
+discountGuideTip	Tips: Gunakan "Nonaktifkan" untuk menghentikan diskon sementara, dan "Hapus" untuk membersihkan diskon yang salah input atau untuk pengujian.
+discountGuideTitle	Panduan Pengelolaan Diskon
+discountGuideToggleBody	Ubah status aktif/nonaktif diskon.
+discountGuideToggleRule1	• Aktifkan: Diskon dapat digunakan oleh pembeli
+discountGuideToggleRule2	• Nonaktifkan: Pembeli tidak dapat menggunakan diskon ini
+discountGuideToggleRule3	• Jika diskon sudah digunakan, peringatan akan muncul saat menonaktifkan
+discountGuideToggleTitle	Nonaktifkan / Aktifkan
+discountLoginRequired	Silakan masuk terlebih dahulu
+discountMinPurchaseLabel	Jumlah Pembelian Minimum (Opsional)
+discountPercentageMax	Persentase maksimum 100%
+discountPercentageValueLabel	Nilai Persentase (%) *
+discountSaveChanges	Simpan Perubahan
+discountStatusActive	Aktif
+discountStatusExpired	Kedaluwarsa
+discountStatusInactive	Nonaktif
+discountTabActive	Aktif
+discountTabExpired	Kedaluwarsa
+discountTabInactive	Nonaktif
+discountTypeFlatAmount	Diskon Harga (Rp)
+discountTypeLabel	Jenis Diskon *
+discountTypeValueTitle	Jenis & Nilai
+discountUsageLimitBody	Batasi total penggunaan kode ini oleh semua pembeli. Biarkan kosong untuk tanpa batas.
+discountUsageLimitLabel	Batas Total Penggunaan (Opsional)
+discountUsedBannerBody	Diskon ini telah digunakan {count} kali. Beberapa kolom tidak dapat diubah untuk menjaga konsistensi data.
+discountUsedBannerRuleAddLimit	• Tambah batas penggunaan
+discountUsedBannerRuleExtend	• Perpanjang tanggal kedaluwarsa
+discountUsedBannerTitle	Diskon Sudah Digunakan
+discountUsedBannerWhatChanges	Yang dapat diubah:
+discountValidityBody	Diskon aktif segera dan kedaluwarsa pada tanggal yang dipilih.
+discountValuePositive	Nilai harus lebih besar dari 0
+discountValueRequired	Nilai diskon wajib diisi

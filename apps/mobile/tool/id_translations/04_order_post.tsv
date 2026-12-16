@@ -1,0 +1,55 @@
+# Order, payment, personal info, pinpoint, popup, post.
+orderActionConfigMissingBody	Silakan hubungi support
+orderActionConfigMissingStatus	Status pesanan: {status}
+orderActionConfigMissingTitle	Konfigurasi Aksi Tidak Tersedia
+orderActionInfoFinancial	Aksi Finansial
+orderActionInfoTitle	Info Aksi
+orderActionNotAvailableTitle	Aksi Tidak Tersedia
+orderDetailTitle	Detail Pesanan
+orderIdLabel	ID Pesanan
+orderListBuyerTitle	Pesanan Saya
+orderListItemCount	{count} barang
+orderListItemCountPlural	{count} barang
+orderListLoginRequired	Silakan masuk terlebih dahulu
+orderListSellerTitle	Pesanan Masuk
+orderListTotalPayment	Total Pembayaran
+orderListViewDetails	Lihat Detail
+orderRefundVideoLabel	Video pembukaan paket
+orderRefundVideoTitle	Video Pembukaan Paket
+orderTabCompleted	Selesai
+orderTabPaid	Dibayar
+orderTabPending	Tertunda
+orderTabShipped	Dikirim
+paymentInitiationOrderIdRequired	ID Pesanan wajib diisi
+paymentMethodLabelDefault	Metode pembayaran
+personalContactInfo	Informasi Kontak
+personalEmailLogin	Email Masuk
+personalEmailLoginNote	Digunakan untuk masuk dan tidak dapat diubah
+personalInfoSaveFailed	Gagal menyimpan: {error}
+personalInfoSaved	Informasi pribadi berhasil disimpan
+personalPhoneRequired	Nomor telepon wajib diisi
+personalSaveChanges	Simpan Perubahan
+pinpointCoordinatesUnavailable	Pratinjau tidak tersedia
+pinpointEdit	Ubah
+pinpointLocationTitle	Tandai Lokasi
+pinpointViewMaps	Lihat Peta
+popupCancelAuction	Batalkan Lelang
+popupEditLabel	Ubah
+popupReportLabel	Laporkan
+popupShareProfile	Bagikan Profil
+postAddAction	Tambah
+postComposerHint	Apa yang Anda pikirkan?\n\nBagikan cerita dan tips koi Anda... Gunakan @ untuk menyebut pengguna!
+postCreateAddHashtag	Tambah Tagar
+postCreateDiscardCancel	Batal
+postCreateDiscardMessage	Data yang diisi akan hilang. Apakah Anda yakin?
+postCreateDiscardTitle	Buang Perubahan?
+postCreateHashtagHint	Masukkan tagar (tanpa #)...
+postCreateSubmit	Kirim
+postCreateTitle	Buat Postingan
+postLoadFailed	Gagal memuat postingan
+postRetry	Coba Lagi
+postTagPeople	Tandai Orang
+postToolbarCamera	Kamera
+postToolbarGallery	Galeri
+postTrashRestored	Postingan dipulihkan
+postVisibilityFollowers	Pengikut

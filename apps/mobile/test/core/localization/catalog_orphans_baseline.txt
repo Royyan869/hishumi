@@ -1,0 +1,2 @@
+# Catalog key cleanup ledger — regenerate with: dart tool/l10n_census.dart
+# Keys with zero source reference. The ratchet may only shrink this set.

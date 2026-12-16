@@ -1,0 +1,82 @@
+# Privacy policy, profile, promotion, QR.
+privacyChangesBody	Perubahan dipublikasikan di halaman ini beserta versi dan tanggalnya.
+privacyChangesTitle	11. Perubahan Kebijakan
+privacyChildrenBody	HiShumi ditujukan untuk pengguna umum dan tidak menyediakan verifikasi usia. Bila Anda mengetahui data anak diberikan tanpa dasar yang sah, hubungi privacy@hishumi.com.
+privacyChildrenTitle	9. Layanan & Anak
+privacyCollectTitle	1. Data yang Kami Kumpulkan
+privacyContactBody	Pengendali data: PT LABUDA CIPTA ABADI, Bojonegoro, Kedu, Temanggung, Jawa Tengah. Privasi: privacy@hishumi.com. Bantuan umum: support@hishumi.com.
+privacyContactTitle	12. Hubungi Kami
+privacyCookiesBody	Website publik HiShumi tidak memakai cookie pelacakan dan tidak menyimpan sesi login; hanya preferensi tampilan yang tersimpan di perangkat Anda. Aplikasi memakai analitik dan pelaporan crash pada perangkat untuk stabilitas layanan.
+privacyCookiesTitle	7. Cookie & Pelacakan
+privacyFooterBody	Kami hanya mencantumkan praktik data yang benar-benar kami lakukan. Bila ragu, hubungi privacy@hishumi.com.
+privacyFooterTitle	Komitmen Kami
+privacyIntro	Kebijakan ini menjelaskan data apa yang dikumpulkan HiShumi (PT LABUDA), untuk apa digunakan, dan hak Anda. Hanya praktik yang benar-benar kami lakukan yang dicantumkan di sini.
+privacyLastUpdated	Versi 2026-12-16 — Terakhir diperbarui: 16 Desember 2026
+privacyRetentionBody	Data disimpan selama akun aktif dan selama diperlukan untuk layanan, transaksi, keuangan, hukum, atau keamanan. Kami tidak menetapkan batas waktu umum; bila ketentuan retensi spesifik ditetapkan, akan dicantumkan di sini.
+privacyRetentionTitle	5. Penyimpanan Data
+privacyRightsBody	Melalui aplikasi Anda dapat melihat dan mengoreksi profil serta menghapus akun. Permintaan terkait data pribadi dapat disampaikan ke privacy@hishumi.com. Layanan ekspor portabel, penarikan persetujuan, dan keberatan pemrosesan otomatis belum tersedia.
+privacyRightsTitle	6. Hak Anda
+privacySecurityBody	NIK disimpan terenkripsi; dokumen verifikasi disimpan di penyimpanan privat dengan akses terbatas; sesi akun yang dihapus dicabut. Namun, tidak ada sistem yang 100% aman.
+privacySecurityTitle	4. Keamanan Data
+privacySharingBody	Data tampil kepada pengguna lain sesuai pengaturan publik (profil, produk, ulasan). Data diproses oleh kategori penyedia: penyimpanan cloud, notifikasi push, pembayaran, dan peta. Data dapat diungkap kepada penegak hukum bila diwajibkan peraturan perundang-undangan.
+privacySharingTitle	3. Pembagian Data
+privacyThirdPartyBody	Tautan atau layanan pihak ketiga tunduk pada kebijakan masing-masing. Kategori penyedia yang memproses data tercantum pada pasal 3.
+privacyThirdPartyTitle	8. Layanan Pihak Ketiga
+privacyTitle	Kebijakan Privasi
+privacyTransfersBody	Data dapat diproses di luar Indonesia, termasuk region penyimpanan ap-southeast-1 (Singapura). Mekanisme pengamanan transfer tambahan belum ditetapkan; bagian ini diperbarui setelah peninjauan hukum.
+privacyTransfersTitle	10. Transfer Lintas Negara
+privacyUseBody	Kami menggunakan data untuk:\n• Mengoperasikan dan memelihara layanan\n• Memproses transaksi dan menyampaikan informasi terkait\n• Mengirim pemberitahuan teknis dan pesan dukungan\n• Menanggapi pertanyaan dan pengaduan Anda\n• Keamanan serta pencegahan penyalahgunaan\n• Menjaga stabilitas aplikasi (termasuk pelaporan crash pada perangkat)
+privacyUseTitle	2. Tujuan Penggunaan Data
+profileAboutContact	Informasi Kontak
+profileAboutRatingReviews	Peringkat & Ulasan
+profileAboutVerification	Verifikasi
+profileActionEdit	Ubah
+profileActionMessage	Pesan
+profileActionShare	Bagikan
+profileCheckingSellerStatus	Memeriksa status seller...
+profileEmailVerified	✅ Email Terverifikasi
+profileFallbackTitle	Profil Pengguna
+profileFarmNameLabel	Nama Kebun
+profileFarmVerified	🏪 Kebun Terverifikasi
+profileIdVerified	🆔 Identitas Terverifikasi
+profileLoadingSnackbar	Memuat profil...
+profilePhoneVerified	✅ Telepon Terverifikasi
+profilePleaseWait	Mohon tunggu...
+profileRatingLabel	Peringkat
+profileReviewsEmptyBody	Jadilah yang pertama memberi ulasan untuk seller ini
+profileReviewsEmptyTitle	Belum Ada Ulasan
+profileReviewsRatedSeller	Memberi peringkat seller ini
+profileReviewsVerifiedPurchase	Pembelian Terverifikasi
+profileSettingsTooltip	Pengaturan
+profileSocialMedia	Media Sosial
+profileStatFollowers	Pengikut
+profileStatFollowing	Mengikuti
+profileTabFeed	Beranda
+profileTabReviews	Ulasan
+profileTotalReviews	Total Ulasan
+promotionAnalyticsAboutBody	Metrik ini diproyeksikan langsung dari peristiwa pengiriman kanonik. Metrik ini mewakili pengukuran yang jujur atas performa pengiriman promosi Anda.
+promotionAnalyticsAboutTitle	Tentang Metrik Ini
+promotionAnalyticsClicksBody	Klien mengetuk kartu yang dipromosikan
+promotionAnalyticsDeliveryBody	Pengukuran kanonik yang jujur dari peristiwa pengiriman
+promotionAnalyticsDeliveryTitle	Metrik Pengiriman
+promotionAnalyticsImpressionsBody	Klien mengonfirmasi paparan kartu
+promotionAnalyticsIncludedBody	Kartu ditempatkan dalam respons feed
+promotionAnalyticsLoadFailed	Gagal memuat analitik
+promotionAnalyticsLoadFailedTitle	Gagal Memuat Analitik
+promotionAnalyticsLoading	Memuat analitik...
+promotionAnalyticsRetry	Coba Lagi
+promotionAnalyticsTitle	Analitik Promosi
+promotionBudgetLabel	Total Anggaran Promosi (Rupiah)
+promotionTotalBudget	Total anggaran
+qrLoginRequired	Silakan masuk untuk membuat kode QR
+qrSaveToGallery	Simpan ke Galeri
+qrSavedTo	Kode QR disimpan ke {location}
+qrScanHint	Pindai untuk mengunjungi profil saya
+qrShare	Bagikan
+qrShareText	Kunjungi profil saya di HiShumi: {url}
+qrStoragePermissionRequired	Izin penyimpanan diperlukan
+qrTipBooth	Tampilkan di stan atau kebun Anda
+qrTipBusinessCard	Cetak di kartu nama
+qrTipSocialMedia	Bagikan di media sosial
+qrTitle	Kode QR Saya
+refreshAction	Muat Ulang

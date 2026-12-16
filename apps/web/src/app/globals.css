@@ -1,0 +1,61 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * Semantic tokens from the HiShumi mobile theme
+ * (apps/mobile/lib/core/src/theme/app_colors.dart). The `.dark` class follows
+ * the selected web preference; the media fallback keeps system mode usable
+ * before the theme bootstrap script runs. Values are RGB triplets consumed by
+ * tailwind.config.ts.
+ */
+:root {
+  color-scheme: light;
+  --color-surface: 255 255 255; /* neutralWhite */
+  --color-surface-variant: 243 244 246; /* neutralGray100 */
+  --color-surface-raised: 255 255 255;
+  --color-ink: 17 24 39; /* neutralGray900 */
+  --color-ink-variant: 75 85 99; /* neutralGray600 */
+  --color-outline: 107 114 128; /* neutralGray500 */
+  --color-outline-variant: 209 213 219; /* neutralGray300 */
+}
+
+:root.dark {
+  color-scheme: dark;
+  --color-surface: 22 27 34; /* darkGray800 */
+  --color-surface-variant: 33 38 45; /* darkGray700 */
+  --color-surface-raised: 13 17 23; /* darkGray900 */
+  --color-ink: 243 244 246; /* neutralGray100 */
+  --color-ink-variant: 209 213 219; /* neutralGray300 */
+  --color-outline: 156 163 175; /* neutralGray400 */
+  --color-outline-variant: 48 54 61; /* darkGray600 */
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not(.light):not(.dark) {
+    color-scheme: dark;
+    --color-surface: 22 27 34; /* darkGray800 */
+    --color-surface-variant: 33 38 45; /* darkGray700 */
+    --color-surface-raised: 13 17 23; /* darkGray900 */
+    --color-ink: 243 244 246; /* neutralGray100 */
+    --color-ink-variant: 209 213 219; /* neutralGray300 */
+    --color-outline: 156 163 175; /* neutralGray400 */
+    --color-outline-variant: 48 54 61; /* darkGray600 */
+  }
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  background-color: rgb(var(--color-surface));
+  color: rgb(var(--color-ink));
+  overflow-x: hidden;
+}
+
+:focus-visible {
+  outline: 2px solid #ef4444;
+  outline-offset: 2px;
+}

@@ -1,0 +1,19 @@
+# Localization configuration for gen-l10n (flutter gen-l10n)
+#
+# SINGLE SOURCE OF TRUTH:
+# - ARB source files live in:   lib/l10n/            (app_id.arb, app_en.arb)
+# - Generated Dart files go to: lib/generated/       (imported by the app)
+#
+# Indonesian is the COPY AUTHORITY (product is Indonesian-first): it owns the
+# template, including every `@key` placeholder/description block. app_en.arb is
+# a translation of it and must never carry `@` metadata.
+#
+# The app imports from `package:hishumi/generated/app_localizations.dart`.
+# Keep output-dir aligned with that import path so there is exactly one set
+# of generated files (no duplicates / dead code).
+
+arb-dir: lib/l10n
+output-dir: lib/generated
+template-arb-file: app_id.arb
+output-class: AppLocalizations
+output-localization-file: app_localizations.dart

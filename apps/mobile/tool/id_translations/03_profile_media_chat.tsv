@@ -1,0 +1,86 @@
+# Drawer, edit profile, expandable, external product, follow, media, mention, new chat.
+drawerSellerDashboard	Dasbor Seller
+drawerSignIn	Masuk
+drawerSignOut	Keluar
+drawerSignUp	Daftar
+editProfileBioHint	Ceritakan tentang diri Anda
+editProfileContactSection	Kontak & Media Sosial
+editProfileCoverPhoto	Foto Sampul
+editProfileFarmPhoto	Foto Kebun
+editProfileFarmSection	Informasi Kebun
+editProfilePersonalAvatar	Avatar Pribadi
+editProfileProfilePhoto	Foto Profil
+editProfileRemove	Hapus
+editProfileRemoveCover	Hapus Sampul
+editProfileUsernameImmutable	Nama pengguna bersifat permanen dan tidak dapat diubah
+expandableSeeLess	Lihat lebih sedikit
+expandableSeeMore	Lihat selengkapnya
+externalProductAddMediaApprovedBody	Menambahkan media ke produk yang disetujui akan mengembalikannya ke peninjauan.
+externalProductAddMediaApprovedTitle	Tambah Media ke Produk yang Disetujui
+externalProductAddMediaTitle	Tambah Media
+externalProductApprovedEditWarning	Mengedit produk yang disetujui akan mengembalikannya ke peninjauan.
+externalProductAttachFailed	Gagal melampirkan
+externalProductAttachMedia	Lampirkan Media
+externalProductContinue	Lanjutkan
+externalProductCreate	Buat
+externalProductCreateTitle	Buat Produk Eksternal
+externalProductDelete	Hapus
+externalProductDeleteFailed	Gagal menghapus
+externalProductDeleteMediaBody	Apakah Anda yakin ingin menghapus media ini?
+externalProductDeleteMediaTitle	Hapus Media
+externalProductDetailTitle	Produk Eksternal
+externalProductEdit	Ubah
+externalProductEditTitle	Ubah Produk Eksternal
+externalProductFieldApproved	Disetujui
+externalProductFieldPublicVisibility	Visibilitas Publik
+externalProductFieldReviewStatus	Status Peninjauan
+externalProductFieldUrlSafety	Keamanan URL
+externalProductInfoTitle	Informasi Produk
+externalProductListEmpty	Belum ada produk eksternal.\nKetuk + untuk membuatnya.
+externalProductListTitle	Produk Eksternal
+externalProductMediaEmpty	Belum ada media terlampir
+externalProductNotFound	Produk tidak ditemukan
+externalProductPubliclyVisible	Terlihat publik
+externalProductRequiredFields	Judul dan URL wajib diisi
+externalProductResubmitFailed	Gagal mengirim ulang
+externalProductResubmitReview	Kirim Ulang untuk Peninjauan
+externalProductSave	Simpan
+externalProductSubmitFailed	Gagal mengirim
+externalProductSubmitReview	Kirim untuk Peninjauan
+externalProductUpdateFailed	Gagal memperbarui
+externalProductUrlUnsafe	Ditandai tidak aman
+followAction	Ikuti
+followFollowersTitle	Pengikut {name}
+followFollowingTitle	Mengikuti {name}
+followSearchHint	Cari pengguna...
+followingAction	Mengikuti
+identityCameraAccessDenied	Akses kamera ditolak. Izinkan akses kamera di pengaturan.
+identityCameraInitFailed	Gagal menginisialisasi kamera: {error}
+identityCameraUnavailable	Kamera tidak tersedia
+imageErrorLabel	Kesalahan Gambar
+mapDefaultLocationBadge	Lokasi Default
+mediaCameraNotReady	Kamera tidak tersedia
+mediaCropAvatarTitle	Pangkas Avatar
+mediaCropZoomHint	Cubit untuk memperbesar • Seret untuk menggeser
+mediaPlaybackSpeedTitle	Kecepatan Pemutaran
+mediaRetry	Coba Lagi
+mediaVideoError	Kesalahan Video
+mediaVideoLoadFailed	Gagal Memuat Video
+mediaVideoUnplayable	Tidak dapat memutar video ini
+mentionLoadFailed	Tidak dapat memuat pengguna
+mentionNoUsers	Tidak ada pengguna ditemukan
+mentionNotifyAll	Beri tahu semua {count} anggota
+mentionRetry	Coba Lagi
+mentionSearching	Mencari pengguna...
+mentionTypeUsername	Ketik nama pengguna untuk mencari
+myBidsTitle	Bid Saya
+newChatEmptyBody	Ketik nama atau nama pengguna
+newChatEmptyTitle	Cari pengguna untuk memulai chat
+newChatErrorTitle	Gagal mencari pengguna
+newChatLoginRequired	Silakan masuk terlebih dahulu
+newChatNoResultsBody	Coba kata kunci lain
+newChatNoResultsTitle	Pengguna tidak ditemukan
+newChatSearchHint	Cari nama atau nama pengguna...
+newChatTitle	Pilih Kontak
+notificationDefaultTitle	Notifikasi
+notificationMaintenanceTitle	Sistem Pemeliharaan

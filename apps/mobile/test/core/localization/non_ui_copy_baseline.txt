@@ -1,0 +1,2 @@
+# Non-presentation copy ledger — regenerate with: dart tool/l10n_census.dart
+# Each line is "<file>|<literal>" for an English literal that may reach a surface.

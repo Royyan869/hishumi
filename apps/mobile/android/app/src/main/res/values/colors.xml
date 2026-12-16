@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#FFFFFF</color>
+    <!-- Android 12+ native splash background, light mode. Matches the light
+         Flutter splash (surfaceContainerLowest -> surface gradient, both
+         neutralWhite #FFFFFF in AppColors). Full-bleed: NOT an icon
+         background layer, so no white square is composited behind the logo. -->
+    <color name="splash_background">#FFFFFF</color>
+</resources>

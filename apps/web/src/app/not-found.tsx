@@ -1,0 +1,24 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+
+export const metadata: Metadata = {
+  title: 'Halaman tidak ditemukan',
+  robots: { index: false, follow: true },
+};
+
+export default function GlobalNotFound() {
+  return (
+    <main className="mx-auto flex min-h-[60vh] w-full max-w-content flex-col items-center justify-center gap-4 px-6 text-center">
+      <h1 className="text-2xl font-bold">Halaman tidak ditemukan</h1>
+      <p className="max-w-md text-sm text-ink-variant">
+        Tautan yang Anda buka tidak tersedia atau sudah tidak berlaku.
+      </p>
+      <Link
+        href="/"
+        className="inline-flex h-11 items-center justify-center rounded-button bg-brand-primary px-6 text-sm font-semibold text-white transition hover:opacity-90"
+      >
+        Kembali ke beranda
+      </Link>
+    </main>
+  );
+}

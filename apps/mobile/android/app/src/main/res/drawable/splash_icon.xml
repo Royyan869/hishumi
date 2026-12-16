@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Dedicated Android 12+ splash icon. Referenced ONLY by LaunchTheme's
+     android:windowSplashScreenAnimatedIcon; the launcher icon is untouched.
+     The launcher foreground artwork fills ~91% of its canvas height
+     (e.g. xxxhdpi: art y 20-412 of 432px), so the system splash viewport
+     (288dp with a circular mask) crops its rounded top/bottom when the
+     foreground is used directly. The extra inset shrinks the artwork into
+     the safe zone while preserving its proportions and transparency. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/ic_launcher_foreground"
+    android:inset="24%" />

@@ -1,0 +1,104 @@
+# Report, search, security, seller, settings, share, support.
+reportAdditionalDetails	Detail tambahan (opsional)
+reportBlockUser	Blokir Pengguna
+reportDescriptionHint	Berikan konteks lebih lanjut agar kami memahami masalahnya...
+reportDescriptionPrivacy	Jangan sertakan informasi pribadi seperti nomor telepon atau alamat.
+reportFilterAll	Semua Laporan
+reportFollowUpMessage	Terima kasih atas laporan Anda. Apakah Anda juga ingin memblokir {name} untuk mencegah kontak lebih lanjut?
+reportGotIt	Mengerti
+reportInvalidTarget	Tidak dapat memuat informasi laporan. Silakan gunakan tombol laporan dari menu konten.
+reportNoThanks	Tidak, Terima Kasih
+reportReasonHeader	Mengapa Anda melaporkan ini?
+reportSubmitAction	Kirim Laporan
+reportSubmittedBlockSuggestion	Ingin memblokir pengguna ini untuk mencegah kontak lebih lanjut?
+reportSubmittedEnforcement	Kami akan mengambil tindakan jika melanggar pedoman kami
+reportSubmittedEta	Biasanya membutuhkan 24-48 jam
+reportSubmittedNextTitle	Apa yang terjadi selanjutnya:
+reportSubmittedThanks	Terima kasih telah membantu menjaga komunitas kami tetap aman.
+reportSubmittedTitle	Laporan Terkirim
+reportTitle	Laporkan
+reportWarningManualReview	Laporan ini akan ditinjau oleh tim kami. Penindakan memerlukan peninjauan manual.
+reportWarningV1	Laporan ini akan ditinjau dan dapat mengakibatkan penghapusan konten.
+searchHistoryClearAll	Hapus Semua
+searchHistoryTitle	Pencarian Terbaru
+searchPopularVarieties	Varietas Koi Populer
+searchResultsTitle	Hasil Pencarian
+securityDeactivateAccountSubtitle	Nonaktifkan atau hapus akun Anda
+sellerAuctionsMenuEdit	Ubah
+sellerBankAccountCardBody	Tambah atau kelola rekening bank untuk menerima pencairan
+sellerBankAccountCardTitle	Rekening Bank untuk Pencairan
+sellerEarningsErrorTitle	Gagal Memuat Penghasilan
+sellerEarningsNotAuthenticated	Pengguna belum masuk
+sellerOrderStatusDispute	Sengketa
+sellerOrderStatusPending	Tertunda
+sellerProfileRequiredAppBar	Profil Seller Diperlukan
+sellerWithdrawAmountTitle	Jumlah Penarikan
+sellerWithdrawAvailableLabel	Saldo Tersedia
+sellerWithdrawDialogTitle	Tarik Dana
+sellerWithdrawExceedsBalance	Melebihi saldo tersedia
+sellerWithdrawMaximumError	Maksimum Rp {amount}
+sellerWithdrawMinimumError	Minimum Rp {amount}
+sellerWithdrawProcessing	Memproses penarikan...
+sellerWizardAccountNotReady	Akun seller belum siap
+sellerWizardAccountPrereqTitle	Prasyarat Akun
+sellerWizardDurationDays	{days} hari
+sellerWizardEditAddress	Ubah
+sellerWizardEmailStatusLabel	Status Email
+sellerWizardExitBody	Anda memiliki perubahan yang belum disimpan. Apakah Anda yakin ingin keluar?
+sellerWizardExitCancel	Lanjutkan Mengisi
+sellerWizardExitTitle	Batalkan Pendaftaran?
+sellerWizardFeaturesTitle	Yang Anda Dapatkan
+sellerWizardFeeLabel	Biaya
+sellerWizardGateLoadingBody	Menunggu data pengguna terautentikasi dimuat sebelum aksi seller diaktifkan.
+sellerWizardGateLoadingTitle	Akun seller sedang dimuat
+sellerWizardGateLoginBody	Masuk untuk melanjutkan pendaftaran seller.
+sellerWizardGateRegistrationBody	Konten seller tersedia hanya setelah akun saat ini operasional.
+sellerWizardGateRegistrationTitle	Peningkatan Seller
+sellerWizardGateRestrictedBody	Akun seller ini dibatasi dan tidak dapat melanjutkan di sini.
+sellerWizardNotVerified	Belum terverifikasi
+sellerWizardPackageFeeTitle	Paket & Biaya
+sellerWizardPackageStillLoading	Paket seller masih dimuat dari backend.
+sellerWizardPaymentPackagePending	Paket seller harus dimuat sebelum pembayaran dapat dilanjutkan.
+sellerWizardPaymentSummaryTitle	Ringkasan Pembayaran Seller
+sellerWizardPhoneLabel	Telepon
+sellerWizardPreviewPackagePending	Paket seller harus dimuat sebelum Anda dapat melihat pratinjau ringkasan onboarding.
+sellerWizardPreviewTitle	Pratinjau & Konfirmasi
+sellerWizardRedirectNotice	Anda akan diarahkan ke penyedia pembayaran di browser.
+sellerWizardRegistrationDisabled	Pendaftaran seller saat ini dinonaktifkan oleh konfigurasi backend.
+sellerWizardStoreInfoTitle	Informasi Toko
+sellerWizardStoreNameLabel	Nama Toko/Kebun
+sellerWizardTermsAgreement	Saya menyetujui Syarat Seller dan memahami bahwa wewenang seller dimulai setelah pembayaran dikonfirmasi.
+sellerWizardTitleUpgrade	Peningkatan Seller
+sellerWizardUsernameHint	nama_pengguna_anda
+sellerWizardUsernameLabel	Nama Pengguna
+sellerWizardYearlySubscription	Langganan tahunan
+settingsAddressesSubtitle	Kelola alamat Anda
+settingsBlockedUsersSubtitle	Kelola akun yang diblokir
+settingsBlockedUsersTitle	Pengguna Diblokir
+settingsEditProfileSubtitle	Nama tampilan, nama pengguna, bio, dan foto
+settingsMarketingTitle	Pemasaran & Promosi
+settingsMyReportsSubtitle	Lihat laporan yang Anda kirim dan statusnya
+settingsMyReportsTitle	Laporan Saya
+settingsNotificationSubtitle	Kelola preferensi notifikasi
+settingsNotificationTitle	Pengaturan Notifikasi
+settingsPersonalInfoSubtitle	Tanggal lahir, telepon, dan verifikasi KTP
+settingsPersonalInfoTitle	Informasi Pribadi
+settingsProfileIdentityTitle	Profil & Identitas
+settingsSecurityPrivacyTitle	Keamanan & Privasi
+settingsSecuritySubtitle	Kata sandi, sesi, dan pengelolaan akun
+shareDestinationCopyLink	Salin Tautan
+shareDestinationSendToChat	Kirim ke Chat
+shareDestinationShareToFeed	Bagikan ke Beranda
+shareLinkCopied	Tautan disalin
+signingOut	Keluar...
+storeNameHint	Contoh: Mutiara Koi Farm
+supportCreateTicketAction	Buat Tiket
+supportLinkedOrder	Tertaut ke Pesanan #{id}...
+supportNewTicket	Tiket Baru
+supportSenderAgent	Agen Support
+supportSenderTeam	Tim Support
+supportTicketLoadMessagesFailed	Gagal memuat pesan
+supportTicketThreadTitle	Tiket Support
+supportTicketsLoginRequired	Silakan masuk untuk melihat tiket support Anda
+supportTicketsTitle	Tiket Support Saya
+supportViewTicket	Lihat Tiket
