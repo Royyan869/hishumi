@@ -1,6 +1,6 @@
 # HiShumi Architecture Health Program — Control Document
 
-**Status:** ACTIVE / Phase 2 — Architectural Health Assessment (all 4 applications mapped; Backend ASSESSING; Backend Assessment 01 recorded; Backend Assessment 02 / ARC-BE-002 and ARC-BE-005 CLOSED and locked)
+**Status:** ACTIVE / Phase 2 — Architectural Health Assessment (all 4 applications mapped; Backend ASSESSING; Backend Assessment 01 recorded; Backend Assessment 02 / ARC-BE-002, ARC-BE-003, ARC-BE-004, and ARC-BE-005 CLOSED and locked)
 **Authority:** Subordinate to `cara-kerja.md`, `GUIDE_CLEANUP.md`, `HISHUMI_CLEANUP_FIRST.md`. In case of conflict, those three documents prevail.
 **Scope:** Program control, registry, and phase governance. Mapping facts live in mapping files; findings live in the issue registry; this document declares no assessment verdicts itself.
 
@@ -40,7 +40,7 @@ Repository paths below were verified against the current filesystem on 2026-12-1
 
 | Application | Technology | Repository path | Assessment status | Current active scope | Overall status |
 |-------------|------------|-----------------|-------------------|----------------------|----------------|
-| Backend | Go | `backend/` | ASSESSING | None (Assessment 01 closed; ARC-BE-002 and ARC-BE-005 CLOSED and locked) | ASSESSMENT IN PROGRESS (Phase 2) |
+| Backend | Go | `backend/` | ASSESSING | None (Assessment 01 closed; ARC-BE-002, ARC-BE-003, ARC-BE-004, and ARC-BE-005 CLOSED and locked) | ASSESSMENT IN PROGRESS (Phase 2) |
 | Mobile | Flutter | `apps/mobile/` | MAPPED | None | AWAITING ASSESSMENT (Phase 2) |
 | Admin | React (Vite) | `apps/admin/` | MAPPED | None | AWAITING ASSESSMENT (Phase 2) |
 | Website | Next.js | `apps/web/` | MAPPED | None | AWAITING ASSESSMENT (Phase 2) |
@@ -71,7 +71,7 @@ Status: complete for all four applications — Backend, Mobile, Admin, Website m
 
 Focused, evidence-backed assessment per mapped scope. Stop when sufficient evidence exists to classify (per `cara-kerja.md` §2.3 / `GUIDE_CLEANUP.md` §6). Out-of-scope findings go to the registry, not into the active scope.
 
-Current progress: Backend Assessment 01 — Composition Root & Dependency Wiring scope handoff filed 2026-12-16; findings recorded in registry as IDENTIFIED. Backend Assessment 02 — Worker Lifecycle: `ARC-BE-002` implementation and closure handoffs filed 2026-12-17; ChatGPT approved the implementation and ARC-BE-002 is `CLOSED` with its implementation surface locked. `ARC-BE-005` (dangerous-dormant worker guard) was investigated, confirmed obsolete, removed (dead guard, test-only contract, and misleading `.env.example` documentation), and is `CLOSED` as of 2026-12-17. Other backend findings (ARC-BE-001, ARC-BE-003, ARC-BE-004) remain IDENTIFIED. Backend remains `ASSESSING` — not `ASSESSED`; Phase 2 is not complete.
+Current progress: Backend Assessment 01 — Composition Root & Dependency Wiring scope handoff filed 2026-12-16; findings recorded in registry as IDENTIFIED. Backend Assessment 02 — Worker Lifecycle: `ARC-BE-002` implementation and closure handoffs filed 2026-12-17; ChatGPT approved the implementation and ARC-BE-002 is `CLOSED` with its implementation surface locked. `ARC-BE-003` (dead shipping stubs in `serverboot`) was implemented by removing the obsolete stub service/repositories and `shippingEntity` import while preserving active production shipping wiring, contracts, and test-local doubles; it is `CLOSED` as of 2026-12-17. `ARC-BE-004` (dead `Dependencies` fields) was implemented by removing the three unused field declarations and assignments (`PromotionDeliveryHandoff`, `CapabilityChecker`, `SellerReputationRecomputeWorker`) while preserving local variables, production consumers, and worker lifecycle; it is `CLOSED` as of 2026-12-17. `ARC-BE-005` (dangerous-dormant worker guard) was investigated, confirmed obsolete, removed (dead guard, test-only contract, and misleading `.env.example` documentation), and is `CLOSED` as of 2026-12-17. The remaining backend finding (ARC-BE-001) stays IDENTIFIED. Backend remains `ASSESSING` — not `ASSESSED`; Phase 2 is not complete.
 
 ### Phase 3. Issue Classification and Prioritization
 
@@ -102,7 +102,7 @@ All counters are factual as of 2026-12-17, updated per filed mapping/assessment/
 | Applications mapped | 4 |
 | Applications assessed | 0 |
 | Confirmed issues | 0 |
-| Issues closed | 2 |
+| Issues closed | 4 |
 | Issues deferred | 0 |
 | Unresolved decisions | 0 |
 

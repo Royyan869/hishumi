@@ -1,9 +1,6 @@
-// Batch 1 — footer identity/contact contract (static source locks).
-// Display standard: short operator "PT LABUDA", address "Bojonegoro, Kedu,
-// Temanggung, Jawa Tengah", support@hishumi.com (bantuan/pertanyaan/
-// pengaduan), privacy@hishumi.com (privasi/data pribadi), no phone,
-// badges stay inert until real URLs exist. The full legal entity
-// "PT LABUDA CIPTA ABADI" appears only in legal documents, never here.
+// Footer identity and information architecture contract.
+// Static source locks matching the project's no-build footer test pattern.
+//
 // Run: npm test
 
 import { test } from 'node:test';
@@ -15,16 +12,20 @@ import { fileURLToPath } from 'node:url';
 const WEB_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const footer = readFileSync(path.join(WEB_DIR, 'src/components/site-footer.tsx'), 'utf8');
 
-test('operator identity uses only the permitted business truth', () => {
-  assert.ok(footer.includes('Dikelola oleh PT LABUDA'), 'short operator name shown');
-  // Comments document the standard; only rendered copy counts here.
+test('footer identity is limited to the logo and Beranda link', () => {
+  assert.ok(footer.includes('src="/app_logo_text.png"'), 'wordmark logo present');
+  assert.ok(footer.includes('alt="HiShumi"'), 'logo names the brand');
+  assert.ok(footer.includes('href="/"'), 'home link present');
   const rendered = footer.replace(/^\/\/.*$/gm, '');
-  assert.doesNotMatch(rendered, /PT LABUDA CIPTA ABADI/, 'no full legal name in general UI');
-  assert.ok(
-    footer.includes('Bojonegoro, Kedu, Temanggung, Jawa Tengah'),
-    'permitted address shown',
+  assert.doesNotMatch(rendered, /Platform Koi Social Commerce/, 'old tagline removed');
+  assert.doesNotMatch(
+    rendered,
+    /HiShumi adalah platform social commerce/,
+    'old brand description removed',
   );
-  assert.doesNotMatch(footer, /Jl\.|Jalan|No\. \d+|RT\/RW|Kode Pos/i, 'no invented street-level address');
+  assert.doesNotMatch(rendered, /Dikelola oleh PT LABUDA/, 'operator line removed');
+  assert.doesNotMatch(rendered, /Bojonegoro, Kedu, Temanggung, Jawa Tengah/, 'address removed');
+  assert.doesNotMatch(rendered, /PT LABUDA CIPTA ABADI/, 'full legal name not in footer');
 });
 
 test('both official emails render as mailto links with clear purposes', () => {
@@ -45,13 +46,23 @@ test('store badges stay inert without invented URLs', () => {
   assert.doesNotMatch(footer, /play\.google\.com|apps\.apple\.com/, 'no store URL invented');
 });
 
-test('existing marketplace nav is preserved', () => {
-  for (const route of ['/', '/post', '/for-sale', '/auction']) {
-    assert.ok(footer.includes(`href: '${route}'`), `nav keeps ${route}`);
+test('footer groups follow canonical product and information labels', () => {
+  assert.ok(footer.includes('Fitur'), 'Fitur heading present');
+  assert.ok(!footer.includes('Marketplace'), 'old Marketplace heading removed');
+  assert.ok(footer.includes("label: 'Komunitas'"), 'canonical social feature label');
+  assert.ok(!footer.includes("label: 'Post'"), 'old Post label removed');
+  assert.ok(footer.includes("label: 'For Sale'"), 'For Sale label present');
+  assert.ok(footer.includes("label: 'Lelang'"), 'Lelang label present');
+  assert.ok(footer.includes("label: 'Tentang Kami'"), 'About link label present');
+  assert.ok(footer.includes('Bantuan &amp; Kontak'), 'help and contact group heading');
+  assert.ok(footer.includes('Informasi'), 'information group heading');
+  for (const route of ['/post', '/for-sale', '/auction', '/about', '/terms', '/privacy', '/buyer-policy', '/seller-policy', '/auction-rules']) {
+    assert.ok(footer.includes(`href: '${route}'`), `grouped link ${route}`);
   }
 });
 
-test('footer links the public help page', () => {
+test('footer links the public help and about pages', () => {
   assert.ok(footer.includes('href="/support"'), 'footer links /support');
   assert.match(footer, /Pusat Bantuan/, 'help link label in Indonesian');
+  assert.ok(footer.includes('href: \'/about\''), 'footer links /about');
 });

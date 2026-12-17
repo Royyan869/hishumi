@@ -1,6 +1,6 @@
 # HiShumi Central Architecture Issue Registry
 
-**Status:** ACTIVE / Phase 2 - Backend Assessment 02: ARC-BE-002 and ARC-BE-005 CLOSED and locked; ARC-BE-001, ARC-BE-003, and ARC-BE-004 remain IDENTIFIED.
+**Status:** ACTIVE / Phase 2 - Backend Assessment 02: ARC-BE-002, ARC-BE-003, ARC-BE-004, and ARC-BE-005 CLOSED and locked; ARC-BE-001 remains IDENTIFIED.
 **Authority:** Subordinate to `cara-kerja.md`, `GUIDE_CLEANUP.md`, `HISHUMI_CLEANUP_FIRST.md`, and governed by `docs/engineering/ARCHITECTURE_HEALTH_PROGRAM.md`.
 **Rule:** An identified issue is not automatically a confirmed architectural defect. Never fabricate findings or counts.
 
@@ -52,11 +52,11 @@ Side transitions: any non-closed state → `DEFERRED` (with reason) or → `UNRE
 |----|-------|-------------|----------------|----------|--------|
 | ARC-BE-001 | HTTP handlers and payment/role business logic live inside serverboot composition root | Backend | MISPLACED RESPONSIBILITY | P2 | IDENTIFIED |
 | ARC-BE-002 | Worker start/stop lifecycle split between two manual lists and drifted | Backend | DUPLICATED | P2 | CLOSED |
-| ARC-BE-003 | Dead shipping stub service and stub repositories in dependencies.go | Backend | OBSOLETE | P3 | IDENTIFIED |
-| ARC-BE-004 | Dependencies struct exposes fields with zero readers | Backend | OBSOLETE | P3 | IDENTIFIED |
+| ARC-BE-003 | Dead shipping stub service and stub repositories in dependencies.go | Backend | OBSOLETE | P3 | CLOSED |
+| ARC-BE-004 | Dependencies struct exposes fields with zero readers | Backend | OBSOLETE | P3 | CLOSED |
 | ARC-BE-005 | Dangerous-dormant worker guard is unbound in production (empty registry, no caller) | Backend | OBSOLETE | P2 | CLOSED |
 
-Counters (factual, 2026-12-17): identified = 3, confirmed = 0, closed = 2, deferred = 0, unresolved = 0.
+Counters (factual, 2026-12-17): identified = 1, confirmed = 0, closed = 4, deferred = 0, unresolved = 0.
 
 ---
 
@@ -102,7 +102,7 @@ Counters (factual, 2026-12-17): identified = 3, confirmed = 0, closed = 2, defer
 - **Category (anti-pattern):** Dead Code / Zombie Code
 - **Classification:** OBSOLETE
 - **Severity:** P3 (nonblocking dead code; no live consumer; no runtime behavior changed)
-- **Status:** IDENTIFIED
+- **Status:** CLOSED (dead shipping stubs removed; implementation and verification accepted; closure recorded 2026-12-17)
 - **Evidence:** `// STUB SERVICES` section at `dependencies.go:5420`; defines `stubShippingService` (`:5423`, method `CheckDeliveryAvailability:5439`), `newStubShippingServiceWithRepos()` (`:5425-5438`), and four stub repository types with all methods through `:5550`: `stubShippingSetupRepository:5447`, `stubShippingCoverageRepository:5471`, `stubCityOverrideRepository:5495`, `stubProductShippingSetupRepository:5519`. Repository-wide search (`Get-ChildItem backend -Recurse -Include *.go | Select-String`) for `newStubShippingServiceWithRepos` returns only its definition at `:5425`; search restricted to `backend/internal/serverboot/*.go` for all five stub type names returns only their own definitions/receivers (the `stubShipping*` names in `internal/commerce/shipping/application/shipping_service_test.go` are separate test-package types, different package). Producer: `dependencies.go`; consumer: none found (unexported types/function; no test or production reference). Current ownership: `serverboot` retains unused test/fallback stub scaffolding.
 - **Root cause:** UNKNOWN — investigating (stub block retained after real shipping repositories were wired)
 - **Impact:** Dead code in the composition-root file increases surface/confusion; suggests a fallback/test seam that no consumer uses; cleanup debt only — no runtime impact proven.
@@ -111,7 +111,7 @@ Counters (factual, 2026-12-17): identified = 3, confirmed = 0, closed = 2, defer
 - **Dependencies:** None
 - **Related issues:** None
 - **Owner decision required:** NO
-- **Closure evidence:** (empty — IDENTIFIED)
+- **Closure evidence:** Implemented and accepted 2026-12-17: removed the dead shipping stub block from `backend/internal/serverboot/dependencies.go` — `stubShippingService` and its `CheckDeliveryAvailability` method, `newStubShippingServiceWithRepos()`, `stubShippingSetupRepository`, `stubShippingCoverageRepository`, `stubCityOverrideRepository`, `stubProductShippingSetupRepository`, the `STUB IMPLEMENTATIONS`/`STUB SERVICES` headings, and the then-unused `shippingEntity` import. Production shipping wiring, `ShippingService`/`ResolveEffectiveRate`/product/seller/quote shipping services and handlers, repository interfaces and real implementations, routes, order/pricing/auction/for-sale integration, database/migrations, and mobile API contract were preserved; test doubles in `internal/commerce/shipping/application/shipping_service_test.go` remain. Validation: `go test ./internal/serverboot -count=1` PASS; `go test ./internal/commerce/shipping/... -count=1` PASS; `go test ./internal/pricing/token/application -run "Test.*Shipping|Test.*Rate|Test.*Token" -count=1` PASS; `go build ./cmd/core_server ./cmd/corpus_driver` PASS; `go list ./...` PASS; residue search for removed stub symbols/headings returned zero matches in production source; `git diff --check` PASS (only existing CRLF warnings). Final decision: CLOSED — dead shipping stubs removed.
 
 ### ARC-BE-004 — Dependencies struct exposes fields with zero readers
 
@@ -119,7 +119,7 @@ Counters (factual, 2026-12-17): identified = 3, confirmed = 0, closed = 2, defer
 - **Category (anti-pattern):** Dead Code / Zombie Code (unused dependency surface)
 - **Classification:** OBSOLETE
 - **Severity:** P3 (nonblocking structure residue; no runtime consumer)
-- **Status:** IDENTIFIED
+- **Status:** CLOSED (unused Dependencies fields removed; implementation and verification accepted; closure recorded 2026-12-17)
 - **Evidence:** Full scan of `backend/**/*.go` for field-access patterns (`.<FieldName>\b`, including tests) and for `deps.<Field>` outside `dependencies.go`: `PromotionDeliveryHandoff` is declared `dependencies.go:272` and assigned at `:3709` (comment claims feed/search injectors) with zero field readers anywhere; `CapabilityChecker` declared `:302`, assigned `:3739` with zero field readers anywhere (local `capabilityChecker` is used inside `InitServices`, field copy is never read); `SellerReputationRecomputeWorker` declared `:362`, assigned `:3778` with zero field readers anywhere (worker runs via `workerStartups` closure; see ARC-BE-002). Total: 3 fields declared + assigned but never consumed. Consumers of other exposed fields exist (`OrderService` and `ProjectionWorkerFull` are read by `cmd/corpus_driver`; `ProjectionAdminHandler` by `routes_core.go:1259-1265`; handlers by routes) — those are not claimed dead here. Producer: `InitServices` struct literal (`dependencies.go:3680-3792`), field declarations `:220-383`.
 - **Root cause:** UNKNOWN — investigating (fields appear left from earlier wiring iterations; no consumer found)
 - **Impact:** Struct advertises capabilities/lifecycle members that no consumer uses; maintainers may wire or depend on an unused field; creates false impression that `CapabilityChecker`/`PromotionDeliveryHandoff`/reputation worker are external dependencies of consumers. No runtime behavior impact proven.
@@ -128,7 +128,7 @@ Counters (factual, 2026-12-17): identified = 3, confirmed = 0, closed = 2, defer
 - **Dependencies:** None
 - **Related issues:** ARC-BE-002
 - **Owner decision required:** NO
-- **Closure evidence:** (empty — IDENTIFIED)
+- **Closure evidence:** Implemented and accepted 2026-12-17: removed the three dead `Dependencies` field declarations from `backend/internal/serverboot/dependencies.go` — `PromotionDeliveryHandoff`, `CapabilityChecker`, and `SellerReputationRecomputeWorker` — and their three corresponding struct-literal assignments. Local variables, constructors, production consumers, worker lifecycle wiring (`addWorkerLifecycle`/`workerLifecycle`), and unrelated fields (`ActorResolver`, `RoleChecker`, `OrderService`, `ProjectionWorkerFull`) were preserved; worker type/constructor/methods and log messages using the worker name remain intact. Validation: `go test ./internal/serverboot -count=1` PASS; `go build ./cmd/core_server ./cmd/corpus_driver` PASS; `go list ./...` PASS; residue search confirmed no remaining field declaration, assignment, or field access; `git diff --check` PASS (only existing CRLF warnings). No behavior or application contract changes. Final decision: CLOSED — three dead dependency fields removed.
 
 ### ARC-BE-005 — Dangerous-dormant worker guard is unbound in production (empty registry, no caller)
 

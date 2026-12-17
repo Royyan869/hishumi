@@ -28,7 +28,7 @@ export function SearchView({
 }) {
   if (!query || !results) {
     return (
-      <main className="mx-auto flex w-full max-w-content flex-col gap-4 px-4 py-10 sm:px-6">
+      <main className="mx-auto flex w-full max-w-4xl flex-col gap-4 px-4 py-10 sm:px-6">
         <h1 className="text-3xl font-bold tracking-tight">Cari di HiShumi</h1>
         <p className="max-w-2xl text-ink-variant">
           Cari koi, produk, lelang, postingan, atau anggota komunitas. Gunakan kapsul Cari di bagian atas untuk mulai.
@@ -59,7 +59,7 @@ export function SearchView({
   const retryHref = buildSearchHref(query, type, offset, type === 'for-sale' ? cursor : null);
 
   return (
-    <main className="mx-auto flex w-full max-w-content flex-col gap-6 px-4 py-8 sm:px-6 sm:py-10">
+    <main className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 py-8 sm:px-6 sm:py-10">
       <header className="flex flex-col gap-2">
         <p className="text-sm font-medium text-ink-variant">Hasil pencarian</p>
         <h1 className="break-words text-2xl font-bold tracking-tight sm:text-3xl">“{query}”</h1>

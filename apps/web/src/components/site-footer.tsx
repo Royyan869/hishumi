@@ -1,43 +1,29 @@
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 
-// Brand copy sources (verified, not guessed):
-// - name/tagline: mobile `l10n/app_id.arb` "koiSocialCommercePlatform"
-//   ("HiShumi - Platform Koi Social Commerce").
-// - intro: the same file's "hishumiDescription" with ONLY the word "pertama"
-//   removed per Owner decision (no "first" claim on web). No other wording,
-//   stat, promise, or feature added.
-// - copyright: the same file's "copyrightHiShumiTeam" ("© {year} Tim HiShumi").
-//
-// Batch 1 identity/contact (Owner decision, PENGEMBANGAN_WEB.MD §3.1):
-// - operator display: "PT LABUDA" (short form for general UI; the full
-//   legal entity "PT LABUDA CIPTA ABADI" appears only in legal documents)
-// - address (only permitted granularity):
-//   "Bojonegoro, Kedu, Temanggung, Jawa Tengah"
-// - support: support@hishumi.com (bantuan, pertanyaan, pengaduan)
-// - privacy: privacy@hishumi.com (privasi dan data pribadi)
-// Mailboxes may not exist yet; addresses may still be shown. No phone number
-// (Owner: do not display). Positioning: platform jual beli ikan hias,
-// khususnya ikan koi — covered by the tagline + intro above, no extra claim.
-//
-// Deliberately absent: legal/help pages (/about, /support, /terms, /privacy —
-// later batches), user/seller/product statistics, login/register/transaction
-// CTAs, phone numbers, store URLs.
-//
-// Store badges: no official Google Play / App Store artwork exists in this
-// repository, so the badges below are neutral tiles built from the HiShumi
-// design system — they do NOT reproduce the platforms' official lockups.
-// When the apps ship, set the matching URL constant and only that badge
-// becomes a link. Never invent a URL here: no placeholder, no store-home link.
+// Store URLs stay nullable until official listings exist. Setting a URL turns
+// only that badge into an external link; until then it is a visual element.
 const GOOGLE_PLAY_URL: string | null = null;
 const APP_STORE_URL: string | null = null;
 
-const NAV_LINKS = [
-  { href: '/', label: 'Beranda' },
-  { href: '/post', label: 'Post' },
+const FEATURE_LINKS = [
+  { href: '/post', label: 'Komunitas' },
   { href: '/for-sale', label: 'For Sale' },
   { href: '/auction', label: 'Lelang' },
 ] as const;
+
+const INFO_LINKS = [
+  { href: '/about', label: 'Tentang Kami' },
+  { href: '/terms', label: 'Syarat & Ketentuan' },
+  { href: '/privacy', label: 'Kebijakan Privasi' },
+  { href: '/buyer-policy', label: 'Kebijakan Pembeli' },
+  { href: '/seller-policy', label: 'Kebijakan Penjual' },
+  { href: '/auction-rules', label: 'Aturan Lelang' },
+] as const;
+
+const HEADING_CLASS = 'text-xs font-semibold uppercase tracking-wide text-ink';
+const LINK_CLASS =
+  'inline-flex w-fit max-w-full items-center py-1 text-sm leading-5 text-ink-variant transition-colors hover:text-ink';
 
 function StoreBadge({
   name,
@@ -64,7 +50,7 @@ function StoreBadge({
     </>
   );
   const className =
-    'flex w-full max-w-[240px] items-center gap-3 rounded-button border border-outline-variant bg-surface-variant px-4 py-2.5 transition hover:border-outline';
+    'flex w-full max-w-[220px] items-center gap-3 rounded-button border border-outline-variant bg-surface-variant px-4 py-2.5 sm:w-52';
   // Visual-only until its URL exists: a plain element, never a disabled
   // button, never an anchor without a destination.
   if (!url) {
@@ -85,62 +71,82 @@ export function SiteFooter() {
   const year = new Date().getFullYear();
   return (
     <footer className="border-t border-outline-variant bg-surface">
-      <div className="mx-auto w-full max-w-content px-4 py-10 sm:px-6">
-        <div className="grid gap-8 md:grid-cols-2 lg:grid-cols-[1.4fr_0.8fr_1.1fr_1fr]">
-          <div className="flex max-w-md flex-col gap-2">
+      <div className="mx-auto w-full max-w-content px-4 py-10 sm:px-6 sm:py-12">
+        <div className="grid grid-cols-1 gap-x-8 gap-y-10 sm:grid-cols-2 lg:grid-cols-[1.15fr_0.75fr_1.15fr_1.25fr] lg:gap-x-10">
+          <div className="flex flex-col items-start gap-4">
             <img
               src="/app_logo_text.png"
               alt="HiShumi"
               loading="lazy"
               decoding="async"
-              className="h-8 w-auto self-start object-contain"
+              className="h-8 w-auto object-contain"
             />
-            <p className="text-xs font-medium uppercase tracking-wide text-ink-variant">
-              Platform Koi Social Commerce
-            </p>
-            <p className="text-sm leading-relaxed text-ink-variant">
-              HiShumi adalah platform social commerce yang dirancang khusus untuk komunitas koi
-              Indonesia.
-            </p>
-            <p className="mt-2 text-sm font-semibold text-ink">Dikelola oleh PT LABUDA</p>
-            <address className="text-sm not-italic leading-relaxed text-ink-variant">
-              Bojonegoro, Kedu, Temanggung, Jawa Tengah
-            </address>
+            <Link href="/" className={LINK_CLASS}>
+              Beranda
+            </Link>
           </div>
 
-          <nav aria-label="Navigasi footer" className="flex flex-col gap-1">
-            <p className="mb-2 text-sm font-semibold text-ink">Marketplace</p>
-            {NAV_LINKS.map((link) => (
-              <Link
-                key={link.href}
-                href={link.href}
-                className="w-fit py-1 text-sm text-ink-variant transition hover:text-ink"
-              >
-                {link.label}
-              </Link>
-            ))}
+          <nav aria-labelledby="footer-fitur-heading" className="flex flex-col gap-4">
+            <h2 id="footer-fitur-heading" className={HEADING_CLASS}>
+              Fitur
+            </h2>
+            <ul className="flex flex-col gap-1">
+              {FEATURE_LINKS.map((link) => (
+                <li key={link.href}>
+                  <Link href={link.href} className={LINK_CLASS}>
+                    {link.label}
+                  </Link>
+                </li>
+              ))}
+            </ul>
           </nav>
 
-          <div className="flex flex-col gap-1">
-            <p className="mb-2 text-sm font-semibold text-ink">Kontak</p>
-            <p className="text-sm text-ink-variant">Bantuan, pertanyaan, dan pengaduan</p>
-            <a
-              href="mailto:support@hishumi.com"
-              className="w-fit py-1 text-sm font-medium text-ink transition hover:underline"
-            >
-              support@hishumi.com
-            </a>
-            <p className="mt-2 text-sm text-ink-variant">Permintaan privasi dan data pribadi</p>
-            <a
-              href="mailto:privacy@hishumi.com"
-              className="w-fit py-1 text-sm font-medium text-ink transition hover:underline"
-            >
-              privacy@hishumi.com
-            </a>
-          </div>
+          <nav aria-labelledby="footer-bantuan-heading" className="flex flex-col gap-4">
+            <h2 id="footer-bantuan-heading" className={HEADING_CLASS}>
+              Bantuan &amp; Kontak
+            </h2>
+            <ul className="flex flex-col gap-1">
+              <li>
+                <Link href="/support" className={LINK_CLASS}>
+                  Pusat Bantuan
+                </Link>
+              </li>
+              <li>
+                <a href="mailto:support@hishumi.com" className={`${LINK_CLASS} break-words`}>
+                  support@hishumi.com
+                </a>
+              </li>
+              <li>
+                <a href="mailto:privacy@hishumi.com" className={`${LINK_CLASS} break-words`}>
+                  privacy@hishumi.com
+                </a>
+              </li>
+            </ul>
+          </nav>
 
-          <div className="flex flex-col gap-3">
-            <p className="text-sm font-semibold text-ink">Unduh Aplikasi</p>
+          <nav aria-labelledby="footer-informasi-heading" className="flex flex-col gap-4">
+            <h2 id="footer-informasi-heading" className={HEADING_CLASS}>
+              Informasi
+            </h2>
+            <ul className="flex flex-col gap-1">
+              {INFO_LINKS.map((link) => (
+                <li key={link.href}>
+                  <Link href={link.href} className={LINK_CLASS}>
+                    {link.label}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </nav>
+        </div>
+
+        <div className="mt-12 flex flex-col gap-6 border-t border-outline-variant pt-8 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-sm text-ink-variant">© {year} Tim HiShumi</p>
+          <div
+            role="group"
+            aria-label="Aplikasi HiShumi"
+            className="flex flex-col gap-3 sm:flex-row sm:items-center"
+          >
             <StoreBadge
               name="Google Play"
               kicker="Dapatkan di"
@@ -171,30 +177,6 @@ export function SiteFooter() {
               }
             />
           </div>
-        </div>
-
-        <div className="mt-8 flex flex-col gap-2 border-t border-outline-variant/60 pt-4 text-sm text-ink-variant sm:flex-row sm:items-center sm:justify-between">
-          <p>© {year} Tim HiShumi</p>
-          <nav aria-label="Navigasi legal" className="flex flex-wrap gap-x-4 gap-y-1">
-            <Link href="/terms" className="w-fit transition hover:text-ink hover:underline">
-              Syarat &amp; Ketentuan
-            </Link>
-            <Link href="/privacy" className="w-fit transition hover:text-ink hover:underline">
-              Kebijakan Privasi
-            </Link>
-            <Link href="/buyer-policy" className="w-fit transition hover:text-ink hover:underline">
-              Kebijakan Pembeli
-            </Link>
-            <Link href="/seller-policy" className="w-fit transition hover:text-ink hover:underline">
-              Kebijakan Penjual
-            </Link>
-            <Link href="/auction-rules" className="w-fit transition hover:text-ink hover:underline">
-              Aturan Lelang
-            </Link>
-            <Link href="/support" className="w-fit transition hover:text-ink hover:underline">
-              Pusat Bantuan
-            </Link>
-          </nav>
         </div>
       </div>
     </footer>

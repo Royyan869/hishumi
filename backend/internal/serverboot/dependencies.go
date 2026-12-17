@@ -261,7 +261,6 @@ type Dependencies struct {
 	PromotionMonitoringHandler    *promotionMonitoringHTTP.AdminMonitoringHandler // READ-ONLY Admin promotion monitoring
 	PromotionMeasurementHandler   *promotionHTTP.MeasurementHandler               // CANONICAL delivery measurement ack surface (impressions/clicks)
 	PromotionQualificationHandler *promotionHTTP.QualificationHandler             // CANONICAL QVI financial command surface (qualifications)
-	PromotionDeliveryHandoff      *contractApp.DeliveryHandoffService             // CANONICAL contract-based selection (feed/search injectors)
 	SearchHandler                 *searchHTTP.SearchHandler                       // FEDERATED SEARCH: content, users, forSales
 	AdminOrderHandler             *orderHTTP.AdminOrderHandler                    // ADMIN ORDER: read-only order management
 
@@ -291,7 +290,6 @@ type Dependencies struct {
 	RoleChecker auth.RoleChecker
 
 	// SLICE 1: Capability Storage Foundation
-	CapabilityChecker *capability.Checker            // Capability checking service
 	ActorResolver     capabilityEntity.ActorResolver // Actor resolution (role + capabilities)
 
 	// OrderService is exposed for sibling binaries (e.g. corpus_driver
@@ -351,7 +349,6 @@ type Dependencies struct {
 	MediaReadinessWorker                 Worker // MEDIA READINESS - flips processing video rows to ready/failed via poster probe
 	EscrowIntegrityWorker                Worker // ESCROW RECONCILIATION - shadow-rollout periodic escrow vs order check
 	TotalMoneyInvariantWorker            Worker // TOTAL MONEY INVARIANT - shadow-rollout periodic ledger sum check
-	SellerReputationRecomputeWorker      Worker // REPUTATION AUTHORITY - nightly rolling 90-day recompute of seller tier + reputation state
 	PresenceSweeper                      Worker // PRESENCE SLICE-2: expiry sweeper ClaimDueUsersÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢SweepUserÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢PublishChanged
 	PresenceSubscriber                   Worker // PRESENCE SLICE-2: cross-instance fan-out via Redis Pub/Sub
 	PaymentDiscoveryWorker               Worker // REC-5: payment-centric gateway inquiry for missing webhooks
@@ -3670,7 +3667,6 @@ func InitServices(
 		PromotionMonitoringHandler:    promotionMonitoringHandler,      // READ-ONLY Admin promotion monitoring
 		PromotionMeasurementHandler:   promotionMeasurementHandler,     // CANONICAL delivery measurement ack surface (impressions/clicks)
 		PromotionQualificationHandler: promotionQualificationHandler,   // CANONICAL QVI financial command surface (qualifications)
-		PromotionDeliveryHandoff:      canonicalDeliveryHandoffService, // CANONICAL contract-based selection (feed/search injectors)
 		SearchHandler:                 searchHandler,                   // FEDERATED SEARCH: content, users, forSales
 		AdminOrderHandler:             adminOrderHandler,               // ADMIN ORDER: read-only order management
 
@@ -3700,7 +3696,6 @@ func InitServices(
 		RoleChecker: roleChecker,
 
 		// SLICE 1: Capability Storage Foundation
-		CapabilityChecker: capabilityChecker,
 		ActorResolver:     actorResolver,
 
 		// Canonical order service exposed for corpus_driver scenarios.
@@ -3739,7 +3734,6 @@ func InitServices(
 		MediaReadinessWorker:                 mediaReadinessWorker,                 // VIDEO READINESS: processing ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ ready/failed sweeper
 		EscrowIntegrityWorker:                escrowIntegrityWorker,                // ESCROW RECONCILIATION (shadow default)
 		TotalMoneyInvariantWorker:            totalMoneyInvariantWorker,            // TOTAL MONEY INVARIANT (shadow default)
-		SellerReputationRecomputeWorker:      sellerReputationRecomputeWorker,      // REPUTATION AUTHORITY - nightly 90-day rolling recompute
 		SellerStoreImageReconciliationWorker: sellerStoreImageReconciliationWorker, // SELLER STORE HYGIENE - orphan store-photo S3 cleanup
 		Rec6RefundDispatchWorker:             rec6RefundDispatchWorker,             // REC-6: refund intent gateway dispatch (started default-ON)
 		AuctionSettlementWorker:              auctionSettlementWorker,              // AUCTION SETTLEMENT - waiting_settlement enforcement

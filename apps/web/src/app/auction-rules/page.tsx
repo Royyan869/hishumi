@@ -84,7 +84,7 @@ function MailLink({ address }: { address: 'support@hishumi.com' | 'privacy@hishu
 
 export default function AuctionRulesPage() {
   return (
-    <main className="mx-auto w-full max-w-prose px-4 py-10 sm:px-6">
+    <main className="mx-auto w-full max-w-4xl px-4 py-10 sm:px-6">
       <p className="text-xs font-medium uppercase tracking-wide text-ink-variant">HiShumi</p>
       <h1 className="mt-1 text-2xl font-bold text-ink sm:text-3xl">Aturan Lelang</h1>
       <p className="mt-3 text-sm leading-relaxed text-ink-variant">

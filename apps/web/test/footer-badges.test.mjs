@@ -1,4 +1,4 @@
-// Footer store-badge contract (static source locks — no build, no server):
+// Footer store-badge and layout contract (static source locks — no build, no server):
 //   - badges visible with normal appearance, non-interactive until a real URL
 //     is configured (per-badge nullable constants, no invented URLs)
 //   - nav only targets routes that exist in src/app
@@ -46,20 +46,48 @@ test('badges default to non-interactive visuals with normal appearance', () => {
   );
 });
 
-test('footer nav targets only routes that exist', () => {
+test('footer internal links all target routes that exist', () => {
   const footer = src(FOOTER);
-  for (const route of ['/', '/post', '/for-sale', '/auction']) {
-    assert.ok(footer.includes(`href: '${route}'`), `nav includes ${route}`);
+  const routes = new Set([
+    ...[...footer.matchAll(/href:\s*'([^']+)'/g)].map((match) => match[1]),
+    ...[...footer.matchAll(/href="(\/[^"]*)"/g)].map((match) => match[1]),
+  ]);
+  assert.deepEqual(
+    [...routes].sort(),
+    [
+      '/',
+      '/about',
+      '/auction',
+      '/auction-rules',
+      '/buyer-policy',
+      '/for-sale',
+      '/post',
+      '/privacy',
+      '/seller-policy',
+      '/support',
+      '/terms',
+    ],
+  );
+  for (const route of routes) {
+    const pageFile =
+      route === '/'
+        ? path.join(WEB_DIR, 'src/app/page.tsx')
+        : path.join(WEB_DIR, `src/app${route}/page.tsx`);
+    assert.ok(existsSync(pageFile), `route ${route} has a page`);
   }
-  assert.doesNotMatch(footer, /href="\/about"|href="\/help"|href="\/contact"|href="\/login"|href="\/register"/, 'no invented pages');
-  assert.ok(!existsSync(path.join(WEB_DIR, 'src/app/about')), 'no about page exists — correctly omitted');
-  assert.ok(existsSync(path.join(WEB_DIR, 'src/app/terms', 'page.tsx')), 'terms page exists for the legal link');
-  assert.ok(existsSync(path.join(WEB_DIR, 'src/app/privacy', 'page.tsx')), 'privacy page exists for the legal link');
 });
 
-test('footer links the legal pages and help', () => {
+test('footer links the legal pages, help, and about', () => {
   const footer = src(FOOTER);
-  for (const href of ['href="/terms"', 'href="/privacy"', 'href="/buyer-policy"', 'href="/seller-policy"', 'href="/auction-rules"', 'href="/support"']) {
+  for (const href of [
+    'href: \'/about\'',
+    'href="/support"',
+    'href: \'/terms\'',
+    'href: \'/privacy\'',
+    'href: \'/buyer-policy\'',
+    'href: \'/seller-policy\'',
+    'href: \'/auction-rules\'',
+  ]) {
     assert.ok(footer.includes(href), `footer links ${href}`);
   }
 });
@@ -69,11 +97,14 @@ test('single canonical footer mounted once in the root layout', () => {
   assert.doesNotMatch(src(HOME_PAGE), /SiteFooter/, 'home page no longer mounts its own footer');
 });
 
-test('footer is responsive with no fixed pixel widths', () => {
+test('footer uses semantic grouped navigation landmarks', () => {
   const footer = src(FOOTER);
-  assert.ok(footer.includes('grid gap-8 md:grid-cols-'), 'multi-column on desktop');
-  assert.ok(footer.includes('max-w-full') || footer.includes('w-full'), 'badges constrained to their column');
-  assert.doesNotMatch(footer, /(?<!max-)w-\[\d+px\]/, 'no fixed pixel widths to overflow mobile');
+  for (const id of ['footer-fitur-heading', 'footer-bantuan-heading', 'footer-informasi-heading']) {
+    assert.ok(footer.includes(`aria-labelledby="${id}"`), `nav labelled by ${id}`);
+    assert.ok(footer.includes(`id="${id}"`), `heading id ${id} exists`);
+  }
+  assert.ok(footer.includes('<h2'), 'group headings are semantic headings');
+  assert.ok(footer.includes('<ul'), 'group links use lists');
 });
 
 test('global app-install banner is untouched by this scope', () => {
