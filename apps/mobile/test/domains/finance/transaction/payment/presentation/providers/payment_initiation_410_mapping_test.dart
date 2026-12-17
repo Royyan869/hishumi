@@ -42,6 +42,11 @@ class _GonePaymentRepository implements PaymentRepository {
   }
 
   @override
+  Future<Result<Map<String, dynamic>>> syncPayment(String paymentId) async {
+    throw UnimplementedError('not needed for the 410 mapping proof');
+  }
+
+  @override
   Future<Result<List<PaymentMethodOption>>> getPaymentMethodOptions(
     String orderId,
   ) async {
@@ -155,6 +160,11 @@ class _UnknownCodePaymentRepository implements PaymentRepository {
 
   @override
   Future<Result<Payment>> getPayment(String paymentId) async {
+    throw UnimplementedError('not needed');
+  }
+
+  @override
+  Future<Result<Map<String, dynamic>>> syncPayment(String paymentId) async {
     throw UnimplementedError('not needed');
   }
 

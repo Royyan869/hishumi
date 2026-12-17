@@ -1,5 +1,5 @@
 {
-  "_authority": "backend/internal/integration/payment/delivery/http/payment_handler.go — PaymentHandler.CreatePayment / GetPayment gin.H responses. This file is the SINGLE cross-language definition of the payment wire contract: the Go test backend/internal/integration/payment/delivery/http/payment_wire_contract_test.go proves the canonical handler emits exactly these keys, and the Dart test apps/mobile/test/domains/finance/transaction/payment/data/dto/payment_wire_contract_test.dart proves the mobile parsers consume them. Do not duplicate this shape anywhere else.",
+  "_authority": "backend/internal/integration/payment/delivery/http/payment_handler.go — canonical PaymentHandler gin.H responses. This file is the SINGLE cross-language definition of the Mobile payment/billing wire contract: the Go test backend/internal/integration/payment/delivery/http/payment_wire_contract_test.go proves the canonical handlers emit exactly these keys and canonical status normalization stays alias-free, and the Dart test apps/mobile/test/domains/finance/transaction/payment/data/dto/payment_wire_contract_test.dart proves the Mobile datasources/DTOs/repositories consume them. Do not duplicate this shape anywhere else.",
 
   "create_payment_request": {
     "order_id": "5c1e2f3a-4b5c-4d6e-8f90-1a2b3c4d5e6f",
@@ -24,24 +24,6 @@
     }
   },
 
-  "list_payment_methods": {
-    "handler": "func (h *PaymentHandler) ListPaymentMethods(",
-    "forbidden_response_keys": ["buyer_funded_base_amount", "total_amount", "net_amount"],
-    "response": {
-      "order_id": "5c1e2f3a-4b5c-4d6e-8f90-1a2b3c4d5e6f",
-      "base_amount": 110000,
-      "methods": [
-        {
-          "method_code": "bank_transfer",
-          "display_name": "Transfer Bank (Virtual Account)",
-          "cash_amount": 110000,
-          "buyer_payment_fee_amount": 4000,
-          "total_payable_amount": 114000
-        }
-      ]
-    }
-  },
-
   "get_payment": {
     "handler": "func (h *PaymentHandler) GetPayment(",
     "forbidden_response_keys": ["net_amount", "midtrans_status", "buyer_payment_fee_amount"],
@@ -62,6 +44,113 @@
       "payment_url": "https://app.sandbox.midtrans.com/snap/v4/redirection/1a2b3c4d-5e6f",
       "price_snapshot_id": "b1d2c3e4-0000-4000-8000-9a8b7c6d5e4f",
       "updated_at": "2026-09-18T10:00:05Z"
+    }
+  },
+
+  "get_payment_no_verdict": {
+    "handler": "func (h *PaymentHandler) GetPayment(",
+    "forbidden_response_keys": ["net_amount", "midtrans_status", "buyer_payment_fee_amount"],
+    "response": {
+      "id": "9f6f0b0a-1d2e-4c3b-8a4f-2b7c1e5d6a90",
+      "payment_number": "PAY-1767225600000000000",
+      "user_id": "3e0d1c2b-4a59-4876-9e01-2b3c4d5e6f70",
+      "gross_amount": 114000,
+      "status": "",
+      "midtrans_order_id": "LAB-2f1e0d3c-4b5a-4968-8776-1a2b3c4d5e6f",
+      "midtrans_transaction_id": null,
+      "midtrans_payment_type": null,
+      "reference_type": "order",
+      "reference_id": "5c1e2f3a-4b5c-4d6e-8f90-1a2b3c4d5e6f",
+      "created_at": "2026-09-18T10:00:00Z",
+      "paid_at": null,
+      "expired_at": "2026-09-19T10:00:00Z",
+      "payment_url": "https://app.sandbox.midtrans.com/snap/v4/redirection/1a2b3c4d-5e6f",
+      "price_snapshot_id": "b1d2c3e4-0000-4000-8000-9a8b7c6d5e4f",
+      "updated_at": "2026-09-18T10:00:05Z"
+    }
+  },
+
+  "list_payment_methods": {
+    "handler": "func (h *PaymentHandler) ListPaymentMethods(",
+    "forbidden_response_keys": ["buyer_funded_base_amount", "total_amount", "net_amount"],
+    "response": {
+      "order_id": "5c1e2f3a-4b5c-4d6e-8f90-1a2b3c4d5e6f",
+      "base_amount": 110000,
+      "methods": [
+        {
+          "method_code": "bank_transfer",
+          "display_name": "Transfer Bank (Virtual Account)",
+          "cash_amount": 110000,
+          "buyer_payment_fee_amount": 4000,
+          "total_payable_amount": 114000,
+          "fee_disclosure": {
+            "fee_type": "flat",
+            "percent_bps": 0,
+            "flat_amount_rupiah": 4000,
+            "min_fee_rupiah": null,
+            "max_fee_rupiah": null,
+            "fee_base_amount": 110000,
+            "rate_source": "public_baseline",
+            "label": ""
+          }
+        }
+      ]
+    }
+  },
+
+  "list_pre_order_payment_methods": {
+    "handler": "func (h *PaymentHandler) ListPreOrderPaymentMethods(",
+    "forbidden_response_keys": ["net_amount", "total_payable_amount", "buyer_funded_base_amount"],
+    "response": {
+      "pricing_token": "b1d2c3e4-0000-4000-8000-9a8b7c6d5e4f",
+      "expires_at": "2026-09-19T10:00:00Z",
+      "escrow_amount": 110000,
+      "cash_amount": 110000,
+      "currency": "IDR",
+      "methods": [
+        {
+          "method_code": "bank_transfer",
+          "display_name": "Transfer Bank (Virtual Account)",
+          "buyer_payment_fee_amount": 4000,
+          "final_payable_amount": 114000,
+          "quote_version": "quote-v1",
+          "fee_disclosure": {
+            "fee_type": "flat",
+            "percent_bps": 0,
+            "flat_amount_rupiah": 4000,
+            "min_fee_rupiah": null,
+            "max_fee_rupiah": null,
+            "fee_base_amount": 110000,
+            "rate_source": "public_baseline",
+            "label": ""
+          }
+        }
+      ]
+    }
+  },
+
+  "sync_payment": {
+    "handler": "func (h *PaymentHandler) SyncPayment(",
+    "forbidden_response_keys": ["payment_url", "gross_amount", "midtrans_status", "net_amount"],
+    "response": {
+      "payment_id": "9f6f0b0a-1d2e-4c3b-8a4f-2b7c1e5d6a90",
+      "status": "pending",
+      "provider_state": "pending",
+      "settled": false,
+      "mutated": false
+    }
+  },
+
+  "create_billing_payment": {
+    "handler": "func (h *PaymentHandler) CreateBillingPayment(",
+    "forbidden_response_keys": ["payment_number", "status", "net_amount", "midtrans_status"],
+    "response": {
+      "payment_id": "9f6f0b0a-1d2e-4c3b-8a4f-2b7c1e5d6a90",
+      "payment_url": "https://app.sandbox.midtrans.com/snap/v4/redirection/1a2b3c4d-5e6f",
+      "gross_amount": 60600,
+      "expired_at": "2026-09-19T10:00:00Z",
+      "reference_type": "billing",
+      "reference_id": "b1d2c3e4-0000-4000-8000-9a8b7c6d5e4f"
     }
   }
 }

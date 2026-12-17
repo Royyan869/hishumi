@@ -22,8 +22,12 @@ class Payment extends Equatable {
   /// Whole Rupiah integer on the wire; never a double, never a minor unit.
   final int grossAmount;
 
-  /// Payment status
-  final PaymentStatus status;
+  /// Payment status.
+  ///
+  /// `null` preserves the backend's canonical no-verdict wire value (`""`):
+  /// no buyer-facing verdict exists for this payment row. It is never coerced
+  /// into pending, paid, or failed.
+  final PaymentStatus? status;
 
   /// Midtrans order ID (if applicable)
   final String? midtransOrderId;

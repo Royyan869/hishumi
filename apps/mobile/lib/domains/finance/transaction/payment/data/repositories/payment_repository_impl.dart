@@ -82,6 +82,29 @@ class PaymentRepositoryImpl implements PaymentRepository {
   }
 
   @override
+  Future<Result<Map<String, dynamic>>> syncPayment(String paymentId) async {
+    try {
+      if (paymentId.isEmpty) {
+        return Result.error('Payment ID is required');
+      }
+
+      final result = await _datasource.syncPayment(paymentId);
+      if (result.isSuccess && result.data != null) {
+        return Result.success(result.data!);
+      }
+
+      return _forwardFailure<Map<String, dynamic>>(result);
+    } catch (e, stackTrace) {
+      _logger.error(
+        'Error syncing payment',
+        extra: {'error': e.toString()},
+        stackTrace: stackTrace,
+      );
+      return Result.error(e.toString());
+    }
+  }
+
+  @override
   Future<Result<List<PaymentMethodOption>>> getPaymentMethodOptions(
     String orderId,
   ) async {

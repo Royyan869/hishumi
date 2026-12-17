@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hishumi/core/api/api_client.dart';
 import 'package:hishumi/core/common/types/payment_types.dart';
+import 'package:hishumi/domains/commerce/pricing/promotion/data/repositories/promotion_contract_repository.dart';
 import 'package:hishumi/domains/finance/transaction/payment/data/dto/payment_dto.dart';
 import 'package:hishumi/domains/finance/transaction/payment/data/remote/payment_remote_datasource.dart';
 import 'package:hishumi/domains/finance/transaction/payment/data/repositories/payment_repository_impl.dart';
@@ -249,6 +250,126 @@ void main() {
       final response = _response('get_payment')..['some_future_field'] = 1;
       final dto = PaymentDto.fromJson(response);
       expect(dto.id, response['id']);
+    });
+
+    test(
+      'canonical no-verdict status parses to null through the real repository',
+      () async {
+        final response = _response('get_payment_no_verdict');
+        expect(response['status'], '');
+        final r = _repo();
+        r.client.getPayload = _envelope(response);
+
+        final result = await r.repo.getPayment(response['id'] as String);
+
+        expect(result.isSuccess, isTrue, reason: result.error);
+        expect(result.data!.status, isNull);
+        expect(result.data!.paymentUrl, response['payment_url']);
+      },
+    );
+
+    test('canonical non-empty statuses keep their exact meaning', () {
+      for (final entry in <String, PaymentStatus>{
+        'pending': PaymentStatus.pending,
+        'paid': PaymentStatus.paid,
+        'failed': PaymentStatus.failed,
+        'expired': PaymentStatus.expired,
+      }.entries) {
+        final response = _response('get_payment')..['status'] = entry.key;
+        final entity = PaymentDto.fromJson(response).toEntity();
+        expect(entity.status, entry.value, reason: entry.key);
+      }
+    });
+
+    test('unknown non-empty status still fails closed', () async {
+      final response = _response('get_payment')
+        ..['status'] = 'future_gateway_status';
+      expect(
+        () => PaymentDto.fromJson(response).toEntity(),
+        throwsA(isA<FormatException>()),
+      );
+
+      final r = _repo();
+      r.client.getPayload = _envelope(response);
+      final result = await r.repo.getPayment(response['id'] as String);
+      expect(result.isError, isTrue);
+    });
+  });
+
+  group('GET /payments/pre-order-methods (pre-order pricing)', () {
+    test('the shared fixture parses through the real repository', () async {
+      final response = _response('list_pre_order_payment_methods');
+      final r = _repo();
+      r.client.getPayload = _envelope(response);
+
+      final result = await r.repo.getPreOrderPaymentPricing(
+        response['pricing_token'] as String,
+      );
+
+      expect(r.client.lastGetPath, '/payments/pre-order-methods');
+      expect(r.client.lastGetQuery, {
+        'pricing_token': response['pricing_token'],
+      });
+      expect(result.isSuccess, isTrue, reason: result.error);
+      final pricing = result.data!;
+      expect(pricing.pricingToken, response['pricing_token']);
+      expect(pricing.escrowAmount, response['escrow_amount']);
+      expect(pricing.cashAmount, response['cash_amount']);
+      expect(pricing.currency, response['currency']);
+      final method =
+          (response['methods'] as List<dynamic>).single as Map<String, dynamic>;
+      final option = pricing.optionFor(method['method_code'] as String)!;
+      expect(option.buyerPaymentFeeAmount, method['buyer_payment_fee_amount']);
+      expect(option.finalPayableAmount, method['final_payable_amount']);
+      expect(option.quoteVersion, method['quote_version']);
+    });
+  });
+
+  group('POST /payments/:id/sync (status projection)', () {
+    test('the shared fixture parses through the real repository', () async {
+      final response = _response('sync_payment');
+      final paymentId = response['payment_id'] as String;
+      final r = _repo();
+      r.client.postPayload = _envelope(response);
+
+      final result = await r.repo.syncPayment(paymentId);
+
+      expect(r.client.lastPostPath, '/payments/$paymentId/sync');
+      expect(r.client.lastPostData, isNull);
+      expect(result.isSuccess, isTrue, reason: result.error);
+      expect(result.data, response);
+      final projection = result.data!;
+      expect(projection.keys.toSet(), response.keys.toSet());
+      expect(projection['payment_id'], isA<String>());
+      expect(projection['status'], isA<String>());
+      expect(projection['provider_state'], isA<String>());
+      expect(projection['settled'], isA<bool>());
+      expect(projection['mutated'], isA<bool>());
+    });
+  });
+
+  group('POST /payments/billing (billing payment initiation)', () {
+    test('the shared fixture parses through the real repository', () async {
+      final response = _response('create_billing_payment');
+      final client = _RecordingApiClient();
+      client.postPayload = _envelope(response);
+      final promoRepo = PromotionContractRepositoryImpl(client);
+
+      final result = await promoRepo.initiateBillingPayment(
+        billingId: 'billing-1',
+        paymentMethodCode: 'bank_transfer',
+      );
+
+      expect(client.lastPostPath, '/payments/billing');
+      expect(client.lastPostData, {
+        'billing_id': 'billing-1',
+        'payment_method_code': 'bank_transfer',
+      });
+      expect(result.isSuccess, isTrue, reason: result.error);
+      expect(result.data!.paymentId, response['payment_id']);
+      expect(result.data!.paymentUrl, response['payment_url']);
+      expect(result.data!.grossAmount, response['gross_amount']);
+      expect(result.data!.expiredAt, response['expired_at']);
     });
   });
 

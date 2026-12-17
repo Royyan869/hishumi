@@ -1,6 +1,6 @@
 # HiShumi Architecture Health Program — Control Document
 
-**Status:** ACTIVE / Phase 2 — Architectural Health Assessment (all 4 applications mapped; Backend ASSESSING; Backend Assessment 01 recorded; Backend Assessment 02 / ARC-BE-002, ARC-BE-003, ARC-BE-004, and ARC-BE-005 CLOSED and locked)
+**Status:** ACTIVE / Phase 2 — Architectural Health Assessment (all 4 applications mapped; Backend ASSESSED; all backend findings ARC-BE-001, ARC-BE-002, ARC-BE-003, ARC-BE-004, and ARC-BE-005 CLOSED and locked; Mobile ASSESSING — Mobile Payment Contract Convergence completed and closed: ARC-MOB-001 and ARC-MOB-002 CLOSED and locked)
 **Authority:** Subordinate to `cara-kerja.md`, `GUIDE_CLEANUP.md`, `HISHUMI_CLEANUP_FIRST.md`. In case of conflict, those three documents prevail.
 **Scope:** Program control, registry, and phase governance. Mapping facts live in mapping files; findings live in the issue registry; this document declares no assessment verdicts itself.
 
@@ -40,8 +40,8 @@ Repository paths below were verified against the current filesystem on 2026-12-1
 
 | Application | Technology | Repository path | Assessment status | Current active scope | Overall status |
 |-------------|------------|-----------------|-------------------|----------------------|----------------|
-| Backend | Go | `backend/` | ASSESSING | None (Assessment 01 closed; ARC-BE-002, ARC-BE-003, ARC-BE-004, and ARC-BE-005 CLOSED and locked) | ASSESSMENT IN PROGRESS (Phase 2) |
-| Mobile | Flutter | `apps/mobile/` | MAPPED | None | AWAITING ASSESSMENT (Phase 2) |
+| Backend | Go | `backend/` | ASSESSED | None (all backend findings closed: ARC-BE-001, ARC-BE-002, ARC-BE-003, ARC-BE-004, and ARC-BE-005 CLOSED and locked) | ASSESSED (Phase 2) |
+| Mobile | Flutter | `apps/mobile/` | ASSESSING | None (Mobile Payment Contract Convergence completed and closed: ARC-MOB-001 and ARC-MOB-002 CLOSED and locked) | ASSESSMENT IN PROGRESS (Phase 2) |
 | Admin | React (Vite) | `apps/admin/` | MAPPED | None | AWAITING ASSESSMENT (Phase 2) |
 | Website | Next.js | `apps/web/` | MAPPED | None | AWAITING ASSESSMENT (Phase 2) |
 
@@ -71,7 +71,7 @@ Status: complete for all four applications — Backend, Mobile, Admin, Website m
 
 Focused, evidence-backed assessment per mapped scope. Stop when sufficient evidence exists to classify (per `cara-kerja.md` §2.3 / `GUIDE_CLEANUP.md` §6). Out-of-scope findings go to the registry, not into the active scope.
 
-Current progress: Backend Assessment 01 — Composition Root & Dependency Wiring scope handoff filed 2026-12-16; findings recorded in registry as IDENTIFIED. Backend Assessment 02 — Worker Lifecycle: `ARC-BE-002` implementation and closure handoffs filed 2026-12-17; ChatGPT approved the implementation and ARC-BE-002 is `CLOSED` with its implementation surface locked. `ARC-BE-003` (dead shipping stubs in `serverboot`) was implemented by removing the obsolete stub service/repositories and `shippingEntity` import while preserving active production shipping wiring, contracts, and test-local doubles; it is `CLOSED` as of 2026-12-17. `ARC-BE-004` (dead `Dependencies` fields) was implemented by removing the three unused field declarations and assignments (`PromotionDeliveryHandoff`, `CapabilityChecker`, `SellerReputationRecomputeWorker`) while preserving local variables, production consumers, and worker lifecycle; it is `CLOSED` as of 2026-12-17. `ARC-BE-005` (dangerous-dormant worker guard) was investigated, confirmed obsolete, removed (dead guard, test-only contract, and misleading `.env.example` documentation), and is `CLOSED` as of 2026-12-17. The remaining backend finding (ARC-BE-001) stays IDENTIFIED. Backend remains `ASSESSING` — not `ASSESSED`; Phase 2 is not complete.
+Current progress: Backend Assessment 01 — Composition Root & Dependency Wiring scope handoff filed 2026-12-16; findings recorded in registry as IDENTIFIED. Backend Assessment 02 — Worker Lifecycle: `ARC-BE-002` implementation and closure handoffs filed 2026-12-17; ChatGPT approved the implementation and ARC-BE-002 is `CLOSED` with its implementation surface locked. `ARC-BE-003` (dead shipping stubs in `serverboot`) was implemented by removing the obsolete stub service/repositories and `shippingEntity` import while preserving active production shipping wiring, contracts, and test-local doubles; it is `CLOSED` as of 2026-12-17. `ARC-BE-004` (dead `Dependencies` fields) was implemented by removing the three unused field declarations and assignments (`PromotionDeliveryHandoff`, `CapabilityChecker`, `SellerReputationRecomputeWorker`) while preserving local variables, production consumers, and worker lifecycle; it is `CLOSED` as of 2026-12-17. `ARC-BE-005` (dangerous-dormant worker guard) was investigated, confirmed obsolete, removed (dead guard, test-only contract, and misleading `.env.example` documentation), and is `CLOSED` as of 2026-12-17. `ARC-BE-001` (composition root responsibility boundary) was administratively closed on 2026-12-17 after final reconciliation against the actual repository confirmed all three implementation stages COMPLETE: Role Handler Extraction, Billing Payment Intent & Promotion Funding Guard Extraction, and Payment Application & HTTP Delivery Extraction; closure evidence is recorded in `docs/engineering/ARCHITECTURE_ISSUE_REGISTRY.md`. Backend is `ASSESSED`; Phase 2 remains not complete because Mobile, Admin, and Website await assessment. Stale pre-extraction snapshot references in `docs/engineering/mappings/BACKEND_ARCHITECTURE_MAP.md` (`serverboot/payment_billing_intent.go`, `serverboot/payment_intent_lifecycle.go`) are noted for synchronization in the next architecture mapping work and do not block this closure. Mobile Payment & Billing Contract assessment (2026-12-17) confirmed `ARC-MOB-001` (Mobile payment resource parser incompatible with backend no-verdict status, `INCOMPLETE`, P2) and `ARC-MOB-002` (Buyer payment result does not invoke canonical on-demand payment sync, `INCOMPLETE`, P2); Mobile Payment Contract Convergence implementation/verification is complete; `ARC-MOB-001` and `ARC-MOB-002` are `CLOSED` and locked after ChatGPT accepted closure on 2026-12-17 (targeted tests and analyze passed; no errors in changed scope). Mobile remains `ASSESSING` — not `ASSESSED` — because its other assessment candidates have not yet been completed; active implementation scope is now none and Phase 2 remains incomplete.
 
 ### Phase 3. Issue Classification and Prioritization
 
@@ -100,9 +100,9 @@ All counters are factual as of 2026-12-17, updated per filed mapping/assessment/
 | Metric | Count |
 |--------|-------|
 | Applications mapped | 4 |
-| Applications assessed | 0 |
+| Applications assessed | 1 |
 | Confirmed issues | 0 |
-| Issues closed | 4 |
+| Issues closed | 7 |
 | Issues deferred | 0 |
 | Unresolved decisions | 0 |
 

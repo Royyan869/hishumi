@@ -57,10 +57,31 @@ class PaymentResultNotifier extends _$PaymentResultNotifier {
   /// of racing it against a call already in progress.
   bool _isFetchInFlight = false;
 
+  /// Guards the complete explicit retry operation (delay, optional sync, and
+  /// canonical re-read). Acquired synchronously before any async gap and not
+  /// reset by [stopChecking]; released only when the retry finishes or the
+  /// provider is disposed.
+  bool _explicitRetryInFlight = false;
+
+  /// Monotonic count of explicit stop requests. A retry records the count
+  /// immediately after its own [stopChecking] call so a later external
+  /// [stopChecking] during the retry delay cancels the pending retry.
+  int _stopRequestCount = 0;
+
+  /// True after provider disposal so async retry continuations never touch
+  /// notifier state after dispose.
+  bool _isDisposed = false;
+
   @override
   PaymentResultState build() {
+    _isDisposed = false;
     // Clean up timer when provider is disposed
     ref.onDispose(() {
+      _isDisposed = true;
+      _isCancelled = true;
+      _isCheckingInFlight = false;
+      _explicitRetryInFlight = false;
+      _stopRequestCount++;
       _cancelTimer();
     });
 
@@ -77,9 +98,15 @@ class PaymentResultNotifier extends _$PaymentResultNotifier {
   /// 5. If pending/processing, schedule next poll
   ///
   /// CANCELLATION: Call stopChecking() to abort polling
-  Future<void> startChecking(String orderId) async {
+  Future<void> startChecking(String orderId) =>
+      _beginChecking(orderId, syncBeforeRead: false);
+
+  Future<void> _beginChecking(
+    String orderId, {
+    required bool syncBeforeRead,
+  }) async {
     // SAFETY GUARD 1: IMMEDIATE LOCK CHECK
-    if (_isCheckingInFlight) {
+    if (_isCheckingInFlight || (!syncBeforeRead && _explicitRetryInFlight)) {
       _logger?.warning(
         'Payment status check already in flight - ignoring duplicate request',
       );
@@ -89,8 +116,11 @@ class PaymentResultNotifier extends _$PaymentResultNotifier {
     // SAFETY GUARD 2: Reset cancellation token for new check
     _isCancelled = false;
 
-    // IMMEDIATE LOCK: Set checking state BEFORE async operation
+    // Capture the last canonical payment hint before replacing state.
     final previousPayment = state.payment;
+    final knownPaymentId = state.order?.paymentId ?? state.payment?.id;
+
+    // IMMEDIATE LOCK: Set checking state BEFORE async operation
     _isCheckingInFlight = true;
     state = PaymentResultState.checking(
       pollAttempts: 0,
@@ -99,7 +129,11 @@ class PaymentResultNotifier extends _$PaymentResultNotifier {
       payment: previousPayment,
     );
 
-    // Perform first check
+    if (syncBeforeRead) {
+      await _syncForExplicitRecheck(orderId, knownPaymentId);
+      if (_isDisposed || _isCancelled) return;
+    }
+
     await _checkPaymentStatus(orderId);
   }
 
@@ -108,6 +142,7 @@ class PaymentResultNotifier extends _$PaymentResultNotifier {
   /// Cancels any ongoing polling and cleans up timers.
   /// Call this when user navigates away or manually stops.
   void stopChecking() {
+    _stopRequestCount++;
     _isCancelled = true;
     _cancelTimer();
     _isCheckingInFlight = false;
@@ -121,21 +156,81 @@ class PaymentResultNotifier extends _$PaymentResultNotifier {
     }
   }
 
-  /// Manually retry payment status check
+  /// Manually retry payment status check.
   ///
-  /// User-initiated retry - resets attempt counter and starts fresh.
-  /// STATUS-ONLY: never opens the payment URL - that is an explicit,
-  /// separate user action (see payment_result_screen_impl's continue-payment
-  /// handler).
+  /// Explicit user-initiated retry resets the attempt counter and first asks
+  /// the backend to run one canonical on-demand sync for the tracked payment
+  /// (when a payment ID is known). The sync projection is never treated as a
+  /// final verdict: the canonical order/payment read below owns the outcome.
+  /// Status-only: never opens the payment URL - that is an explicit, separate
+  /// user action (see payment_result_screen_impl's continue-payment handler).
   Future<void> retry(String orderId) async {
-    // Cancel any existing polling
-    stopChecking();
+    if (_explicitRetryInFlight) {
+      _logger?.warning(
+        'Payment retry already in flight - ignoring overlapping retry request',
+      );
+      return;
+    }
+    _explicitRetryInFlight = true;
+    try {
+      if (_isDisposed) return;
+      // Cancel any existing polling
+      stopChecking();
+      final retryStopCount = _stopRequestCount;
 
-    // Small delay to ensure cleanup
-    await Future.delayed(core.AppMotion.quick);
+      // Small delay to ensure cleanup; an external stopChecking during this
+      // gap advances the count and cancels this retry.
+      await Future.delayed(core.AppMotion.quick);
+      if (_isDisposed || _stopRequestCount != retryStopCount) {
+        return;
+      }
 
-    // Start fresh
-    await startChecking(orderId);
+      // Start fresh with one explicit on-demand sync before canonical reads.
+      await _beginChecking(orderId, syncBeforeRead: true);
+    } finally {
+      _explicitRetryInFlight = false;
+    }
+  }
+
+  /// Explicit-retry-only on-demand sync. Never called by the polling timer,
+  /// initial check, or automatic resume path.
+  Future<void> _syncForExplicitRecheck(
+    String orderId,
+    String? knownPaymentId,
+  ) async {
+    String? paymentId = knownPaymentId;
+    if (paymentId == null || paymentId.isEmpty) {
+      try {
+        final orderResult = await ref
+            .read(orderRepositoryProvider)
+            .getOrderById(orderId);
+        if (_isCancelled) return;
+        if (orderResult.isSuccess && orderResult.data != null) {
+          paymentId = orderResult.data!.paymentId;
+        }
+      } catch (e) {
+        _logger?.warning(
+          'Payment sync skipped - order lookup for payment id failed: $e',
+        );
+        return;
+      }
+    }
+    if (paymentId == null || paymentId.isEmpty || _isCancelled) return;
+
+    try {
+      final result = await ref
+          .read(paymentRepositoryProvider)
+          .syncPayment(paymentId);
+      if (result.isError) {
+        _logger?.warning(
+          'On-demand payment sync failed; canonical read remains authoritative: ${result.error}',
+        );
+      }
+    } catch (e) {
+      _logger?.warning(
+        'On-demand payment sync threw; canonical read remains authoritative: $e',
+      );
+    }
   }
 
   /// Status-only recheck triggered when the app resumes from background
@@ -148,6 +243,12 @@ class PaymentResultNotifier extends _$PaymentResultNotifier {
   ///   overlapping request instead of scheduling a duplicate poll loop.
   /// - Never opens the payment URL.
   Future<void> recheckOnResume(String orderId) async {
+    if (_explicitRetryInFlight) {
+      _logger?.info(
+        'Resume recheck skipped - explicit payment retry is in flight',
+      );
+      return;
+    }
     if (_isCancelled || state.isCancelled) {
       return;
     }

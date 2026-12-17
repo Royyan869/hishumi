@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hishumi/core/common/result.dart';
@@ -20,22 +21,42 @@ class _FakeOrderRepository implements OrderRepository {
   _FakeOrderRepository(this._handler);
 
   final FutureOr<Result<Order>> Function(String orderId) _handler;
+  int getCalls = 0;
 
   @override
-  Future<Result<Order>> getOrderById(String orderId) async => _handler(orderId);
+  Future<Result<Order>> getOrderById(String orderId) async {
+    getCalls++;
+    return _handler(orderId);
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _FakePaymentRepository implements payment_repo.PaymentRepository {
-  _FakePaymentRepository(this._handler);
+  _FakePaymentRepository(this._handler, {this.syncHandler});
 
   final FutureOr<Result<Payment>> Function(String paymentId) _handler;
+  final FutureOr<Result<Map<String, dynamic>>> Function(String paymentId)?
+  syncHandler;
+  int syncCalls = 0;
+  int getCalls = 0;
+  String? lastSyncPaymentId;
 
   @override
-  Future<Result<Payment>> getPayment(String paymentId) async =>
-      _handler(paymentId);
+  Future<Result<Payment>> getPayment(String paymentId) async {
+    getCalls++;
+    return _handler(paymentId);
+  }
+
+  @override
+  Future<Result<Map<String, dynamic>>> syncPayment(String paymentId) async {
+    syncCalls++;
+    lastSyncPaymentId = paymentId;
+    final handler = syncHandler;
+    if (handler != null) return await handler(paymentId);
+    return Result.error('sync not configured');
+  }
 
   @override
   Future<Result<PaymentIntent>> createPayment(
@@ -83,7 +104,7 @@ Order _order({
 
 Payment _payment({
   required String id,
-  required PaymentStatus status,
+  required PaymentStatus? status,
   String? paymentUrl,
   String? referenceId,
 }) {
@@ -106,12 +127,13 @@ Payment _payment({
 ProviderContainer _containerWithOrder(
   Order order, {
   payment_repo.PaymentRepository? paymentRepository,
+  _FakeOrderRepository? orderRepository,
 }) {
   return ProviderContainer(
     overrides: [
       loggerServiceProvider.overrideWithValue(LoggerService.instance),
       orderRepositoryProvider.overrideWithValue(
-        _FakeOrderRepository((_) => Result.success(order)),
+        orderRepository ?? _FakeOrderRepository((_) => Result.success(order)),
       ),
       if (paymentRepository != null)
         paymentRepositoryProvider.overrideWithValue(paymentRepository),
@@ -381,6 +403,607 @@ void main() {
       final state = container.read(paymentResultProvider);
       expect(state.status, PaymentResultScreenStatus.networkError);
       expect(state.errorMessage, contains('network down'));
+    });
+  });
+
+  group('PaymentResultNotifier no-verdict parsing', () {
+    test(
+      'no-verdict payment resource does not crash, coerce, or drop URL recovery',
+      () async {
+        final payment = _payment(
+          id: 'pay-1',
+          status: null,
+          paymentUrl: 'https://pay.example.com/snap/1',
+          referenceId: 'order-1',
+        );
+        final container = _containerWithOrder(
+          _order(
+            status: OrderStatus.pending,
+            paymentStatus: PaymentStatus.pending,
+            paymentId: 'pay-1',
+          ),
+          paymentRepository: _FakePaymentRepository(
+            (_) => Result.success(payment),
+          ),
+        );
+        addTearDown(container.dispose);
+
+        await container
+            .read(paymentResultProvider.notifier)
+            .startChecking('order-1');
+
+        final state = container.read(paymentResultProvider);
+        expect(state.status, PaymentResultScreenStatus.checking);
+        expect(state.payment, isNotNull);
+        expect(state.payment!.status, isNull);
+        expect(state.paymentUrl, payment.paymentUrl);
+        expect(state.isPaymentSuccessful, isFalse);
+        expect(state.isPaymentFailed, isFalse);
+      },
+    );
+
+    test(
+      'canonical order paid still wins when payment resource has no verdict',
+      () async {
+        final payment = _payment(id: 'pay-1', status: null);
+        final container = _containerWithOrder(
+          _order(
+            status: OrderStatus.paid,
+            paymentStatus: PaymentStatus.pending,
+            paymentId: 'pay-1',
+          ),
+          paymentRepository: _FakePaymentRepository(
+            (_) => Result.success(payment),
+          ),
+        );
+        addTearDown(container.dispose);
+
+        await container
+            .read(paymentResultProvider.notifier)
+            .startChecking('order-1');
+
+        final state = container.read(paymentResultProvider);
+        expect(state.status, PaymentResultScreenStatus.success);
+        expect(state.isPaymentSuccessful, isTrue);
+        expect(state.isPaymentFailed, isFalse);
+      },
+    );
+
+    test(
+      'canonical order failure is not mislabeled as payment failure for no-verdict',
+      () async {
+        final payment = _payment(id: 'pay-1', status: null);
+        final container = _containerWithOrder(
+          _order(
+            status: OrderStatus.cancelled,
+            paymentStatus: PaymentStatus.pending,
+            paymentId: 'pay-1',
+          ),
+          paymentRepository: _FakePaymentRepository(
+            (_) => Result.success(payment),
+          ),
+        );
+        addTearDown(container.dispose);
+
+        await container
+            .read(paymentResultProvider.notifier)
+            .startChecking('order-1');
+
+        final state = container.read(paymentResultProvider);
+        expect(state.status, PaymentResultScreenStatus.failed);
+        expect(state.failure, PaymentResultFailure.orderCancelled);
+        expect(state.failure, isNot(PaymentResultFailure.paymentFailed));
+      },
+    );
+  });
+
+  group('PaymentResultNotifier explicit buyer sync', () {
+    test(
+      'explicit retry syncs once with tracked payment ID then reads canonical state',
+      () async {
+        var orderReads = 0;
+        var currentOrder = _order(
+          status: OrderStatus.pending,
+          paymentStatus: PaymentStatus.pending,
+          paymentId: 'pay-1',
+        );
+        final payment = _payment(
+          id: 'pay-1',
+          status: PaymentStatus.pending,
+          paymentUrl: 'https://pay.example.com/snap/1',
+          referenceId: 'order-1',
+        );
+        final repo = _FakePaymentRepository(
+          (_) => Result.success(payment),
+          syncHandler: (paymentId) async {
+            currentOrder = _order(
+              status: OrderStatus.paid,
+              paymentStatus: PaymentStatus.paid,
+              paymentId: paymentId,
+            );
+            return Result.success(<String, dynamic>{
+              'payment_id': paymentId,
+              'status': 'pending',
+              'provider_state': 'settled',
+              'settled': true,
+              'mutated': true,
+            });
+          },
+        );
+        final container = ProviderContainer(
+          overrides: [
+            loggerServiceProvider.overrideWithValue(LoggerService.instance),
+            orderRepositoryProvider.overrideWithValue(
+              _FakeOrderRepository((_) {
+                orderReads++;
+                return Result.success(currentOrder);
+              }),
+            ),
+            paymentRepositoryProvider.overrideWithValue(repo),
+          ],
+        );
+        addTearDown(container.dispose);
+        final subscription = container.listen(paymentResultProvider, (_, _) {});
+        addTearDown(subscription.close);
+
+        final notifier = container.read(paymentResultProvider.notifier);
+        await notifier.startChecking('order-1');
+        expect(repo.syncCalls, 0);
+        expect(
+          container.read(paymentResultProvider).status,
+          PaymentResultScreenStatus.checking,
+        );
+
+        await notifier.retry('order-1');
+
+        expect(repo.syncCalls, 1);
+        expect(repo.lastSyncPaymentId, 'pay-1');
+        expect(orderReads, greaterThanOrEqualTo(2));
+        expect(
+          container.read(paymentResultProvider).status,
+          PaymentResultScreenStatus.success,
+        );
+      },
+    );
+
+    test(
+      'sync settled response is not final without canonical paid state',
+      () async {
+        final repo = _FakePaymentRepository(
+          (_) => Result.success(
+            _payment(id: 'pay-1', status: PaymentStatus.pending),
+          ),
+          syncHandler: (paymentId) async => Result.success(<String, dynamic>{
+            'payment_id': paymentId,
+            'status': 'paid',
+            'provider_state': 'settled',
+            'settled': true,
+            'mutated': true,
+          }),
+        );
+        final container = _containerWithOrder(
+          _order(
+            status: OrderStatus.pending,
+            paymentStatus: PaymentStatus.pending,
+            paymentId: 'pay-1',
+          ),
+          paymentRepository: repo,
+        );
+        addTearDown(container.dispose);
+        final subscription = container.listen(paymentResultProvider, (_, _) {});
+        addTearDown(subscription.close);
+
+        final notifier = container.read(paymentResultProvider.notifier);
+        await notifier.startChecking('order-1');
+        await notifier.retry('order-1');
+
+        final state = container.read(paymentResultProvider);
+        expect(repo.syncCalls, 1);
+        expect(state.status, PaymentResultScreenStatus.checking);
+        expect(state.isPaymentSuccessful, isFalse);
+        expect(state.isPaymentFailed, isFalse);
+      },
+    );
+
+    test('automatic start and resume never invoke gateway sync', () async {
+      final repo = _FakePaymentRepository(
+        (_) => Result.success(
+          _payment(id: 'pay-1', status: PaymentStatus.pending),
+        ),
+        syncHandler: (_) async => Result.success(<String, dynamic>{}),
+      );
+      final container = _containerWithOrder(
+        _order(
+          status: OrderStatus.pending,
+          paymentStatus: PaymentStatus.pending,
+          paymentId: 'pay-1',
+        ),
+        paymentRepository: repo,
+      );
+      addTearDown(container.dispose);
+      final subscription = container.listen(paymentResultProvider, (_, _) {});
+      addTearDown(subscription.close);
+
+      final notifier = container.read(paymentResultProvider.notifier);
+      await notifier.startChecking('order-1');
+      await notifier.recheckOnResume('order-1');
+
+      expect(repo.syncCalls, 0);
+    });
+
+    test('scheduled poll timer never invokes gateway sync', () {
+      fakeAsync((async) {
+        final repo = _FakePaymentRepository(
+          (_) => Result.success(
+            _payment(id: 'pay-1', status: PaymentStatus.pending),
+          ),
+          syncHandler: (_) async => Result.success(<String, dynamic>{}),
+        );
+        final container = _containerWithOrder(
+          _order(
+            status: OrderStatus.pending,
+            paymentStatus: PaymentStatus.pending,
+            paymentId: 'pay-1',
+          ),
+          paymentRepository: repo,
+        );
+        final subscription = container.listen(paymentResultProvider, (_, _) {});
+
+        final notifier = container.read(paymentResultProvider.notifier);
+        notifier.startChecking('order-1');
+        async.flushMicrotasks();
+        async.elapse(const Duration(seconds: 12));
+        async.flushMicrotasks();
+
+        expect(repo.syncCalls, 0);
+        expect(
+          container.read(paymentResultProvider).pollAttempts,
+          greaterThan(1),
+        );
+
+        subscription.close();
+        container.dispose();
+      });
+    });
+
+    test('sync error does not become payment failure', () async {
+      final repo = _FakePaymentRepository(
+        (_) => Result.success(
+          _payment(id: 'pay-1', status: PaymentStatus.pending),
+        ),
+        syncHandler: (_) async => Result.error('sync down'),
+      );
+      final container = _containerWithOrder(
+        _order(
+          status: OrderStatus.pending,
+          paymentStatus: PaymentStatus.pending,
+          paymentId: 'pay-1',
+        ),
+        paymentRepository: repo,
+      );
+      addTearDown(container.dispose);
+      final subscription = container.listen(paymentResultProvider, (_, _) {});
+      addTearDown(subscription.close);
+
+      final notifier = container.read(paymentResultProvider.notifier);
+      await notifier.startChecking('order-1');
+      await notifier.retry('order-1');
+
+      final state = container.read(paymentResultProvider);
+      expect(repo.syncCalls, 1);
+      expect(state.status, PaymentResultScreenStatus.checking);
+      expect(state.isPaymentFailed, isFalse);
+    });
+
+    test('no sync is attempted when payment id is unavailable', () async {
+      final repo = _FakePaymentRepository(
+        (_) => Result.error('getPayment should not be called'),
+        syncHandler: (_) async => Result.success(<String, dynamic>{}),
+      );
+      final container = _containerWithOrder(
+        _order(
+          status: OrderStatus.pending,
+          paymentStatus: PaymentStatus.pending,
+        ),
+        paymentRepository: repo,
+      );
+      addTearDown(container.dispose);
+      final subscription = container.listen(paymentResultProvider, (_, _) {});
+      addTearDown(subscription.close);
+
+      final notifier = container.read(paymentResultProvider.notifier);
+      await notifier.startChecking('order-1');
+      await notifier.retry('order-1');
+
+      expect(repo.syncCalls, 0);
+      expect(
+        container.read(paymentResultProvider).status,
+        PaymentResultScreenStatus.checking,
+      );
+    });
+  });
+
+  group('PaymentResultNotifier explicit retry concurrency guard', () {
+    Order pendingOrder() => _order(
+      status: OrderStatus.pending,
+      paymentStatus: PaymentStatus.pending,
+      paymentId: 'pay-1',
+    );
+
+    Future<
+      ({
+        ProviderContainer container,
+        _FakeOrderRepository orderRepo,
+        _FakePaymentRepository paymentRepo,
+        PaymentResultNotifier notifier,
+      })
+    >
+    setupRetryHarness({required _FakePaymentRepository paymentRepo}) async {
+      final orderRepo = _FakeOrderRepository(
+        (_) => Result.success(pendingOrder()),
+      );
+      final container = _containerWithOrder(
+        pendingOrder(),
+        orderRepository: orderRepo,
+        paymentRepository: paymentRepo,
+      );
+      final subscription = container.listen(paymentResultProvider, (_, _) {});
+      addTearDown(subscription.close);
+      addTearDown(container.dispose);
+      return (
+        container: container,
+        orderRepo: orderRepo,
+        paymentRepo: paymentRepo,
+        notifier: container.read(paymentResultProvider.notifier),
+      );
+    }
+
+    test(
+      'two overlapping retry calls create exactly one sync request',
+      () async {
+        final syncStarted = Completer<void>();
+        final syncGate = Completer<Result<Map<String, dynamic>>>();
+        final paymentRepo = _FakePaymentRepository(
+          (_) => Result.success(
+            _payment(id: 'pay-1', status: PaymentStatus.pending),
+          ),
+          syncHandler: (paymentId) {
+            if (!syncStarted.isCompleted) syncStarted.complete();
+            return syncGate.future;
+          },
+        );
+        final harness = await setupRetryHarness(paymentRepo: paymentRepo);
+
+        final firstRetry = harness.notifier.retry('order-1');
+        final overlappingRetry = harness.notifier.retry('order-1');
+        await overlappingRetry;
+        await syncStarted.future.timeout(const Duration(seconds: 1));
+
+        expect(paymentRepo.syncCalls, 1);
+        expect(paymentRepo.lastSyncPaymentId, 'pay-1');
+
+        syncGate.complete(Result.success(<String, dynamic>{}));
+        await firstRetry;
+
+        expect(paymentRepo.syncCalls, 1);
+      },
+    );
+
+    test(
+      'second retry during in-flight sync creates no duplicate sync or canonical read',
+      () async {
+        final syncStarted = Completer<void>();
+        final syncGate = Completer<Result<Map<String, dynamic>>>();
+        final paymentRepo = _FakePaymentRepository(
+          (_) => Result.success(
+            _payment(id: 'pay-1', status: PaymentStatus.pending),
+          ),
+          syncHandler: (paymentId) {
+            if (!syncStarted.isCompleted) syncStarted.complete();
+            return syncGate.future;
+          },
+        );
+        final harness = await setupRetryHarness(paymentRepo: paymentRepo);
+
+        final firstRetry = harness.notifier.retry('order-1');
+        await syncStarted.future.timeout(const Duration(seconds: 1));
+        final orderReadsDuringSync = harness.orderRepo.getCalls;
+        expect(orderReadsDuringSync, 1);
+        expect(paymentRepo.getCalls, 0);
+
+        final secondRetry = harness.notifier.retry('order-1');
+        await secondRetry;
+
+        expect(paymentRepo.syncCalls, 1);
+        expect(harness.orderRepo.getCalls, orderReadsDuringSync);
+        expect(paymentRepo.getCalls, 0);
+
+        syncGate.complete(Result.success(<String, dynamic>{}));
+        await firstRetry;
+
+        expect(paymentRepo.syncCalls, 1);
+        expect(harness.orderRepo.getCalls, orderReadsDuringSync + 1);
+        expect(paymentRepo.getCalls, 1);
+      },
+    );
+
+    test(
+      'recheckOnResume during explicit sync performs no canonical read',
+      () async {
+        final syncStarted = Completer<void>();
+        final syncGate = Completer<Result<Map<String, dynamic>>>();
+        final paymentRepo = _FakePaymentRepository(
+          (_) => Result.success(
+            _payment(id: 'pay-1', status: PaymentStatus.pending),
+          ),
+          syncHandler: (paymentId) {
+            if (!syncStarted.isCompleted) syncStarted.complete();
+            return syncGate.future;
+          },
+        );
+        final harness = await setupRetryHarness(paymentRepo: paymentRepo);
+
+        final retryFuture = harness.notifier.retry('order-1');
+        await syncStarted.future.timeout(const Duration(seconds: 1));
+        final orderReadsDuringSync = harness.orderRepo.getCalls;
+        expect(orderReadsDuringSync, 1);
+        expect(paymentRepo.getCalls, 0);
+
+        await harness.notifier.recheckOnResume('order-1');
+
+        expect(paymentRepo.syncCalls, 1);
+        expect(harness.orderRepo.getCalls, orderReadsDuringSync);
+        expect(paymentRepo.getCalls, 0);
+
+        syncGate.complete(Result.success(<String, dynamic>{}));
+        await retryFuture;
+
+        expect(harness.orderRepo.getCalls, orderReadsDuringSync + 1);
+        expect(paymentRepo.getCalls, 1);
+      },
+    );
+
+    test('guard is released after sync success', () async {
+      final syncStarted = Completer<void>();
+      final syncGate = Completer<Result<Map<String, dynamic>>>();
+      var syncAttempt = 0;
+      final paymentRepo = _FakePaymentRepository(
+        (_) => Result.success(
+          _payment(id: 'pay-1', status: PaymentStatus.pending),
+        ),
+        syncHandler: (paymentId) {
+          syncAttempt++;
+          if (syncAttempt == 1) {
+            if (!syncStarted.isCompleted) syncStarted.complete();
+            return syncGate.future;
+          }
+          return Future.value(Result.success(<String, dynamic>{}));
+        },
+      );
+      final harness = await setupRetryHarness(paymentRepo: paymentRepo);
+
+      final firstRetry = harness.notifier.retry('order-1');
+      await syncStarted.future.timeout(const Duration(seconds: 1));
+      syncGate.complete(Result.success(<String, dynamic>{}));
+      await firstRetry;
+
+      expect(paymentRepo.syncCalls, 1);
+      await harness.notifier.retry('order-1');
+      expect(paymentRepo.syncCalls, 2);
+    });
+
+    test('guard is released after sync error', () async {
+      final syncStarted = Completer<void>();
+      final syncGate = Completer<Result<Map<String, dynamic>>>();
+      var syncAttempt = 0;
+      final paymentRepo = _FakePaymentRepository(
+        (_) => Result.success(
+          _payment(id: 'pay-1', status: PaymentStatus.pending),
+        ),
+        syncHandler: (paymentId) {
+          syncAttempt++;
+          if (syncAttempt == 1) {
+            if (!syncStarted.isCompleted) syncStarted.complete();
+            return syncGate.future;
+          }
+          return Future.value(Result.success(<String, dynamic>{}));
+        },
+      );
+      final harness = await setupRetryHarness(paymentRepo: paymentRepo);
+
+      final firstRetry = harness.notifier.retry('order-1');
+      await syncStarted.future.timeout(const Duration(seconds: 1));
+      syncGate.complete(Result.error('sync failed'));
+      await firstRetry;
+
+      expect(paymentRepo.syncCalls, 1);
+      expect(
+        harness.container.read(paymentResultProvider).isPaymentFailed,
+        isFalse,
+      );
+      await harness.notifier.retry('order-1');
+      expect(paymentRepo.syncCalls, 2);
+    });
+
+    test(
+      'stopChecking does not release guard until canceled sync settles',
+      () async {
+        final syncStarted = Completer<void>();
+        final syncGate = Completer<Result<Map<String, dynamic>>>();
+        var syncAttempt = 0;
+        final paymentRepo = _FakePaymentRepository(
+          (_) => Result.success(
+            _payment(id: 'pay-1', status: PaymentStatus.pending),
+          ),
+          syncHandler: (paymentId) {
+            syncAttempt++;
+            if (syncAttempt == 1) {
+              if (!syncStarted.isCompleted) syncStarted.complete();
+              return syncGate.future;
+            }
+            return Future.value(Result.success(<String, dynamic>{}));
+          },
+        );
+        final harness = await setupRetryHarness(paymentRepo: paymentRepo);
+
+        final firstRetry = harness.notifier.retry('order-1');
+        await syncStarted.future.timeout(const Duration(seconds: 1));
+        final orderReadsDuringSync = harness.orderRepo.getCalls;
+
+        harness.notifier.stopChecking();
+        final blockedRetry = harness.notifier.retry('order-1');
+        await blockedRetry;
+
+        expect(paymentRepo.syncCalls, 1);
+        expect(harness.orderRepo.getCalls, orderReadsDuringSync);
+        expect(paymentRepo.getCalls, 0);
+
+        syncGate.complete(Result.success(<String, dynamic>{}));
+        await firstRetry;
+
+        expect(harness.orderRepo.getCalls, orderReadsDuringSync);
+        expect(paymentRepo.getCalls, 0);
+
+        await harness.notifier.retry('order-1');
+        expect(paymentRepo.syncCalls, 2);
+      },
+    );
+
+    test('disposal during sync releases retry lifecycle safely', () async {
+      final syncStarted = Completer<void>();
+      final syncGate = Completer<Result<Map<String, dynamic>>>();
+      final paymentRepo = _FakePaymentRepository(
+        (_) => Result.success(
+          _payment(id: 'pay-1', status: PaymentStatus.pending),
+        ),
+        syncHandler: (paymentId) {
+          if (!syncStarted.isCompleted) syncStarted.complete();
+          return syncGate.future;
+        },
+      );
+      final orderRepo = _FakeOrderRepository(
+        (_) => Result.success(pendingOrder()),
+      );
+      final container = _containerWithOrder(
+        pendingOrder(),
+        orderRepository: orderRepo,
+        paymentRepository: paymentRepo,
+      );
+      final subscription = container.listen(paymentResultProvider, (_, _) {});
+      final notifier = container.read(paymentResultProvider.notifier);
+
+      final retryFuture = notifier.retry('order-1');
+      await syncStarted.future.timeout(const Duration(seconds: 1));
+      final orderReadsDuringSync = orderRepo.getCalls;
+
+      subscription.close();
+      container.dispose();
+      syncGate.complete(Result.success(<String, dynamic>{}));
+      await retryFuture.timeout(const Duration(seconds: 1));
+
+      expect(paymentRepo.syncCalls, 1);
+      expect(orderRepo.getCalls, orderReadsDuringSync);
+      expect(paymentRepo.getCalls, 0);
     });
   });
 

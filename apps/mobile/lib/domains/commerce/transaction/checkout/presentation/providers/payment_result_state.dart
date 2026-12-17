@@ -268,7 +268,7 @@ class PaymentResultState extends Equatable {
   /// in a non-terminal state — reopening a URL for an already-resolved
   /// payment (paid/failed/expired/refunded) would be misleading.
   bool get canContinuePayment =>
-      hasReusablePaymentUrl && (payment?.status.isOngoing ?? false);
+      hasReusablePaymentUrl && (payment?.status?.isOngoing ?? false);
 
   /// Check if the canonical order reached a success state
   bool get isPaymentSuccessful {

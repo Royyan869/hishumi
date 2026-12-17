@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	paymentrepo "github.com/hishumi/backend/internal/integration/payment/infrastructure/repository"
 )
 
 // paymentWireContractFixture is the SINGLE cross-language definition of the
@@ -25,10 +27,14 @@ type paymentWireBlock struct {
 }
 
 type paymentWireFixture struct {
-	CreatePaymentRequest map[string]json.RawMessage `json:"create_payment_request"`
-	CreatePayment        paymentWireBlock           `json:"create_payment"`
-	ListPaymentMethods   paymentWireBlock           `json:"list_payment_methods"`
-	GetPayment           paymentWireBlock           `json:"get_payment"`
+	CreatePaymentRequest       map[string]json.RawMessage `json:"create_payment_request"`
+	CreatePayment              paymentWireBlock           `json:"create_payment"`
+	ListPaymentMethods         paymentWireBlock           `json:"list_payment_methods"`
+	GetPayment                 paymentWireBlock           `json:"get_payment"`
+	GetPaymentNoVerdict        paymentWireBlock           `json:"get_payment_no_verdict"`
+	ListPreOrderPaymentMethods paymentWireBlock           `json:"list_pre_order_payment_methods"`
+	SyncPayment                paymentWireBlock           `json:"sync_payment"`
+	CreateBillingPayment       paymentWireBlock           `json:"create_billing_payment"`
 }
 
 func loadPaymentWireFixture(t *testing.T) paymentWireFixture {
@@ -43,10 +49,18 @@ func loadPaymentWireFixture(t *testing.T) paymentWireFixture {
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatalf("decode payment wire fixture: %v", err)
 	}
-	if len(fixture.CreatePayment.Response) == 0 ||
-		len(fixture.ListPaymentMethods.Response) == 0 ||
-		len(fixture.GetPayment.Response) == 0 {
-		t.Fatal("payment wire fixture must declare all three response blocks")
+	for name, block := range map[string]paymentWireBlock{
+		"create_payment":                 fixture.CreatePayment,
+		"list_payment_methods":           fixture.ListPaymentMethods,
+		"get_payment":                    fixture.GetPayment,
+		"get_payment_no_verdict":         fixture.GetPaymentNoVerdict,
+		"list_pre_order_payment_methods": fixture.ListPreOrderPaymentMethods,
+		"sync_payment":                   fixture.SyncPayment,
+		"create_billing_payment":         fixture.CreateBillingPayment,
+	} {
+		if len(block.Response) == 0 {
+			t.Fatalf("payment wire fixture must declare non-empty %s response block", name)
+		}
 	}
 	return fixture
 }
@@ -142,6 +156,10 @@ func TestPaymentWireContract_BackendEmitsFixtureKeys(t *testing.T) {
 		{"create_payment", fixture.CreatePayment},
 		{"list_payment_methods", fixture.ListPaymentMethods},
 		{"get_payment", fixture.GetPayment},
+		{"get_payment_no_verdict", fixture.GetPaymentNoVerdict},
+		{"list_pre_order_payment_methods", fixture.ListPreOrderPaymentMethods},
+		{"sync_payment", fixture.SyncPayment},
+		{"create_billing_payment", fixture.CreateBillingPayment},
 	}
 
 	for _, block := range blocks {
@@ -192,10 +210,77 @@ func TestPaymentWireContract_NoDroppedMoneyColumnOnPaymentReads(t *testing.T) {
 		"func (h *PaymentHandler) CreatePayment(",
 		"func (h *PaymentHandler) GetPayment(",
 		"func (h *PaymentHandler) ListPaymentMethods(",
+		"func (h *PaymentHandler) ListPreOrderPaymentMethods(",
+		"func (h *PaymentHandler) SyncPayment(",
+		"func (h *PaymentHandler) CreateBillingPayment(",
 	} {
 		emitted := ginHKeysInFunc(t, code, signature)
 		if emitted["net_amount"] {
 			t.Errorf("%s must not emit net_amount (payments.net_amount dropped in migration 000037)", signature)
 		}
+	}
+}
+
+// TestPaymentWireContract_CanonicalStatusNormalization locks the canonical
+// status wire vocabulary at runtime: raw gateway/legacy statuses must never
+// leak onto the payment wire, cancel/challenge/unknown collapse to the
+// intentional no-verdict value, and the fixture no-verdict response stays "".
+func TestPaymentWireContract_CanonicalStatusNormalization(t *testing.T) {
+	fixture := loadPaymentWireFixture(t)
+	var noVerdictStatus string
+	if err := json.Unmarshal(fixture.GetPaymentNoVerdict.Response["status"], &noVerdictStatus); err != nil {
+		t.Fatalf("decode get_payment_no_verdict status: %v", err)
+	}
+	if noVerdictStatus != "" {
+		t.Fatalf("get_payment_no_verdict status = %q, want empty no-verdict", noVerdictStatus)
+	}
+
+	allowedWireValues := map[string]bool{
+		"pending": true,
+		"paid":    true,
+		"failed":  true,
+		"expired": true,
+		"":        true,
+	}
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{paymentrepo.PaymentStatusPending, "pending"},
+		{paymentrepo.PaymentStatusSettlement, "paid"},
+		{paymentrepo.PaymentStatusCapture, "paid"},
+		{paymentrepo.PaymentStatusDeny, "failed"},
+		{paymentrepo.PaymentStatusExpire, "expired"},
+		{paymentrepo.PaymentStatusCancel, ""},
+		{paymentrepo.PaymentStatusChallenge, ""},
+		{"future_gateway_status", ""},
+	}
+	for _, tc := range cases {
+		got := paymentrepo.CanonicalWireStatus(tc.raw)
+		if got != tc.want {
+			t.Errorf("CanonicalWireStatus(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+		if !allowedWireValues[got] {
+			t.Errorf("CanonicalWireStatus(%q) = %q, outside canonical wire vocabulary", tc.raw, got)
+		}
+		if tc.raw != paymentrepo.PaymentStatusPending && tc.raw != "future_gateway_status" && got == tc.raw {
+			t.Errorf("CanonicalWireStatus(%q) leaked raw gateway/legacy vocabulary", tc.raw)
+		}
+	}
+
+	cancel := paymentrepo.PaymentStatusCancel
+	if got := paymentrepo.CanonicalWireStatusPtr(&cancel); got != nil {
+		t.Errorf("CanonicalWireStatusPtr(cancel) = %q, want nil no-verdict", *got)
+	}
+	challenge := paymentrepo.PaymentStatusChallenge
+	if got := paymentrepo.CanonicalWireStatusPtr(&challenge); got != nil {
+		t.Errorf("CanonicalWireStatusPtr(challenge) = %q, want nil no-verdict", *got)
+	}
+	pending := paymentrepo.PaymentStatusPending
+	if got := paymentrepo.CanonicalWireStatusPtr(&pending); got == nil || *got != "pending" {
+		t.Errorf("CanonicalWireStatusPtr(pending) = %v, want pointer to pending", got)
+	}
+	if got := paymentrepo.CanonicalWireStatusPtr(nil); got != nil {
+		t.Errorf("CanonicalWireStatusPtr(nil) = %q, want nil", *got)
 	}
 }

@@ -97,14 +97,20 @@ class PaymentDto extends Equatable {
     );
   }
 
-  /// Convert to entity
+  /// Convert to entity.
+  ///
+  /// The backend canonical wire value `""` is the intentional no-verdict
+  /// status (cancel/challenge/unknown row). It maps to `null` without
+  /// coercion; any other unrecognised non-empty value still fails closed via
+  /// [PaymentStatus.fromString].
   Payment toEntity() {
+    final wireStatus = status.trim();
     return Payment(
       id: id,
       paymentNumber: paymentNumber,
       userId: userId,
       grossAmount: grossAmount,
-      status: PaymentStatus.fromString(status),
+      status: wireStatus.isEmpty ? null : PaymentStatus.fromString(wireStatus),
       midtransOrderId: midtransOrderId,
       midtransTransactionId: midtransTransactionId,
       midtransPaymentType: midtransPaymentType,

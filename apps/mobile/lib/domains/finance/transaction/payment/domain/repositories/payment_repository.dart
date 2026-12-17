@@ -16,6 +16,12 @@ abstract class PaymentRepository {
   /// Get payment by ID
   Future<Result<Payment>> getPayment(String paymentId);
 
+  /// Request the canonical backend on-demand payment sync for [paymentId]
+  /// (`POST /payments/:id/sync`). The response is a status projection only;
+  /// callers must re-read canonical order/payment state before deciding any
+  /// buyer-facing outcome.
+  Future<Result<Map<String, dynamic>>> syncPayment(String paymentId);
+
   /// Get the enabled canonical payment methods for [orderId], each with the
   /// backend-calculated buyer payment fee and total (PASS_18V). This is the
   /// POST-ORDER disclosure (retry / order detail).

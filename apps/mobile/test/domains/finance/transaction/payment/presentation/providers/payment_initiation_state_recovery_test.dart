@@ -35,6 +35,11 @@ class _SequencedPaymentRepository implements PaymentRepository {
   }
 
   @override
+  Future<Result<Map<String, dynamic>>> syncPayment(String paymentId) async {
+    throw UnimplementedError('not needed for payment initiation state proof');
+  }
+
+  @override
   Future<Result<List<PaymentMethodOption>>> getPaymentMethodOptions(
     String orderId,
   ) async {
