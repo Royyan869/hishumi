@@ -46,7 +46,7 @@ func (noopRoleChecker) HasActiveSellerCapability(context.Context, uuid.UUID) (bo
 func (noopRoleChecker) HasActiveSellerCapabilityTx(_ context.Context, _ db.Tx, _ uuid.UUID) (bool, error) {
 	return true, nil
 }
-func (noopRoleChecker) HasSellerAccountAuthorityTx(_ context.Context, _ db.Tx, _ uuid.UUID) (bool, error) {
+func (noopRoleChecker) HasSellerActiveAuctionAuthorityTx(_ context.Context, _ db.Tx, _ uuid.UUID) (bool, error) {
 	return true, nil
 }
 
@@ -54,12 +54,13 @@ var _ AuctionAuthorityChecker = noopRoleChecker{}
 
 func TestCreateAuction_RejectsBuyNowBelowFloor(t *testing.T) {
 	svc := &AuctionService{
-		accountStatus: noopAccountStatusChecker{},
-		auctionRepo:   &auctionRepo.AuctionRepository{},
-		outboxRepo:    &outboxRepo.OutboxRepository{},
-		configService: &platformconfigApp.ConfigService{},
-		roleChecker:   noopRoleChecker{},
-		log:           zap.NewNop(),
+		accountStatus:   noopAccountStatusChecker{},
+		auctionRepo:     &auctionRepo.AuctionRepository{},
+		outboxRepo:      &outboxRepo.OutboxRepository{},
+		configService:   &platformconfigApp.ConfigService{},
+		roleChecker:     noopRoleChecker{},
+		commerceGovRepo: &auctionCommerceRestrictionRepo{restricted: false},
+		log:             zap.NewNop(),
 	}
 
 	_, err := svc.Create(context.Background(), fakeTx{}, CreateAuctionInput{
@@ -84,12 +85,13 @@ func TestCreateAuction_RejectsBuyNowBelowFloor(t *testing.T) {
 
 func TestCreateAuction_AcceptsBuyNowAtFloor(t *testing.T) {
 	svc := &AuctionService{
-		accountStatus: noopAccountStatusChecker{},
-		auctionRepo:   &auctionRepo.AuctionRepository{},
-		outboxRepo:    &outboxRepo.OutboxRepository{},
-		configService: &platformconfigApp.ConfigService{},
-		roleChecker:   noopRoleChecker{},
-		log:           zap.NewNop(),
+		accountStatus:   noopAccountStatusChecker{},
+		auctionRepo:     &auctionRepo.AuctionRepository{},
+		outboxRepo:      &outboxRepo.OutboxRepository{},
+		configService:   &platformconfigApp.ConfigService{},
+		roleChecker:     noopRoleChecker{},
+		commerceGovRepo: &auctionCommerceRestrictionRepo{restricted: false},
+		log:             zap.NewNop(),
 	}
 
 	// Floor validation (buy_now >= start + increment) should pass.

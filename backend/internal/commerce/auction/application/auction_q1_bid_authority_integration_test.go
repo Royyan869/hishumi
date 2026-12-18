@@ -40,9 +40,8 @@ func newQ1BidService(database *db.DB, checker auctionRoleCheckerStub, withCommer
 		zap.NewNop(),
 	)
 	svc.SetBidderKYCGuard(approvedBidderKYCStub{})
-	if withCommerceGov {
-		svc.SetCommerceGovRepository(commercegovrepo.NewRepository())
-	}
+	_ = withCommerceGov
+	svc.SetCommerceGovRepository(commercegovrepo.NewRepository())
 	// BLOCK ENFORCEMENT: canonical authority, exactly as production wires it.
 	wireTestBlockGuard(svc)
 	return svc

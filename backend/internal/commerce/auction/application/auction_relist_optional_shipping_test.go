@@ -56,13 +56,14 @@ func TestRelist_ZeroLinkedOptions_Publishes(t *testing.T) {
 	productRepo := newConvergenceProductRepo(sellerID, auction.ProductID, "Original Title", "Original desc")
 	tx := &auctionUpdateSpyTx{row: auctionUpdateSpyRow{auction: auction}}
 	svc := &AuctionService{
-		auctionRepo: &auctionRepo.AuctionRepository{},
-		productRepo: productRepo,
-		ownership:   auth.NewOwnershipValidator(),
-		roleChecker: auctionRoleCheckerStub{hasCapability: true},
-		addressRepo: newStubOriginAddressRepo(),
-		log:         zap.NewNop(),
-		outboxRepo:  &outboxRepo.OutboxRepository{},
+		auctionRepo:     &auctionRepo.AuctionRepository{},
+		productRepo:     productRepo,
+		ownership:       auth.NewOwnershipValidator(),
+		roleChecker:     auctionRoleCheckerStub{hasCapability: true},
+		commerceGovRepo: &auctionCommerceRestrictionRepo{restricted: false},
+		addressRepo:     newStubOriginAddressRepo(),
+		log:             zap.NewNop(),
+		outboxRepo:      &outboxRepo.OutboxRepository{},
 		productShippingRepo: &scheduleStubProductShippingRepo{
 			options: nil, // genuinely empty — no hidden active option
 		},
@@ -89,18 +90,38 @@ func TestRelist_ZeroLinkedOptions_Publishes(t *testing.T) {
 func newRelistTimingService(auction *entity.Auction) (*AuctionService, *auctionUpdateSpyTx) {
 	tx := &auctionUpdateSpyTx{row: auctionUpdateSpyRow{auction: auction}}
 	svc := &AuctionService{
-		auctionRepo: &auctionRepo.AuctionRepository{},
-		ownership:   auth.NewOwnershipValidator(),
-		roleChecker: auctionRoleCheckerStub{hasCapability: true},
-		addressRepo: newStubOriginAddressRepo(),
-		log:         zap.NewNop(),
-		outboxRepo:  &outboxRepo.OutboxRepository{},
+		auctionRepo:     &auctionRepo.AuctionRepository{},
+		ownership:       auth.NewOwnershipValidator(),
+		roleChecker:     auctionRoleCheckerStub{hasCapability: true},
+		commerceGovRepo: &auctionCommerceRestrictionRepo{restricted: false},
+		addressRepo:     newStubOriginAddressRepo(),
+		log:             zap.NewNop(),
+		outboxRepo:      &outboxRepo.OutboxRepository{},
 		productShippingRepo: &scheduleStubProductShippingRepo{
 			options: nil,
 		},
 		shippingCoverageRepo: &scheduleStubCoverageRepo{},
 	}
 	return svc, tx
+}
+
+// Relist is market entry and must deny an expired seller before any mutation.
+func TestRelist_ExpiredSellerDenied(t *testing.T) {
+	sellerID := uuid.New()
+	auction := newConvergenceAuction(entity.StatusEnded, sellerID)
+	svc, tx := newRelistTimingService(auction)
+	svc.roleChecker = auctionRoleCheckerStub{hasCapability: false}
+
+	_, err := svc.Relist(context.Background(), tx, RelistInput{
+		AuctionID:    auction.ID,
+		CallerID:     sellerID,
+		StartMode:    entity.StartModeNow,
+		EndAt:        time.Now().Add(24 * time.Hour),
+		StartPrice:   1_000_000,
+		BidIncrement: 100_000,
+	})
+	require.ErrorIs(t, err, auth.ErrMarketAuthorityRequired)
+	assert.Equal(t, entity.StatusEnded, auction.Status, "denied relist must not mutate the auction")
 }
 
 // Relist is the create form's second run and must enforce the SAME 72-hour

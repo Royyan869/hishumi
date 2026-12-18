@@ -121,6 +121,7 @@ import (
 	discountHTTP "github.com/hishumi/backend/internal/pricing/discount/delivery/http"
 	pricingtokenapp "github.com/hishumi/backend/internal/pricing/token/application"
 	pricingtokenHTTP "github.com/hishumi/backend/internal/pricing/token/delivery/http"
+	pricingtokenRepo "github.com/hishumi/backend/internal/pricing/token/infrastructure/repository"
 	"github.com/hishumi/backend/internal/projection"
 	"github.com/hishumi/backend/internal/realtime"
 	feedApp "github.com/hishumi/backend/internal/social/feed/application"
@@ -3238,6 +3239,8 @@ func InitServices(
 	// exception from authoritative bid rows.
 	orderService.SetBlockGuard(blockChecker)
 	orderService.SetWinningBidLookup(auctionRepo.NewAuctionBidRepository())
+	orderService.SetAuctionObligationRepository(auctionRepo.NewAuctionRepository())
+	orderService.SetPricingTokenLookup(pricingtokenRepo.NewPricingTokenRepository())
 
 	// PROFILE CONTACT AUTHORITY: Wire user_profiles.username + users.phone_number
 	// into order creation so sender/recipient snapshots resolve from profiles,
@@ -3565,7 +3568,7 @@ func InitServices(
 	// subscription expires. Active auctions are NOT auto-cancelled in this
 	// iteration (PlaceBid + Guard 6 already block new bids and order
 	// settlement, so live auctions of expired sellers are functionally inert).
-	outboxWorker.SetupSellerSubscriptionExpiredHandler(db.Pgx())
+	outboxWorker.SetupSellerSubscriptionExpiredHandler(db.Pgx(), auctionService)
 
 	// Legacy promotion event handlers purged — promotion_instances/ownership removed; operability is read-time via queue resolver.
 

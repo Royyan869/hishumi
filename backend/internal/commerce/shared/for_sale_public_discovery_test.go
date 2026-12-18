@@ -13,6 +13,7 @@ func TestForSalePublicDiscoveryPredicateSQLContainsCanonicalGates(t *testing.T) 
 		"fps.quantity_available > 0",
 		"u.account_status = 'active'",
 		"u.deleted_at IS NULL",
+		"seller_profiles",
 		"seller_subscriptions",
 		"ms.started_at <= NOW()",
 		"NOW() < ms.expires_at",

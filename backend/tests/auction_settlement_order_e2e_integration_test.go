@@ -3,10 +3,15 @@
 package tests
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -14,6 +19,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	auctionEntity "github.com/hishumi/backend/internal/commerce/auction/entity"
+	auctioninfra "github.com/hishumi/backend/internal/commerce/auction/infrastructure/repository"
+	orderApp "github.com/hishumi/backend/internal/commerce/order/application"
 	"github.com/hishumi/backend/pkg/db"
 )
 
@@ -60,18 +67,76 @@ func auctionE2EAuction(t *testing.T, f *checkoutHTTPFixture, auctionID uuid.UUID
 }
 
 // seedCanonicalBidWinAuction mirrors what EndAuctionInternal leaves behind
-// for a won auction: waiting_settlement + winner + winning bid. The raw-SQL
-// seed helper does not record settlement_method, so it is stamped here — a
-// real won auction always carries bid_win from PlaceBid.
+// for a won auction: waiting_settlement + settlement_method=bid_win + winner +
+// winning bid + matching persisted auction_bids row.
 func seedCanonicalBidWinAuction(t *testing.T, f *checkoutHTTPFixture, sellerID, productID, winnerID uuid.UUID, winningBid int64) uuid.UUID {
 	t.Helper()
 	auctionID := sqSeedWaitingSettlementAuction(t, f.ctx, f.tdb, sellerID, productID, winnerID, winningBid)
-	require.NoError(t, f.tdb.WithTx(f.ctx, func(tx db.Tx) error {
-		_, err := tx.Exec(f.ctx,
-			`UPDATE auctions SET settlement_method = 'bid_win', updated_at = NOW() WHERE id = $1`, auctionID)
-		return err
-	}))
+	sqSeedWinningBid(t, f.ctx, f.tdb, auctionID, winnerID, winningBid)
 	return auctionID
+}
+
+func requireBidWinSingleSettlementState(t *testing.T, f *checkoutHTTPFixture, auctionID uuid.UUID) uuid.UUID {
+	t.Helper()
+	require.Equal(t, 1, auctionE2EOrderCount(t, f, auctionID), "exactly one bid-win order may exist for the auction")
+	st := auctionE2EAuction(t, f, auctionID)
+	require.NotNil(t, st.orderID, "auction order binding must point at the single winning order")
+	var outboxEvents int
+	require.NoError(t, f.tdb.Pool().QueryRow(f.ctx,
+		`SELECT COUNT(*) FROM outbox WHERE event_type = 'auction.order.created' AND aggregate_id = $1`,
+		*st.orderID).Scan(&outboxEvents))
+	require.Equal(t, 1, outboxEvents, "exactly one auction.order.created event may be emitted for the single order")
+	return *st.orderID
+}
+
+// bidWinLockContentionProbe delegates to the real Auction repository. The first
+// checkout holds its real PostgreSQL transaction open after GetForUpdate returns
+// (row lock acquired), while the second checkout records its backend PID and
+// enters the same blocking FOR UPDATE query.
+type bidWinLockContentionProbe struct {
+	delegate      orderApp.AuctionObligationRepository
+	calls         atomic.Int32
+	releaseFirst  chan struct{}
+	firstLocked   chan struct{}
+	secondEntered chan struct{}
+	firstPID      atomic.Int32
+	secondPID     atomic.Int32
+}
+
+func (p *bidWinLockContentionProbe) GetForUpdate(
+	ctx context.Context,
+	tx db.Tx,
+	auctionID uuid.UUID,
+) (*auctionEntity.Auction, error) {
+	var pid int32
+	if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+		return nil, fmt.Errorf("read backend pid: %w", err)
+	}
+	switch p.calls.Add(1) {
+	case 1:
+		auction, err := p.delegate.GetForUpdate(ctx, tx, auctionID)
+		if err != nil {
+			return nil, err
+		}
+		p.firstPID.Store(pid)
+		close(p.firstLocked)
+		<-p.releaseFirst
+		return auction, nil
+	case 2:
+		p.secondPID.Store(pid)
+		close(p.secondEntered)
+		return p.delegate.GetForUpdate(ctx, tx, auctionID)
+	default:
+		return p.delegate.GetForUpdate(ctx, tx, auctionID)
+	}
+}
+
+func (p *bidWinLockContentionProbe) UpdateTx(
+	ctx context.Context,
+	tx db.Tx,
+	auction *auctionEntity.Auction,
+) error {
+	return p.delegate.UpdateTx(ctx, tx, auction)
 }
 
 func auctionE2EOrderRow(t *testing.T, f *checkoutHTTPFixture, orderID uuid.UUID) (buyer, seller, sourceType string, sourceID uuid.UUID) {
@@ -165,6 +230,164 @@ func TestAuctionSettlement_BidWin_RepeatedSettlement_NoDuplicateOrder(t *testing
 	st := auctionE2EAuction(t, f, auctionID)
 	require.NotNil(t, st.orderID)
 	assert.Equal(t, firstOrderID, *st.orderID, "auction binding must still point at the first order")
+}
+
+// E. Concurrent bid-win checkouts race on the Auction FOR UPDATE lock inside
+// the single handler transaction: exactly one wins, the loser is rejected, and
+// exactly one Order/outbox event persists with the Auction order binding.
+func TestAuctionSettlement_BidWin_ConcurrentCheckouts_SingleOrder(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	f := newCheckoutHTTPFixture(t)
+
+	auctionProduct := sqSeedAuctionProduct(t, f.ctx, f.tdb, f.sellerID, "E2E Bid Win Race Koi")
+	const winningBid int64 = 300_000
+	auctionID := seedCanonicalBidWinAuction(t, f, f.sellerID, auctionProduct, f.buyerID, winningBid)
+	optionID := stage5Shipping(t, f.ctx, f.tdb, f.sellerID, auctionProduct)
+
+	tokenA, _ := f.newAuctionToken(t, f.buyerID, f.addressID, auctionID, optionID)
+	tokenB, _ := f.newAuctionToken(t, f.buyerID, f.addressID, auctionID, optionID)
+
+	var wg sync.WaitGroup
+	codes := make([]int, 2)
+	start := make(chan struct{})
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		rec := f.postBidWinOrder(t, f.buyerID, auctionProduct, auctionID, f.addressID, optionID, tokenA, "e2e-bidwin-race-a")
+		codes[0] = rec.Code
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		rec := f.postBidWinOrder(t, f.buyerID, auctionProduct, auctionID, f.addressID, optionID, tokenB, "e2e-bidwin-race-b")
+		codes[1] = rec.Code
+	}()
+	close(start)
+	wg.Wait()
+
+	created := 0
+	for _, code := range codes {
+		if code == http.StatusCreated {
+			created++
+		}
+	}
+	assert.Equal(t, 1, created, "exactly one concurrent bid-win checkout must succeed, codes=%v", codes)
+	requireBidWinSingleSettlementState(t, f, auctionID)
+}
+
+// Deterministic lock-contention proof: checkout A acquires the real Auction
+// FOR UPDATE row lock and is held inside its transaction. Checkout B then runs
+// against the same Auction and PostgreSQL pg_stat_activity/pg_blocking_pids
+// must show B blocked by A's backend PID. Only then is A released; A commits
+// (201), B wakes and is rejected (409 AUCTION_ALREADY_SETTLED), and exactly one
+// Order/binding/outbox event persists.
+func TestAuctionSettlement_BidWin_ConcurrentCheckouts_LockContention(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	f := newCheckoutHTTPFixture(t)
+
+	auctionProduct := sqSeedAuctionProduct(t, f.ctx, f.tdb, f.sellerID, "E2E Bid Win Lock Contention Koi")
+	const winningBid int64 = 300_000
+	auctionID := seedCanonicalBidWinAuction(t, f, f.sellerID, auctionProduct, f.buyerID, winningBid)
+	optionID := stage5Shipping(t, f.ctx, f.tdb, f.sellerID, auctionProduct)
+
+	tokenA, _ := f.newAuctionToken(t, f.buyerID, f.addressID, auctionID, optionID)
+	tokenB, _ := f.newAuctionToken(t, f.buyerID, f.addressID, auctionID, optionID)
+
+	probe := &bidWinLockContentionProbe{
+		delegate:      auctioninfra.NewAuctionRepository(),
+		releaseFirst:  make(chan struct{}),
+		firstLocked:   make(chan struct{}),
+		secondEntered: make(chan struct{}),
+	}
+	require.NotNil(t, f.deps.OrderService)
+	f.deps.OrderService.SetAuctionObligationRepository(probe)
+
+	var wg sync.WaitGroup
+	var releaseOnce sync.Once
+	releaseFirst := func() {
+		releaseOnce.Do(func() { close(probe.releaseFirst) })
+	}
+	defer func() {
+		releaseFirst()
+		wg.Wait()
+	}()
+
+	var recA, recB *httptest.ResponseRecorder
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		recA = f.postBidWinOrder(t, f.buyerID, auctionProduct, auctionID, f.addressID, optionID, tokenA, "e2e-bidwin-lock-a")
+	}()
+
+	select {
+	case <-probe.firstLocked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("first checkout did not acquire the auction row lock")
+	}
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		recB = f.postBidWinOrder(t, f.buyerID, auctionProduct, auctionID, f.addressID, optionID, tokenB, "e2e-bidwin-lock-b")
+	}()
+
+	select {
+	case <-probe.secondEntered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("second checkout did not reach the auction row lock")
+	}
+
+	pidA := int(probe.firstPID.Load())
+	pidB := int(probe.secondPID.Load())
+	require.NotZero(t, pidA)
+	require.NotZero(t, pidB)
+	require.NotEqual(t, pidA, pidB, "concurrent checkouts must use different PostgreSQL backends")
+
+	var (
+		waitType       string
+		waitEvent      string
+		blockedByFirst bool
+		blockingPIDs   string
+	)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		require.NoError(t, f.tdb.Pool().QueryRow(f.ctx, `
+			SELECT COALESCE(wait_event_type, ''),
+			       COALESCE(wait_event, ''),
+			       EXISTS (
+			           SELECT 1
+			           FROM unnest(pg_blocking_pids(pid)) AS blocker
+			           WHERE blocker = $2
+			       ),
+			       pg_blocking_pids(pid)::text
+			FROM pg_stat_activity
+			WHERE pid = $1
+		`, pidB, pidA).Scan(&waitType, &waitEvent, &blockedByFirst, &blockingPIDs))
+		if waitType == "Lock" && blockedByFirst {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("second checkout backend pid=%d did not wait on lock held by backend pid=%d: wait_event_type=%q wait_event=%q pg_blocking_pids=%s",
+				pidB, pidA, waitType, waitEvent, blockingPIDs)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Logf("PostgreSQL lock contention proven: first checkout pid=%d holds Auction row lock; second checkout pid=%d wait_event_type=%s wait_event=%s pg_blocking_pids=%s",
+		pidA, pidB, waitType, waitEvent, blockingPIDs)
+
+	releaseFirst()
+	wg.Wait()
+
+	require.NotNil(t, recA)
+	require.NotNil(t, recB)
+	require.Equal(t, http.StatusCreated, recA.Code, recA.Body.String())
+	require.Equal(t, http.StatusConflict, recB.Code, recB.Body.String())
+	require.Contains(t, recB.Body.String(), "AUCTION_ALREADY_SETTLED")
+
+	createdOrderID := auctionE2ECreatedOrderID(t, recA.Body.Bytes())
+	boundOrderID := requireBidWinSingleSettlementState(t, f, auctionID)
+	require.Equal(t, createdOrderID, boundOrderID, "auction must be bound to the first checkout's order")
 }
 
 // B. Buy Now → Order: active auction with a buy-now price; the order binds

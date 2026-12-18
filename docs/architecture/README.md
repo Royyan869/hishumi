@@ -120,7 +120,8 @@ docs/architecture/
 │   ├── P0_C_VERIFICATION_KYC_FOUNDATION_SPECIFICATION.md
 │   ├── P0_D1_FINANCE_LEDGER_FOUNDATION_SPECIFICATION.md
 │   ├── P0_D2_BANK_ACCOUNT_FINANCE_REVIEW_FOUNDATION_SPECIFICATION.md
-│   └── P0_D3_WITHDRAWAL_LIFECYCLE_PAYOUT_INTEGRATION_SPECIFICATION.md
+│   ├── P0_D3_WITHDRAWAL_LIFECYCLE_PAYOUT_INTEGRATION_SPECIFICATION.md
+│   └── P1_A_COMMERCE_SELLER_PRICING_PROMOTION_SPECIFICATION.md  # DRAFT FOR OWNER REVIEW; belum OWNER-APPROVED
 ├── archive/
 │   └── discovery/
 │       ├── PHASE_0_1_FACTUAL_BASELINE.md
@@ -134,7 +135,7 @@ docs/architecture/
 
 Fungsi subfolder:
 
-- **`specifications/`** — spesifikasi fondasi P0-A sampai P0-D.3 yang telah disetujui Owner dan menjadi kontrak acuan domain/fondasi.
+- **`specifications/`** — spesifikasi fondasi P0-A sampai P0-D.3 yang telah disetujui Owner dan menjadi kontrak acuan domain/fondasi, serta spesifikasi **P1-A** (`P1_A_COMMERCE_SELLER_PRICING_PROMOTION_SPECIFICATION.md`) yang berstatus **DRAFT FOR OWNER REVIEW** dan belum **OWNER-APPROVED**.
 - **`archive/discovery/`** — arsip dokumen historis Phase 0.1–0.3 (factual baseline, domain boundary mapping, cross-domain assessment, dan urutan keputusan Owner). Dokumen di sini bersifat read-only, bukan spesifikasi kontrak approved, dan tidak boleh diperlakukan sebagai pengganti keputusan Owner saat ini.
 - **`roadmap/`** — disediakan untuk dokumen roadmap implementasi pada tahap berikutnya; saat ini masih kosong dan belum ada dokumen roadmap.
 
@@ -192,7 +193,9 @@ Dokumen pada §4.1–§4.3 berada di arsip `docs/architecture/archive/discovery/
 
 ### 4.8 Tahapan arsitektur berikutnya
 
-Belum ada dokumen spesifikasi tahap berikutnya di `docs/architecture/`. Urutan pekerjaan berikutnya masih berupa **REKOMENDASI** yang tercantum di [`TARGET_ARCHITECTURE.md`](TARGET_ARCHITECTURE.md) §17 dan [`PHASE_1_DOMAIN_CONTRACT_INVENTORY.md`](PHASE_1_DOMAIN_CONTRACT_INVENTORY.md) §7. Jangan membuat tautan atau menganggap spesifikasi tahap tersebut sudah ada sebelum dokumennya benar-benar dibuat dan disetujui.
+Spesifikasi **P1-A (Commerce/Seller & Pricing/Promotion)** telah disusun sebagai **DRAFT FOR OWNER REVIEW** di [`specifications/P1_A_COMMERCE_SELLER_PRICING_PROMOTION_SPECIFICATION.md`](specifications/P1_A_COMMERCE_SELLER_PRICING_PROMOTION_SPECIFICATION.md). Dokumen ini mencakup `DC-24`, `DC-25`, `DC-26`, `DC-07` (consumer Commerce/address), `DC-13`, `DC-14`, `DC-15`, `DC-46`, dan `DC-47`. Status dokumen dan header-nya adalah **DRAFT FOR OWNER REVIEW** — belum disetujui Owner dan tidak boleh diperlakukan sebagai kontrak approved atau izin implementasi.
+
+Tahap berikutnya setelah P1-A (P1-B, P2, P3) belum memiliki dokumen spesifikasi di `docs/architecture/`. Urutan pekerjaan berikutnya tetap mengikuti **REKOMENDASI** di [`TARGET_ARCHITECTURE.md`](TARGET_ARCHITECTURE.md) §17 dan [`PHASE_1_DOMAIN_CONTRACT_INVENTORY.md`](PHASE_1_DOMAIN_CONTRACT_INVENTORY.md) §7, disesuaikan dengan status P0 yang sudah selesai dan P1-A yang masih menunggu review Owner. Jangan membuat tautan atau menganggap spesifikasi tahap tersebut sudah ada sebelum dokumennya benar-benar dibuat dan disetujui.
 
 ### 4.9 Implementation Roadmap
 
@@ -202,7 +205,7 @@ Folder `roadmap/` telah disediakan tetapi masih kosong; belum ada dokumen **Impl
 
 ## 5. Current Project Status
 
-**Baseline repository saat README dibuat:** branch `main`, HEAD `3e8465df737ca781a51d3609250ca39cd1f97ba2`. README ini mencatat **Owner Approval Status** dari persetujuan eksplisit Owner secara terpisah dari **Document Header Status** yang berasal dari header file. Seluruh dokumen arsitektur yang telah disetujui Owner kini memiliki Document Header Status **OWNER-APPROVED**.
+**Baseline repository saat README diperbarui:** branch `main`, HEAD `1bf5c0c48cb7ca332ea454cd169d0dabd2e270f8`. README ini mencatat **Owner Approval Status** dari persetujuan eksplisit Owner secara terpisah dari **Document Header Status** yang berasal dari header file. Seluruh dokumen arsitektur P0 yang telah disetujui Owner memiliki Document Header Status **OWNER-APPROVED**; P1-A berstatus **DRAFT FOR OWNER REVIEW**.
 
 ### 5.1 Ringkasan status persetujuan dokumen
 
@@ -218,8 +221,9 @@ Folder `roadmap/` telah disediakan tetapi masih kosong; belum ada dokumen **Impl
 | `P0_D1_FINANCE_LEDGER_FOUNDATION_SPECIFICATION.md` | **Disetujui Owner**. | **OWNER-APPROVED**. | Selaras. |
 | `P0_D2_BANK_ACCOUNT_FINANCE_REVIEW_FOUNDATION_SPECIFICATION.md` | **Disetujui Owner**. | **OWNER-APPROVED**. | Selaras. |
 | `P0_D3_WITHDRAWAL_LIFECYCLE_PAYOUT_INTEGRATION_SPECIFICATION.md` | **Disetujui Owner**. | **OWNER-APPROVED**. | Selaras. |
+| `P1_A_COMMERCE_SELLER_PRICING_PROMOTION_SPECIFICATION.md` | **Belum disetujui Owner — DRAFT FOR OWNER REVIEW**. | **DRAFT FOR OWNER REVIEW** — belum OWNER-APPROVED. | Spesifikasi P1-A disusun dari audit statis; tidak boleh diperlakukan sebagai kontrak approved atau izin implementasi sampai review/persetujuan Owner. |
 | Dokumen faktual Phase 0.1/0.2/0.3 | Tidak dicantumkan sebagai dokumen yang disetujui Owner dalam daftar approval arsitektur; berfungsi sebagai baseline/assessment. | Read-only factual mapping/assessment; tanpa label approval di header. | Tidak boleh diperlakukan sebagai spesifikasi kontrak approved atau pengganti keputusan Owner. |
-| Tahapan arsitektur berikutnya | Belum ada dokumen spesifikasi tahap berikutnya yang disetujui. | Belum ada dokumen/header. | Hanya tersedia rekomendasi urutan di dokumen target/inventory. |
+| Tahapan arsitektur berikutnya | P1-A tersedia sebagai draft belum disetujui; P1-B, P2, dan P3 belum memiliki dokumen. | P1-A **DRAFT FOR OWNER REVIEW**; tahap lain belum ada dokumen/header. | Hanya tersedia rekomendasi urutan di dokumen target/inventory; menunggu review/persetujuan Owner. |
 | Implementation Roadmap | Belum ada roadmap implementasi yang disetujui. | Belum ada dokumen/header. | Implementasi belum dimulai dan tetap memerlukan roadmap, spesifikasi approved, acceptance criteria, serta instruksi Owner. |
 
 ### 5.2 Status header yang telah diselaraskan
@@ -252,7 +256,7 @@ Status persetujuan Owner dan status header tiap tahap saat README dibuat:
 | 4. Owner Decisions | `OWNER_DECISIONS.md` | **Disetujui Owner**; `B-01`-`B-20` telah disepakati Owner dan mengikat. | **OWNER-APPROVED** - selaras dengan Owner Approval Status. | Keputusan bisnis Owner yang mengikat; tidak boleh dikarang ulang. |
 | 5. Target Architecture | `TARGET_ARCHITECTURE.md` | **Disetujui Owner**. | **OWNER-APPROVED** - selaras dengan Owner Approval Status. | Peta domain, ownership, prinsip, dan aturan dependency target. |
 | 6. Domain Contracts | `PHASE_1_DOMAIN_CONTRACT_INVENTORY.md` | **Disetujui Owner**. | **OWNER-APPROVED** - selaras dengan Owner Approval Status. | Inventaris kontrak, provider-consumer, prioritas, dan open questions. |
-| 7. Cross-Domain Specifications | `P0-A` sampai `P0-D.3` | **Disetujui Owner** untuk seluruh `P0-A` sampai `P0-D.3`. | Seluruh `P0-A` sampai `P0-D.3`: **OWNER-APPROVED** - selaras dengan Owner Approval Status. | Spesifikasi kontrak per gelombang telah disetujui Owner; detail implementasi tetap ditunda sampai roadmap/approval implementasi. |
+| 7. Cross-Domain Specifications | `P0-A` sampai `P0-D.3`; `P1-A` | **Disetujui Owner** untuk seluruh `P0-A` sampai `P0-D.3`; `P1-A` **DRAFT FOR OWNER REVIEW** (belum disetujui). | Seluruh `P0-A` sampai `P0-D.3`: **OWNER-APPROVED** - selaras dengan Owner Approval Status. `P1-A`: **DRAFT FOR OWNER REVIEW**. | Spesifikasi kontrak per gelombang P0 telah disetujui Owner; detail implementasi tetap ditunda sampai roadmap/approval implementasi. P1-A menunggu review/persetujuan Owner. |
 | 8. Implementation Roadmap | Belum ada dokumen roadmap implementasi terpisah. | Belum ada roadmap implementasi yang disetujui. | Belum ada dokumen/header. | Roadmap implementasi bertahap, acceptance criteria, dan evidence plan harus disetujui terlebih dahulu. |
 | 9. Owner Approval | Gerbang persetujuan Owner. | Approval dokumen arsitektur telah diberikan sesuai §5; approval untuk roadmap/implementasi tetap memerlukan keputusan Owner terpisah. | Header seluruh dokumen arsitektur yang disetujui Owner telah **OWNER-APPROVED** dan selaras dengan Owner Approval Status. | Tidak ada implementasi sebelum roadmap, scope, dan spesifikasi implementasi disetujui. |
 | 10. Implementation & Verification | Belum dimulai. | Belum ada approval implementasi; memerlukan roadmap, spesifikasi approved, task scope, dan instruksi Owner. | Belum ada dokumen/header implementasi. | Implementasi bertahap dengan acceptance criteria, contract test, dan verifikasi. |

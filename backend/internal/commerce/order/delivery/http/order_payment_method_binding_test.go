@@ -49,16 +49,19 @@ func TestCreateOrderRequest_PaymentMethodSettlementSpecific(t *testing.T) {
 	require.NotContains(t, code, `json:"payment_method_code" binding:"required"`,
 		"the DTO tag must not force a method: bid-win orders are created without one")
 
-	require.Contains(t, code, "payment_method_code must be omitted for auction bid-win orders",
-		"the bid-win branch must reject a client-supplied method (no fallback/default method)")
-	require.Contains(t, code, "PaymentMethodCode: nil,",
-		"the bid-win branch must create the order unbound")
-
 	createBody := funcBodyFrom(t, code, "func (h *OrderHandler) CreateOrder(")
 	require.Contains(t, createBody, "h.applySelectedPaymentMethod(",
-		"for_sale and buy-now must still bind the buyer-selected method at creation")
+		"the handler binds the buyer-selected method for buy-now when supplied")
 	require.Contains(t, createBody, "req.PaymentMethodQuoteVersion",
 		"order creation must forward the disclosed payment-method quote version")
+	require.Contains(t, createBody, "h.orderService.CreateFromAuction(",
+		"auction settlement must go through the application service boundary")
+	require.NotContains(t, createBody, "AuctionSettlementType",
+		"the handler must not select the auction settlement type")
+	require.NotContains(t, createBody, "GetForUpdate",
+		"the handler must not be the only Auction obligation lock/proof")
+	require.NotContains(t, createBody, "req.WinningBid",
+		"the handler must not trust caller winning-bid fields")
 }
 
 // TestCreateOrder_BindsSelectedMethodIntoSnapshot proves order creation binds
@@ -94,8 +97,10 @@ func TestCreateOrder_BindsSelectedMethodIntoSnapshot(t *testing.T) {
 	// resolved canonical method code before the order is finalized.
 	require.Contains(t, binder, "snapshot.PaymentMethod = orderApp.PaymentMethodClassForCode(method.Code)",
 		"the binder must derive the payment-expiry class from the bound method")
-	require.Contains(t, code, "PaymentMethod: orderApp.PaymentMethodDefault",
-		"the builder still carries the explicit unbound placeholder that bound paths overwrite")
+	require.Contains(t, code, "orderApp.BuildPricingSnapshotFromToken(validatedToken)",
+		"the handler uses the ONE application-level snapshot builder")
+	require.NotContains(t, code, "func buildPricingSnapshotFromToken(",
+		"the duplicate handler-local snapshot builder must be removed")
 }
 
 // TestCreateOrder_RejectsInvalidOrDisabledMethod proves order creation resolves

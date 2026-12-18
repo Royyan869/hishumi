@@ -55,14 +55,15 @@ func (r *captureAuctionProductCreator) ListActiveVarieties(_ context.Context, _ 
 func newAuctionProductMintingTestService(productRepo *captureAuctionProductCreator) *AuctionService {
 	optID := uuid.New()
 	return &AuctionService{
-		accountStatus: noopAccountStatusChecker{},
-		auctionRepo:   &auctionRepo.AuctionRepository{},
-		outboxRepo:    &outboxRepo.OutboxRepository{},
-		configService: &platformconfigApp.ConfigService{},
-		roleChecker:   noopRoleChecker{},
-		ownership:     auth.NewOwnershipValidator(),
-		productRepo:   productRepo,
-		addressRepo:   newStubOriginAddressRepo(),
+		accountStatus:   noopAccountStatusChecker{},
+		auctionRepo:     &auctionRepo.AuctionRepository{},
+		outboxRepo:      &outboxRepo.OutboxRepository{},
+		configService:   &platformconfigApp.ConfigService{},
+		roleChecker:     noopRoleChecker{},
+		commerceGovRepo: &auctionCommerceRestrictionRepo{restricted: false},
+		ownership:       auth.NewOwnershipValidator(),
+		productRepo:     productRepo,
+		addressRepo:     newStubOriginAddressRepo(),
 		productShippingRepo: &scheduleStubProductShippingRepo{
 			options: []*shippingEntity.ShippingSetup{{ID: optID}},
 		},

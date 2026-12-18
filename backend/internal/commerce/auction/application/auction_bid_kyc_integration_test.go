@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	commercegovrepo "github.com/hishumi/backend/internal/commerce/governance/commercegov/infrastructure/repository"
 	orderApp "github.com/hishumi/backend/internal/commerce/order/application"
 	verificationApp "github.com/hishumi/backend/internal/governance/verification/application"
 	verificationEntity "github.com/hishumi/backend/internal/governance/verification/entity"
@@ -42,6 +43,7 @@ func newBidKYCService(database *db.DB) (*AuctionService, *verificationApp.Verifi
 	service.SetBidderKYCGuard(verificationService)
 	// BLOCK ENFORCEMENT: canonical authority, exactly as production wires it.
 	wireTestBlockGuard(service)
+	service.SetCommerceGovRepository(commercegovrepo.NewRepository())
 	return service, verificationService
 }
 

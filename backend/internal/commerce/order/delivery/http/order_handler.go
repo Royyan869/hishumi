@@ -3,7 +3,6 @@ package http
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,7 +14,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	auctionEntity "github.com/hishumi/backend/internal/commerce/auction/entity"
-	auctionRepoImpl "github.com/hishumi/backend/internal/commerce/auction/infrastructure/repository"
 	orderApp "github.com/hishumi/backend/internal/commerce/order/application"
 	orderDTO "github.com/hishumi/backend/internal/commerce/order/delivery/http/dto"
 	orderEntity "github.com/hishumi/backend/internal/commerce/order/entity"
@@ -32,7 +30,6 @@ import (
 	refundApp "github.com/hishumi/backend/internal/finance/refund/application"
 	refundRepo "github.com/hishumi/backend/internal/finance/refund/repository"
 	verificationEntity "github.com/hishumi/backend/internal/governance/verification/entity"
-	addressentity "github.com/hishumi/backend/internal/identity/address/entity"
 	"github.com/hishumi/backend/internal/identity/auth"
 	"github.com/hishumi/backend/internal/pkg/sellerdisplay"
 	"github.com/hishumi/backend/internal/pkg/userdisplay"
@@ -54,7 +51,6 @@ type OrderHandler struct {
 	resolutionService   *resolutionApp.Service
 	orderRepository     orderrepository.OrderRepository
 	pricingTokenService *pricingtokenapp.PricingTokenService
-	auctionRepo         *auctionRepoImpl.AuctionRepository
 	roleChecker         auth.RoleChecker
 	idempotencyRepo     *idempotencyRepo.Repository
 	paymentMethodRepo   *paymentmethodrepo.PaymentMethodRepository
@@ -89,7 +85,6 @@ func NewOrderHandler(
 		refundService:       refundService,
 		orderRepository:     orderRepo.NewOrderRepository(),
 		pricingTokenService: pricingTokenService,
-		auctionRepo:         auctionRepoImpl.NewAuctionRepository(),
 		roleChecker:         roleChecker,
 		idempotencyRepo:     idempotencyRepo.NewRepository(),
 		ratingReader:        ratingFactory.GetReader(),
@@ -1198,7 +1193,7 @@ func (h *OrderHandler) CreateOrder(c *gin.Context) {
 
 		// Step 2: Build pricing snapshot from validated token
 		// This snapshot is the ONLY source of truth for order pricing
-		pricingSnapshot = buildPricingSnapshotFromToken(validatedToken)
+		pricingSnapshot = orderApp.BuildPricingSnapshotFromToken(validatedToken)
 
 		// Step 2.5 is deferred to each settlement branch below: the payment
 		// method rule is settlement-specific (required + bound for for_sale and
@@ -1259,149 +1254,37 @@ func (h *OrderHandler) CreateOrder(c *gin.Context) {
 				return err
 			}
 		case orderEntity.OrderSourceAuction:
-			auction, err := h.auctionRepo.GetForUpdate(ctx, tx, sourceID)
-			if err != nil {
-				return fmt.Errorf("failed to load auction for checkout: %w", err)
-			}
-
-			if auction.OrderID != nil {
-				return fmt.Errorf("%w: order_id=%s", auctionEntity.ErrAlreadySettled, *auction.OrderID)
-			}
-
-			// SETTLEMENT TYPE IS THE AUCTION'S, never the client's: buy-now is an
-			// active auction with a buy-now price; bid-win is an ended /
-			// waiting_settlement auction that has a winner.
-			isBidWin := (auction.Status == auctionEntity.StatusEnded ||
-				auction.Status == auctionEntity.StatusWaitingSettlement) && auction.HasWinner()
-
-			if isBidWin {
-				// ============================================================
-				// BID-WIN (winner checkout via the shared Checkout surface)
-				// ============================================================
-				// Owner canonical: the winner chooses the payment method at
-				// Order Detail, so the order is created UNBOUND.
-				if req.PaymentMethodCode != "" {
-					return fmt.Errorf("payment_method_code must be omitted for auction bid-win orders")
-				}
-				if auction.WinnerID() == nil || *auction.WinnerID() != userID {
-					return auctionEntity.ErrNotWinner
-				}
-				// Auction settlement window (end_at + 24h): the winner must
-				// complete checkout inside it. Authoritative re-check under the
-				// FOR UPDATE lock — the pricing-preview check is advisory only.
-				if auction.SettlementDeadlinePassed(time.Now()) {
-					return auctionEntity.ErrSettlementDeadlinePassed
-				}
-				winningBid := auction.WinningBid()
-				if winningBid == nil {
-					return fmt.Errorf("auction has no winning bid amount")
-				}
-				if validatedToken.UnitPrice.Int64() != *winningBid {
-					return fmt.Errorf("auction winning bid changed after preview: preview=%d current=%d", validatedToken.UnitPrice.Int64(), *winningBid)
-				}
-
-				// SHIPPING PREREQUISITE: resolve the buyer's shipping decision
-				// (first-resolution-wins). This anchors the Order payment window
-				// (shipping_resolved_at + 24h) and silences the Auction settlement
-				// worker, which only considers auctions with shipping_resolved_at
-				// IS NULL. A pre-resolved auction keeps its original anchor.
-				if auction.ShippingResolvedAt == nil {
-					if err := auction.ResolveShipping(time.Now()); err != nil {
-						return fmt.Errorf("shipping resolution failed: %w", err)
-					}
-				}
-
-				order, err = h.orderService.CreateFromAuction(ctx, tx, orderApp.CreateFromAuctionInput{
-					AuctionID:             auction.ID,
-					AuctionSellerID:       auction.SellerID,
-					ProductID:             productID,
-					BuyerID:               userID,
-					WinningBid:            *winningBid,
-					AddressID:             addressID,
-					ShippingSetupID:       shippingSetupID,
-					ProvinceCode:          req.ProvinceCode,
-					CityCode:              req.CityCode,
-					AuctionSettlementType: orderEntity.AuctionSettlementBidWin,
-					PricingSnapshot:       pricingSnapshot,
-					IdempotencyKey:        &idempotencyKey,
-					RecipientName:         req.RecipientName,
-					RecipientPhone:        req.RecipientPhone,
-					// Nil: the winner's method is chosen at Order Detail; the
-					// first POST /payments binds it (orders.payment_method_code).
-					PaymentMethodCode: nil,
-					// Payment window anchor: set by ResolveShipping above in this
-					// same transaction (or the pre-existing resolution).
-					ShippingResolvedAt: *auction.ShippingResolvedAt,
-				})
-				if err != nil {
+			// Settlement type, winner, price, seller and shipping anchor are
+			// derived and proven inside OrderCreationService from the locked
+			// Auction and authoritative pricing token. The handler only binds
+			// the selected payment method when the client supplied one (buy-now);
+			// bid-win arrives without a method and the service rejects a method
+			// supplied for a bid-win obligation.
+			var paymentMethodCode *string
+			if req.PaymentMethodCode != "" {
+				if err := h.applySelectedPaymentMethod(ctx, tx, req.PaymentMethodCode, req.PaymentMethodQuoteVersion, validatedToken, pricingSnapshot); err != nil {
 					return err
 				}
-
-				// Bind the order in the SAME transaction. The auction STAYS in
-				// waiting_settlement — payment success settles it to ended
-				// (settleAuctionOnPaymentSuccess); payment expiry auto-reschedules
-				// it with this binding released (releaseAuctionOrderBinding).
-				auction.OrderID = &order.ID
-				if err := h.auctionRepo.UpdateTx(ctx, tx, auction); err != nil {
-					return fmt.Errorf("failed to persist auction settlement: %w", err)
-				}
-				break
-			}
-
-			if auction.Status != auctionEntity.StatusActive || auction.BuyNowPrice == nil {
-				return fmt.Errorf("auction is not available for checkout: status=%s", auction.Status)
-			}
-			if auction.BuyNowPrice != nil && validatedToken.UnitPrice.Int64() != *auction.BuyNowPrice {
-				return fmt.Errorf("auction price changed after preview: preview=%d current=%d", validatedToken.UnitPrice.Int64(), *auction.BuyNowPrice)
-			}
-
-			// Step 2.5 (buy-now): the buyer chose a method BEFORE this order -
-			// same binding rule as for_sale.
-			if err := h.applySelectedPaymentMethod(ctx, tx, req.PaymentMethodCode, req.PaymentMethodQuoteVersion, validatedToken, pricingSnapshot); err != nil {
-				return err
+				code := req.PaymentMethodCode
+				paymentMethodCode = &code
 			}
 
 			order, err = h.orderService.CreateFromAuction(ctx, tx, orderApp.CreateFromAuctionInput{
-				AuctionID:             auction.ID,
-				AuctionSellerID:       auction.SellerID,
-				ProductID:             productID,
-				BuyerID:               userID,
-				WinningBid:            validatedToken.UnitPrice.Int64(),
-				AddressID:             addressID,
-				ShippingSetupID:       shippingSetupID,
-				ProvinceCode:          req.ProvinceCode,
-				CityCode:              req.CityCode,
-				AuctionSettlementType: orderEntity.AuctionSettlementBuyNow,
-				PricingSnapshot:       pricingSnapshot,
-				IdempotencyKey:        &idempotencyKey,
-				RecipientName:         req.RecipientName,
-				RecipientPhone:        req.RecipientPhone,
-				PaymentMethodCode:     &req.PaymentMethodCode,
+				AuctionID:         sourceID,
+				ProductID:         productID,
+				BuyerID:           userID,
+				AddressID:         addressID,
+				ShippingSetupID:   shippingSetupID,
+				ProvinceCode:      req.ProvinceCode,
+				CityCode:          req.CityCode,
+				PricingSnapshot:   pricingSnapshot,
+				IdempotencyKey:    &idempotencyKey,
+				RecipientName:     req.RecipientName,
+				RecipientPhone:    req.RecipientPhone,
+				PaymentMethodCode: paymentMethodCode,
 			})
 			if err != nil {
 				return err
-			}
-
-			// BUY NOW OUTCOME AUTHORITY: bind the order and RESERVE the auction
-			// in the same transaction as order creation. The auction moves
-			// active -> waiting_settlement and records settlement_method =
-			// buy_now; it is NOT ended. Buy Now success is only established when
-			// payment settles (settleAuctionOnPaymentSuccess), exactly like a
-			// bid-win. The reservation blocks a second buy-now/bid (no longer
-			// active + order already bound); if payment fails/expires the binding
-			// is released and the auction returns to the market
-			// (releaseAuctionOrderBinding -> RescheduleAfterSettlementFailure).
-			//
-			// BeginBuyNowCommitment also CLEARS any prior bid-winner so the sale
-			// is never attributed to an earlier bidder, and deliberately does NOT
-			// record the purchaser as current_winner_id (a buyer is not a public
-			// bidder identity).
-			auction.OrderID = &order.ID
-			if err := auction.BeginBuyNowCommitment(); err != nil {
-				return fmt.Errorf("failed to reserve auction after buy-now: %w", err)
-			}
-			if err := h.auctionRepo.UpdateTx(ctx, tx, auction); err != nil {
-				return fmt.Errorf("failed to persist auction settlement: %w", err)
 			}
 		default:
 			return fmt.Errorf("source_type must be for_sale or auction")
@@ -1548,7 +1431,14 @@ func (h *OrderHandler) CreateOrder(c *gin.Context) {
 				"Lelang ini sudah diselesaikan.")
 			return
 		}
-		if strings.Contains(err.Error(), "auction is not available for checkout") {
+		// Auction obligation proof rejections: stable unavailable conflict.
+		if strings.Contains(err.Error(), "auction is not available for checkout") ||
+			strings.Contains(err.Error(), "auction settlement method mismatch") ||
+			strings.Contains(err.Error(), "auction product or seller mismatch") ||
+			strings.Contains(err.Error(), "auction price mismatch") ||
+			strings.Contains(err.Error(), "auction pricing snapshot") ||
+			strings.Contains(err.Error(), "winning bid proof") ||
+			strings.Contains(err.Error(), "pricing token auction mismatch") {
 			response.Error(c, 409, "AUCTION_UNAVAILABLE",
 				"Lelang ini tidak tersedia untuk checkout.")
 			return
@@ -2096,14 +1986,6 @@ func (h *OrderHandler) CancelOrder(c *gin.Context) {
 	})
 }
 
-// buildPricingSnapshotFromToken converts a validated PricingToken to a PricingSnapshot.
-//
-// This helper function extracts pricing data from the validated pricing token
-// and converts it to the format expected by the order creation service.
-//
-// CRITICAL: The token is the SINGLE SOURCE OF TRUTH for all pricing data.
-// No frontend values are used in pricing calculations.
-
 // applySelectedPaymentMethod binds the buyer's pre-order payment-method choice
 // to the order being created. It resolves the method from the canonical
 // payment-method authority, verifies that its fee configuration is still the
@@ -2168,52 +2050,4 @@ func (h *OrderHandler) applySelectedPaymentMethod(
 	// auction-owned expiry window.
 	snapshot.PaymentMethod = orderApp.PaymentMethodClassForCode(method.Code)
 	return nil
-}
-
-func buildPricingSnapshotFromToken(token *pricingtokenentity.PricingToken) *orderApp.PricingSnapshot {
-	// Determine shipping source
-	var shippingSource *string
-	if token.ShippingQuoteID != nil {
-		source := "shipping_quote"
-		shippingSource = &source
-	} else {
-		source := "for_sale"
-		shippingSource = &source
-	}
-
-	// Parse address snapshot from JSONB
-	var addressSnapshot *addressentity.AddressSnapshot
-	if len(token.AddressSnapshot) > 0 {
-		var snapshot addressentity.AddressSnapshot
-		if err := json.Unmarshal(token.AddressSnapshot, &snapshot); err == nil {
-			addressSnapshot = &snapshot
-		}
-	}
-
-	return &orderApp.PricingSnapshot{
-		UnitPrice:               token.UnitPrice,
-		Subtotal:                token.Subtotal,
-		ShippingTotal:           token.ShippingTotal,
-		CommissionPercent:       token.CommissionPercent,
-		CommissionAmount:        token.CommissionAmount,
-		EscrowAmount:            token.EscrowAmount,
-		ServiceFeeAmount:        token.ServiceFeeAmount,
-		TotalPayableAmount:      token.TotalPayableAmount,
-		DiscountAmount:          token.DiscountAmount,
-		DiscountedProductAmount: token.DiscountedProductAmount,
-		ShippingSetupName:       token.ShippingSetupName,
-		ShippingTransportType:   token.ShippingTransportType,
-		AddressSnapshot:         addressSnapshot,
-		ShippingSource:          shippingSource,
-		ShippingQuoteID:         token.ShippingQuoteID,
-		ChatID:                  token.ChatID, // Conversation that produced the quote (nil for non-chat checkouts)
-		AuctionID:               token.AuctionID,
-		NegotiationID:           token.NegotiationID,
-		TokenID:                 token.Token, // Store token ID to prevent double-ordering
-		// Unbound placeholder. Bound settlement paths (for_sale + auction
-		// buy-now) MUST overwrite this through applySelectedPaymentMethod,
-		// which derives the class from the bound method_code. Bid-win is
-		// created unbound and uses the auction-owned payment window instead.
-		PaymentMethod: orderApp.PaymentMethodDefault,
-	}
 }

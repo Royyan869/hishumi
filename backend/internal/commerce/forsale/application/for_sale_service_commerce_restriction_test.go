@@ -70,15 +70,17 @@ func TestForSaleService_RequireSellerNotRestricted_Unrestricted_Allows(t *testin
 	assert.NoError(t, err, "unrestricted seller should be allowed")
 }
 
-// TestForSaleService_RequireSellerNotRestricted_NilRepo_FailOpen proves
-// backward-compatible fail-open when the repository is not wired.
-func TestForSaleService_RequireSellerNotRestricted_NilRepo_FailOpen(t *testing.T) {
+// TestForSaleService_RequireSellerNotRestricted_NilRepo_FailClosed proves an
+// unwired restriction authority denies access instead of failing open.
+func TestForSaleService_RequireSellerNotRestricted_NilRepo_FailClosed(t *testing.T) {
 	svc := &ForSaleService{
 		commerceGovRepo: nil,
 	}
 
 	err := svc.requireSellerNotRestricted(context.Background(), nil, uuid.New())
-	assert.NoError(t, err, "nil repo should fail-open")
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, auth.ErrCommerceRestricted)
+	assert.Contains(t, err.Error(), "commerce restriction authority not configured")
 }
 
 // ============================================================================
@@ -194,10 +196,9 @@ func TestUpdateSeller_RestrictionUsesSameCanonicalAuthority(t *testing.T) {
 	assert.ErrorIs(t, err, auth.ErrCommerceRestricted)
 }
 
-// TestUpdateSeller_NilRepo_FailOpen proves the restriction check fails open
-// when the repo is not wired — the request still lands on the canonical
-// live-immutability rejection (never a silent success).
-func TestUpdateSeller_NilRepo_FailOpen(t *testing.T) {
+// TestUpdateSeller_NilRepo_FailClosed proves the restriction check fails
+// closed when the repo is not wired (no silent skip).
+func TestUpdateSeller_NilRepo_FailClosed(t *testing.T) {
 	forSaleID := uuid.New()
 	sellerID := uuid.New()
 	productID := uuid.New()
@@ -213,6 +214,6 @@ func TestUpdateSeller_NilRepo_FailOpen(t *testing.T) {
 		Title:     &title,
 	})
 	require.Error(t, err)
-	assert.ErrorIs(t, err, entity.ErrLiveImmutable)
+	assert.Contains(t, err.Error(), "commerce restriction authority not configured")
 	assert.False(t, repo.updateCalled)
 }

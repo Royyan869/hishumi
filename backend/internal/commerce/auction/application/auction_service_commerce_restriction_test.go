@@ -92,13 +92,28 @@ func TestAuctionService_RequireUserNotRestricted_Unrestricted_Allows(t *testing.
 	assert.NoError(t, err, "unrestricted bidder should be allowed")
 }
 
-// TestAuctionService_RequireSellerNotRestricted_NilRepo_FailOpen proves
-// backward-compatible fail-open when the repository is not wired.
-func TestAuctionService_RequireSellerNotRestricted_NilRepo_FailOpen(t *testing.T) {
+// TestAuctionService_RequireSellerNotRestricted_NilRepo_FailClosed proves an
+// unwired restriction authority denies access instead of failing open.
+func TestAuctionService_RequireSellerNotRestricted_NilRepo_FailClosed(t *testing.T) {
 	svc := &AuctionService{
 		commerceGovRepo: nil,
 	}
 
 	err := svc.requireSellerNotRestricted(context.Background(), nil, uuid.New())
-	assert.NoError(t, err, "nil repo should fail-open")
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, auth.ErrCommerceRestricted)
+	assert.Contains(t, err.Error(), "commerce restriction authority not configured")
+}
+
+// TestAuctionService_RequireUserNotRestricted_NilRepo_FailClosed proves the
+// bidder restriction gate is also fail-closed when unwired.
+func TestAuctionService_RequireUserNotRestricted_NilRepo_FailClosed(t *testing.T) {
+	svc := &AuctionService{
+		commerceGovRepo: nil,
+	}
+
+	err := svc.requireUserNotRestricted(context.Background(), nil, uuid.New())
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, auth.ErrCommerceRestricted)
+	assert.Contains(t, err.Error(), "commerce restriction authority not configured")
 }

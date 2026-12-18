@@ -476,6 +476,7 @@ func TestCheckoutHTTP_BidWin_RecipientContact_RejectsInvalid_AndPersistsSnapshot
 	auctionID := sqSeedWaitingSettlementAuction(
 		t, f.ctx, f.tdb, f.sellerID, auctionProduct, f.buyerID, winningBid,
 	)
+	sqSeedWinningBid(t, f.ctx, f.tdb, auctionID, f.buyerID, winningBid)
 	optionID := stage5Shipping(t, f.ctx, f.tdb, f.sellerID, auctionProduct)
 
 	validPhone := "081234567890"

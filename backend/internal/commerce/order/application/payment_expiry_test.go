@@ -36,7 +36,8 @@ func TestAuctionOrderPaymentExpiry(t *testing.T) {
 	t.Run("buy_now_uses_the_bound_method_class", func(t *testing.T) {
 		before := time.Now()
 		got := auctionOrderPaymentExpiry(
-			CreateFromAuctionInput{AuctionSettlementType: orderentity.AuctionSettlementBuyNow},
+			orderentity.AuctionSettlementBuyNow,
+			time.Time{},
 			&PricingSnapshot{PaymentMethod: PaymentMethodVA},
 		)
 		require.WithinDuration(t, before.Add(time.Hour), got, 2*time.Second)
@@ -45,10 +46,8 @@ func TestAuctionOrderPaymentExpiry(t *testing.T) {
 	t.Run("bid_win_keeps_the_auction_owned_window", func(t *testing.T) {
 		anchor := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
 		got := auctionOrderPaymentExpiry(
-			CreateFromAuctionInput{
-				AuctionSettlementType: orderentity.AuctionSettlementBidWin,
-				ShippingResolvedAt:    anchor,
-			},
+			orderentity.AuctionSettlementBidWin,
+			anchor,
 			&PricingSnapshot{PaymentMethod: PaymentMethodVA},
 		)
 		require.Equal(t, anchor.Add(24*time.Hour), got)

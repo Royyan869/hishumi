@@ -54,11 +54,13 @@ import (
 	addressentity "github.com/hishumi/backend/internal/identity/address/entity"
 	addressrepo "github.com/hishumi/backend/internal/identity/address/repository"
 
+	auctionentity "github.com/hishumi/backend/internal/commerce/auction/entity"
 	forsaleentity "github.com/hishumi/backend/internal/commerce/forsale/entity"
 	forsalerepo "github.com/hishumi/backend/internal/commerce/forsale/repository"
 	orderentity "github.com/hishumi/backend/internal/commerce/order/entity"
 	orderrepository "github.com/hishumi/backend/internal/commerce/order/repository"
 	productentity "github.com/hishumi/backend/internal/commerce/product/entity"
+	pricingtokenentity "github.com/hishumi/backend/internal/pricing/token/entity"
 
 	shippingApp "github.com/hishumi/backend/internal/commerce/shipping/application"
 	shippingentity "github.com/hishumi/backend/internal/commerce/shipping/entity"
@@ -323,6 +325,29 @@ func newHappyPathFixtures(_ *testing.T) (*OrderCreationService, CreateFromSaleSu
 
 	productShippingRepo := &happyPathProductShippingRepo{options: []*shippingentity.ShippingSetup{shippingSetup}}
 	orderRepo := &happyPathOrderRepo{}
+	buyNowPrice := int64(100_000)
+	auction := &auctionentity.Auction{
+		ID:           uuid.New(),
+		SellerID:     sellerID,
+		ProductID:    productID,
+		Status:       auctionentity.StatusActive,
+		StartPrice:   50_000,
+		BidIncrement: 5_000,
+		BuyNowPrice:  &buyNowPrice,
+		StartAt:      time.Now().Add(-time.Hour),
+		EndAt:        time.Now().Add(24 * time.Hour),
+		CreatedAt:    time.Now(),
+		UpdatedAt:    time.Now(),
+	}
+	auctionRepo := &happyPathAuctionObligationRepo{auction: auction}
+	auctionProduct := &productentity.Product{
+		ID:              productID,
+		SellerID:        sellerID,
+		Title:           "Kohaku Premium 40cm",
+		VarietyCustom:   stringPtr("Kohaku"),
+		SizeCm:          &sizeCM,
+		PreparationTime: string(forsaleentity.PreparationTime1To3Days),
+	}
 
 	realShippingService := shippingApp.NewShippingService(
 		nil, // shippingSetupRepo: unused by CheckDeliveryAvailability's actual code path
@@ -333,20 +358,24 @@ func newHappyPathFixtures(_ *testing.T) (*OrderCreationService, CreateFromSaleSu
 	realOutboxRepo := outboxrepo.NewOutboxRepository(nil)
 
 	svc := &OrderCreationService{
-		repo:                 orderRepo,
-		forSaleRepo:          &happyPathForSaleRepo{forSale: forSale},
-		productShippingRepo:  productShippingRepo,
-		shippingService:      realShippingService,
-		addressService:       happyPathAddressResolver{address: buyerAddress},
-		addressRepo:          &happyPathAddressRepo{sellerOrigin: sellerOrigin},
-		sellerStore:          happyPathSellerStoreResolver{storeName: "Toko Koi Blitar"},
-		profileContact:       happyPathProfileContactResolver{sellerUsername: "selleruser", sellerPhone: "081234567890"},
-		accountStatusChecker: happyPathAccountStatusChecker{},
-		roleChecker:          checkoutFakeRoleChecker{hasCapability: true},
-		actorResolver:        happyPathActorResolver{},
-		outboxRepo:           realOutboxRepo,
-		commentRepo:          happyPathCommentRepo{},
-		blockGuard:           allowBlockAuthorityStub{},
+		repo:                  orderRepo,
+		forSaleRepo:           &happyPathForSaleRepo{forSale: forSale},
+		productRepo:           &happyPathProductRepo{product: auctionProduct},
+		productShippingRepo:   productShippingRepo,
+		shippingService:       realShippingService,
+		addressService:        happyPathAddressResolver{address: buyerAddress},
+		addressRepo:           &happyPathAddressRepo{sellerOrigin: sellerOrigin},
+		sellerStore:           happyPathSellerStoreResolver{storeName: "Toko Koi Blitar"},
+		profileContact:        happyPathProfileContactResolver{sellerUsername: "selleruser", sellerPhone: "081234567890"},
+		accountStatusChecker:  happyPathAccountStatusChecker{},
+		roleChecker:           checkoutFakeRoleChecker{hasCapability: true},
+		commerceGovRepo:       &commerceRestrictionFakeRepo{restricted: false},
+		actorResolver:         happyPathActorResolver{},
+		auctionObligationRepo: auctionRepo,
+		winningBidLookup:      &happyPathWinningBidLookup{},
+		outboxRepo:            realOutboxRepo,
+		commentRepo:           happyPathCommentRepo{},
+		blockGuard:            allowBlockAuthorityStub{},
 		// auditService, auctionRepo, negotiationRepo, shippingQuoteAuthority,
 		// discountService, configService,
 		// ownership: left nil. CreateFromSaleSurface's happy path either
@@ -367,8 +396,36 @@ func newHappyPathFixtures(_ *testing.T) (*OrderCreationService, CreateFromSaleSu
 		DiscountedProductAmount: 115_000, // subtotal + shipping - discount
 		ShippingSetupName:       "JNE Reguler",
 		TokenID:                 uuid.New(),
-		PaymentMethod:           PaymentMethodInstant,
+		PaymentMethod:           PaymentMethodVA,
 	}
+	svc.pricingTokenLookup = &happyPathPricingTokenRepo{token: &pricingtokenentity.PricingToken{
+		ID:                      uuid.New(),
+		Token:                   snapshot.TokenID,
+		UserID:                  buyerID,
+		ProductID:               productID,
+		SourceType:              "auction",
+		SourceID:                auction.ID,
+		AuctionID:               &auction.ID,
+		Quantity:                1,
+		UnitPrice:               snapshot.UnitPrice,
+		Subtotal:                snapshot.Subtotal,
+		ShippingTotal:           snapshot.ShippingTotal,
+		CommissionPercent:       snapshot.CommissionPercent,
+		CommissionAmount:        snapshot.CommissionAmount,
+		EscrowAmount:            snapshot.EscrowAmount,
+		ServiceFeeAmount:        snapshot.ServiceFeeAmount,
+		TotalPayableAmount:      snapshot.TotalPayableAmount,
+		DiscountAmount:          snapshot.DiscountAmount,
+		DiscountedProductAmount: snapshot.DiscountedProductAmount,
+		ShippingSetupID:         shippingSetupID,
+		ShippingSetupName:       snapshot.ShippingSetupName,
+		ShippingTransportType:   snapshot.ShippingTransportType,
+		AddressID:               buyerAddressID,
+		AddressSnapshot:         []byte("{}"),
+		ShippingQuoteID:         snapshot.ShippingQuoteID,
+		ChatID:                  snapshot.ChatID,
+		ExpiresAt:               time.Now().Add(time.Hour),
+	}}
 
 	methodCode := "bank_transfer"
 	recipientName := "Budi Penerima"

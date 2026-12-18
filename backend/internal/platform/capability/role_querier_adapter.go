@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/hishumi/backend/internal/commerce/seller"
 	"github.com/hishumi/backend/pkg/db"
 )
 
@@ -107,7 +108,8 @@ func (a *UserStateQuerierAdapter) GetUserState(ctx context.Context, userID uuid.
 	// seller profile exists AND in-window active subscription. A subscription
 	// without a saved profile, or an inactive account, MUST NOT yield market
 	// authority — identical to RequireSellerMiddleware enforcement.
-	if CanonicalMarketAuthorityVerdict(
+	if seller.SellerAuthorityVerdict(
+		seller.ActionMarketEntry,
 		accountStatus == "active",
 		hasSellerProfile,
 		subscriptionStatus != "",

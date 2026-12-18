@@ -52,20 +52,19 @@ type ProductCreator interface {
 // locked by these reads, so the guarantee is same-transaction/session
 // evaluation (no cross-connection skew), not same-snapshot atomicity.
 //
-//   - HasActiveSellerCapabilityTx: full predicate (account + profile +
-//     subscription window). Used at market-entry boundaries: Create (=publish),
-//     Relist (republish), and scheduled→active activation.
-//   - HasSellerAccountAuthorityTx: subscription-exempt predicate (account +
-//     profile only). Used ONLY by PlaceBid on an already-active auction, per
-//     Owner decision WS-AUCTION Q1 Option B: subscription expiry must not stop
-//     a running auction, but suspended/banned/removed accounts and missing
-//     profiles still deny.
+//   - HasActiveSellerCapabilityTx: canonical market-entry action
+//     (account + profile + in-window subscription). Used at market-entry
+//     boundaries: Create (=publish), Relist (republish), and scheduled→active
+//     activation.
+//   - HasSellerActiveAuctionAuthorityTx: canonical active-auction continuation
+//     action (account + profile; subscription and Commerce Restriction are not
+//     inputs). Used ONLY by PlaceBid on an already-active auction.
 //
 // Implemented by *auth.RoleCheckerDB. Defined at the consumer boundary so the
 // service depends on the narrow contract it actually needs.
 type AuctionAuthorityChecker interface {
 	HasActiveSellerCapabilityTx(ctx context.Context, tx db.Tx, sellerID uuid.UUID) (bool, error)
-	HasSellerAccountAuthorityTx(ctx context.Context, tx db.Tx, sellerID uuid.UUID) (bool, error)
+	HasSellerActiveAuctionAuthorityTx(ctx context.Context, tx db.Tx, sellerID uuid.UUID) (bool, error)
 }
 
 // AuctionService handles auction state transitions and operations.
@@ -83,7 +82,7 @@ type AuctionAuthorityChecker interface {
 //   - Relist (republish): the identical gate, no exceptions
 //   - Activation: the identical gate; expired sellers lapse instead of going live
 //   - PlaceBid (active-only, Owner final decisions 1-3 / Option A):
-//     subscription-exempt account gate (HasSellerAccountAuthorityTx with the
+//     subscription-exempt account gate (HasSellerActiveAuctionAuthorityTx with the
 //     caller's tx). Subscription expiry and seller commerce restriction never
 //     reject a bid on a live auction; suspended/banned/removed accounts and
 //     missing profiles still deny. Bidder account, bidder restriction, and KYC
@@ -265,9 +264,11 @@ func (s *AuctionService) SetShippingQuoteInvalidator(invalidator ShippingQuoteIn
 // requireSellerNotRestricted checks whether the given seller has an active
 // commerce restriction. Must be called inside the same transaction as the
 // commerce mutation. Returns auth.ErrCommerceRestricted when restricted.
+// Fail-closed: an unwired restriction authority denies every restricted-path
+// operation instead of silently skipping the check.
 func (s *AuctionService) requireSellerNotRestricted(ctx context.Context, tx db.Tx, sellerID uuid.UUID) error {
 	if s.commerceGovRepo == nil {
-		return nil // repo not wired — fail-open for backward compat
+		return fmt.Errorf("commerce restriction authority not configured")
 	}
 	restricted, _, err := commercegov.IsUserRestricted(ctx, tx, s.commerceGovRepo, sellerID)
 	if err != nil {
@@ -279,26 +280,24 @@ func (s *AuctionService) requireSellerNotRestricted(ctx context.Context, tx db.T
 	return nil
 }
 
-// requireSellerBidAuthorityTx is the Q1 seller gate for bids on an
-// already-ACTIVE auction (Owner final decisions 1-3, Option A).
-// Subscription expiry AND seller commerce restriction never reject a bid:
-// the run continues to end_at and the winner still settles. Restriction keeps
+// requireSellerBidAuthorityTx is the canonical active-auction continuation
+// gate for bids on an already-ACTIVE auction.
+// Subscription expiry AND seller commerce restriction never reject a bid: the
+// run continues to end_at and the winner still settles. Restriction keeps
 // biting at market-entry (Create, Relist, activation) and through the
 // settlement-violation machinery — never by freezing a live run.
 //
 // What still denies, evaluated with the caller's tx (same transaction and
-// session as the bid mutation; PostgreSQL READ COMMITTED gives each statement
-// its own snapshot — no authority-row locks are held to commit):
+// session as the bid mutation):
 //   - seller account not active (suspended/banned/removed) or seller profile
 //     missing → auth.ErrMarketAuthorityRequired,
 //   - transport failure → wrapped error (fail closed: no bid on an
 //     unverifiable seller).
 //
 // Bidder-side gates (bidder account, bidder restriction, KYC) run separately
-// in PlaceBid and are unchanged. There is no pool-based read and no silent
-// bypass on this path.
+// in PlaceBid and are unchanged.
 func (s *AuctionService) requireSellerBidAuthorityTx(ctx context.Context, tx db.Tx, sellerID uuid.UUID) error {
-	hasAccountAuthority, err := s.roleChecker.HasSellerAccountAuthorityTx(ctx, tx, sellerID)
+	hasAccountAuthority, err := s.roleChecker.HasSellerActiveAuctionAuthorityTx(ctx, tx, sellerID)
 	if err != nil {
 		return fmt.Errorf("failed to verify seller account authority: %w", err)
 	}
@@ -311,9 +310,10 @@ func (s *AuctionService) requireSellerBidAuthorityTx(ctx context.Context, tx db.
 // requireUserNotRestricted checks whether the given user has an active
 // commerce restriction. Used for bidder/buyer restriction checks.
 // Must be called inside the same transaction as the commerce mutation.
+// Fail-closed when the restriction authority is not wired.
 func (s *AuctionService) requireUserNotRestricted(ctx context.Context, tx db.Tx, userID uuid.UUID) error {
 	if s.commerceGovRepo == nil {
-		return nil // repo not wired — fail-open for backward compat
+		return fmt.Errorf("commerce restriction authority not configured")
 	}
 	restricted, _, err := commercegov.IsUserRestricted(ctx, tx, s.commerceGovRepo, userID)
 	if err != nil {
@@ -1928,6 +1928,40 @@ func (s *AuctionService) ActivateScheduledAuction(
 	)
 
 	return nil
+}
+
+// LapseScheduledAuctionsForSellerTx is the Commerce/Auction application
+// authority for the seller-subscription lapse outcome: every still-scheduled
+// auction of the seller transitions scheduled → lapsed through the entity
+// state machine. Running auctions and For Sale surfaces are deliberately not
+// touched. Idempotent because only `scheduled` rows are selected/locked.
+//
+// No outbox event is emitted: this is not a seller/admin cancellation and the
+// seller already receives the canonical seller.subscription.expired
+// notification. Workers must call this method instead of writing auctions.
+func (s *AuctionService) LapseScheduledAuctionsForSellerTx(
+	ctx context.Context,
+	tx db.Tx,
+	sellerID uuid.UUID,
+) (int64, error) {
+	if sellerID == uuid.Nil {
+		return 0, nil
+	}
+	auctions, err := s.auctionRepo.ListScheduledBySellerForUpdate(ctx, tx, sellerID)
+	if err != nil {
+		return 0, err
+	}
+	var lapsed int64
+	for _, auction := range auctions {
+		if err := auction.Lapse(); err != nil {
+			return 0, fmt.Errorf("lapse scheduled auction %s: %w", auction.ID, err)
+		}
+		if err := s.auctionRepo.UpdateTx(ctx, tx, auction); err != nil {
+			return 0, err
+		}
+		lapsed++
+	}
+	return lapsed, nil
 }
 
 // CancelForModeration cancels an auction under governance enforcement authority.

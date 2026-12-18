@@ -18,20 +18,20 @@ import (
 	"github.com/google/uuid"
 	auctionEntity "github.com/hishumi/backend/internal/commerce/auction/entity"
 	auctionRepoImpl "github.com/hishumi/backend/internal/commerce/auction/infrastructure/repository"
+	forsaleentity "github.com/hishumi/backend/internal/commerce/forsale/entity"
 	forSaleRepoImpl "github.com/hishumi/backend/internal/commerce/forsale/infrastructure/repository"
 	forSalerepo "github.com/hishumi/backend/internal/commerce/forsale/repository"
-	forsaleentity "github.com/hishumi/backend/internal/commerce/forsale/entity"
 	"github.com/hishumi/backend/internal/commerce/governance/commercegov"
 	"github.com/hishumi/backend/internal/commerce/order/entity"
 	orderRepoImpl "github.com/hishumi/backend/internal/commerce/order/infrastructure/repository"
 	orderrepository "github.com/hishumi/backend/internal/commerce/order/repository"
+	commerceshared "github.com/hishumi/backend/internal/commerce/shared"
 	escrowApp "github.com/hishumi/backend/internal/core/escrow/application"
 	supportRepoImpl "github.com/hishumi/backend/internal/governance/support/infrastructure/repository"
 	supportrepo "github.com/hishumi/backend/internal/governance/support/repository"
-	"github.com/hishumi/backend/internal/identity/auth"
 	addressRepo "github.com/hishumi/backend/internal/identity/address/repository"
+	"github.com/hishumi/backend/internal/identity/auth"
 	paymentRepo "github.com/hishumi/backend/internal/integration/payment/infrastructure/repository"
-	commerceshared "github.com/hishumi/backend/internal/commerce/shared"
 	"github.com/hishumi/backend/internal/platform/events"
 	idempotencyRepo "github.com/hishumi/backend/internal/platform/idempotency/repository"
 	outboxRepo "github.com/hishumi/backend/internal/platform/outbox/infrastructure/repository"
@@ -538,11 +538,11 @@ func (s *OrderCompletionService) complete(
 			return fmt.Errorf("buyer cannot complete order: %w", err)
 		}
 
-		// CRITICAL: Also check seller status
-		// If seller is banned, system should handle completion, not buyer
+		// seller account security: non-active seller requires system/resolution
+		// intervention, never buyer completion as a security bypass.
 		sellerStatus, err := s.accountStatusChecker.GetStatus(ctx, order.SellerID)
-		if err == nil && sellerStatus == "banned" {
-			return fmt.Errorf("cannot complete order: seller is banned, system must handle completion")
+		if err == nil && sellerStatus != "active" {
+			return fmt.Errorf("cannot complete order: seller account is not active, system must handle completion")
 		}
 	}
 

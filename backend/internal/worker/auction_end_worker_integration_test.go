@@ -52,7 +52,7 @@ func (auctionEndRoleCheckerStub) HasActiveSellerCapability(context.Context, uuid
 func (auctionEndRoleCheckerStub) HasActiveSellerCapabilityTx(_ context.Context, _ db.Tx, _ uuid.UUID) (bool, error) {
 	return true, nil
 }
-func (auctionEndRoleCheckerStub) HasSellerAccountAuthorityTx(_ context.Context, _ db.Tx, _ uuid.UUID) (bool, error) {
+func (auctionEndRoleCheckerStub) HasSellerActiveAuctionAuthorityTx(_ context.Context, _ db.Tx, _ uuid.UUID) (bool, error) {
 	return true, nil
 }
 

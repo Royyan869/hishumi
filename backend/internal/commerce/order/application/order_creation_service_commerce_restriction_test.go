@@ -75,16 +75,17 @@ func TestRequireBuyerNotRestricted_UnrestrictedBuyer_AllowsCheckout(t *testing.T
 	assert.NoError(t, err, "unrestricted buyer should be allowed")
 }
 
-// TestRequireBuyerNotRestricted_NilRepo_FailOpen proves that when the
-// commerceGovRepo is nil (not wired), the check fails open for backward
-// compatibility.
-func TestRequireBuyerNotRestricted_NilRepo_FailOpen(t *testing.T) {
+// TestRequireBuyerNotRestricted_NilRepo_FailClosed proves a missing
+// restriction authority denies checkout rather than failing open.
+func TestRequireBuyerNotRestricted_NilRepo_FailClosed(t *testing.T) {
 	svc := &OrderCreationService{
 		commerceGovRepo: nil,
 	}
 
 	err := svc.requireBuyerNotRestricted(context.Background(), nil, uuid.New())
-	assert.NoError(t, err, "nil repo should fail-open")
+	require.Error(t, err, "nil restriction authority must fail closed")
+	assert.NotErrorIs(t, err, auth.ErrCommerceRestricted)
+	assert.Contains(t, err.Error(), "commerce restriction authority not configured")
 }
 
 // checkoutActorResolverStub returns an actor that satisfies CanCheckout so the

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/hishumi/backend/internal/commerce/forsale/entity"
 	for_saleRepo "github.com/hishumi/backend/internal/commerce/forsale/repository"
 	"github.com/hishumi/backend/internal/commerce/governance/commercegov"
@@ -26,6 +25,7 @@ import (
 	outboxRepo "github.com/hishumi/backend/internal/platform/outbox/infrastructure/repository"
 	"github.com/hishumi/backend/pkg/db"
 	"github.com/hishumi/backend/pkg/money"
+	"github.com/jackc/pgx/v5"
 )
 
 // ErrSellerOriginNotConfigured is returned when a seller publishes without a
@@ -145,9 +145,10 @@ func (s *ForSaleService) injectCreateFailure(stage string) error {
 // requireSellerNotRestricted checks whether the given seller has an active
 // commerce restriction. Must be called inside the same transaction as the
 // commerce mutation. Returns auth.ErrCommerceRestricted when restricted.
+// Fail-closed: an unwired restriction authority denies access.
 func (s *ForSaleService) requireSellerNotRestricted(ctx context.Context, tx db.Tx, sellerID uuid.UUID) error {
 	if s.commerceGovRepo == nil {
-		return nil // repo not wired — fail-open for backward compat
+		return fmt.Errorf("commerce restriction authority not configured")
 	}
 	restricted, _, err := commercegov.IsUserRestricted(ctx, tx, s.commerceGovRepo, sellerID)
 	if err != nil {
@@ -617,13 +618,16 @@ func (s *ForSaleService) Relist(
 	if forSale.SellerID != input.SellerID {
 		return nil, ErrForSalePublishForbidden
 	}
-	if err := forSale.MarkRelisted(); err != nil {
-		return nil, err
-	}
+	// Market-entry gates run before any entity transition so a denied relist
+	// leaves the withdrawn listing untouched (no in-memory or persistence
+	// mutation before authority is proven).
 	if err := s.requireSellerNotRestricted(ctx, tx, input.SellerID); err != nil {
 		return nil, err
 	}
 	if err := s.CheckMarketAuthorityForForSaleTx(ctx, tx, input.SellerID); err != nil {
+		return nil, err
+	}
+	if err := forSale.MarkRelisted(); err != nil {
 		return nil, err
 	}
 	if err := s.repo.UpdateStatus(ctx, tx, forSale); err != nil {

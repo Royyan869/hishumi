@@ -124,7 +124,7 @@ func TestUpdateSeller_RejectsActive(t *testing.T) {
 	productID := uuid.New()
 	repo := &fakeForSaleRepository{current: newForSaleForUpdateSeller(sellerID, forSaleID, productID, entity.ForSaleStatusActive)}
 	prodRepo := &fakeProductRepoForUpdateSeller{}
-	svc := &ForSaleService{repo: repo, productRepo: prodRepo}
+	svc := &ForSaleService{repo: repo, productRepo: prodRepo, commerceGovRepo: &forSaleCommerceRestrictionRepo{restricted: false}}
 	title := "hacked"
 	_, err := svc.UpdateSeller(context.Background(), nil, UpdateSellerInput{
 		ForSaleID: forSaleID,
@@ -143,7 +143,7 @@ func TestUpdateSeller_RejectsSold(t *testing.T) {
 	productID := uuid.New()
 	repo := &fakeForSaleRepository{current: newForSaleForUpdateSeller(sellerID, forSaleID, productID, entity.ForSaleStatusSold)}
 	prodRepo := &fakeProductRepoForUpdateSeller{}
-	svc := &ForSaleService{repo: repo, productRepo: prodRepo}
+	svc := &ForSaleService{repo: repo, productRepo: prodRepo, commerceGovRepo: &forSaleCommerceRestrictionRepo{restricted: false}}
 	title := "hacked"
 	_, err := svc.UpdateSeller(context.Background(), nil, UpdateSellerInput{
 		ForSaleID: forSaleID,
@@ -161,7 +161,7 @@ func TestUpdateSeller_RejectsWithdrawn(t *testing.T) {
 	productID := uuid.New()
 	repo := &fakeForSaleRepository{current: newForSaleForUpdateSeller(sellerID, forSaleID, productID, entity.ForSaleStatusWithdrawn)}
 	prodRepo := &fakeProductRepoForUpdateSeller{}
-	svc := &ForSaleService{repo: repo, productRepo: prodRepo}
+	svc := &ForSaleService{repo: repo, productRepo: prodRepo, commerceGovRepo: &forSaleCommerceRestrictionRepo{restricted: false}}
 	title := "hacked"
 	_, err := svc.UpdateSeller(context.Background(), nil, UpdateSellerInput{
 		ForSaleID: forSaleID,

@@ -61,12 +61,13 @@ func (fakeProductCreator) ListActiveVarieties(_ context.Context, _ db.Tx) ([]pro
 func newAuctionServiceForCreateTiming() *AuctionService {
 	optID := uuid.New()
 	return &AuctionService{
-		accountStatus: noopAccountStatusChecker{},
-		auctionRepo:   &auctionRepo.AuctionRepository{},
-		outboxRepo:    &outboxRepo.OutboxRepository{},
-		configService: &platformconfigApp.ConfigService{},
-		roleChecker:   noopRoleChecker{},
-		ownership:     auth.NewOwnershipValidator(),
+		accountStatus:   noopAccountStatusChecker{},
+		auctionRepo:     &auctionRepo.AuctionRepository{},
+		outboxRepo:      &outboxRepo.OutboxRepository{},
+		configService:   &platformconfigApp.ConfigService{},
+		roleChecker:     noopRoleChecker{},
+		commerceGovRepo: &auctionCommerceRestrictionRepo{restricted: false},
+		ownership:       auth.NewOwnershipValidator(),
 		productShippingRepo: &scheduleStubProductShippingRepo{
 			options: []*shippingEntity.ShippingSetup{{ID: optID}},
 		},

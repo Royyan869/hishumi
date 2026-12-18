@@ -14,6 +14,7 @@ import (
 	auctioninfra "github.com/hishumi/backend/internal/commerce/auction/infrastructure/repository"
 	fpsentity "github.com/hishumi/backend/internal/commerce/forsale/entity"
 	fpsinfra "github.com/hishumi/backend/internal/commerce/forsale/infrastructure/repository"
+	commercegovrepo "github.com/hishumi/backend/internal/commerce/governance/commercegov/infrastructure/repository"
 	orderApp "github.com/hishumi/backend/internal/commerce/order/application"
 	orderentity "github.com/hishumi/backend/internal/commerce/order/entity"
 	orderinfra "github.com/hishumi/backend/internal/commerce/order/infrastructure/repository"
@@ -25,6 +26,7 @@ import (
 	shippingquoteRepo "github.com/hishumi/backend/internal/commerce/shipping/quote/infrastructure/repository"
 	capabilityEntity "github.com/hishumi/backend/internal/platform/capability/entity"
 	outboxinfra "github.com/hishumi/backend/internal/platform/outbox/infrastructure/repository"
+	pricingtokenRepo "github.com/hishumi/backend/internal/pricing/token/infrastructure/repository"
 	socialRepo "github.com/hishumi/backend/internal/social/graph/infrastructure/repository"
 	"github.com/hishumi/backend/pkg/db"
 	"github.com/hishumi/backend/pkg/money"
@@ -58,6 +60,9 @@ type stage5RoleChecker struct{}
 
 func (stage5RoleChecker) IsAdmin(context.Context, uuid.UUID) (bool, error) { return false, nil }
 func (stage5RoleChecker) HasActiveSellerCapability(context.Context, uuid.UUID) (bool, error) {
+	return true, nil
+}
+func (stage5RoleChecker) HasActiveSellerCapabilityTx(context.Context, db.Tx, uuid.UUID) (bool, error) {
 	return true, nil
 }
 func (stage5RoleChecker) IsSeller(context.Context, uuid.UUID) (bool, error) { return true, nil }
@@ -115,7 +120,11 @@ func newStage5OrderService() *orderApp.OrderCreationService {
 	// them. No blocks exist in these fixtures, so behavior is unchanged; the
 	// dedicated block-convergence tests prove denial with real user_blocks rows.
 	svc.SetBlockGuard(socialRepo.NewSocialRepository())
+	svc.SetCommerceGovRepository(commercegovrepo.NewRepository())
 	svc.SetWinningBidLookup(auctioninfra.NewAuctionBidRepository())
+	svc.SetAuctionObligationRepository(auctioninfra.NewAuctionRepository())
+	svc.SetPricingTokenLookup(pricingtokenRepo.NewPricingTokenRepository())
+	svc.SetProfileContactResolver(rateProfileContactResolver{})
 	return svc
 }
 
@@ -196,6 +205,46 @@ func stage5Shipping(t *testing.T, ctx context.Context, tdb *testdb.TestDB, selle
 
 func stage5PricingToken(t *testing.T, ctx context.Context, tdb *testdb.TestDB, snapshot *orderApp.PricingSnapshot, buyerID, addressID, optionID uuid.UUID) {
 	t.Helper()
+	stage5InsertPricingToken(t, ctx, tdb, snapshot, buyerID, addressID, optionID, nil, nil, nil, nil)
+}
+
+func stage5AuctionPricingToken(
+	t *testing.T,
+	ctx context.Context,
+	tdb *testdb.TestDB,
+	snapshot *orderApp.PricingSnapshot,
+	buyerID, productID, auctionID, addressID, optionID uuid.UUID,
+) {
+	t.Helper()
+	sourceType := "auction"
+	stage5InsertPricingToken(t, ctx, tdb, snapshot, buyerID, addressID, optionID, &productID, &sourceType, &auctionID, &auctionID)
+}
+
+func stage5InsertPricingToken(
+	t *testing.T,
+	ctx context.Context,
+	tdb *testdb.TestDB,
+	snapshot *orderApp.PricingSnapshot,
+	buyerID, addressID, optionID uuid.UUID,
+	productID *uuid.UUID,
+	sourceType *string,
+	sourceID *uuid.UUID,
+	auctionID *uuid.UUID,
+) {
+	t.Helper()
+	var productArg, sourceTypeArg, sourceIDArg, auctionIDArg any
+	if productID != nil {
+		productArg = *productID
+	}
+	if sourceType != nil {
+		sourceTypeArg = *sourceType
+	}
+	if sourceID != nil {
+		sourceIDArg = *sourceID
+	}
+	if auctionID != nil {
+		auctionIDArg = *auctionID
+	}
 	require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
 		_, err := tx.Exec(ctx, `
 			INSERT INTO pricing_tokens (
@@ -203,14 +252,16 @@ func stage5PricingToken(t *testing.T, ctx context.Context, tdb *testdb.TestDB, s
 				commission_percent, commission_amount, escrow_amount,
 				discount_amount, shipping_option_id, shipping_option_name, shipping_transport_type,
 				address_id, address_snapshot, discounted_product_amount,
-				is_used, expires_at, service_fee_amount, total_payable_amount, created_at, updated_at
+				is_used, expires_at, service_fee_amount, total_payable_amount, created_at, updated_at,
+				product_id, source_type, source_id, auction_id
 			)
 			VALUES (
 				$1, $2, 1, $3, $4, $5,
 				$6, $7, $8,
 				0, $9, $10, $11,
 				$12, '{}', $13,
-				false, NOW() + INTERVAL '1 hour', $14, $15, NOW(), NOW()
+				false, NOW() + INTERVAL '1 hour', $14, $15, NOW(), NOW(),
+				$16, $17, $18, $19
 			)
 		`,
 			snapshot.TokenID, buyerID,
@@ -219,6 +270,7 @@ func stage5PricingToken(t *testing.T, ctx context.Context, tdb *testdb.TestDB, s
 			optionID, snapshot.ShippingSetupName, snapshot.ShippingTransportType,
 			addressID, snapshot.DiscountedProductAmount,
 			snapshot.ServiceFeeAmount.Int64(), snapshot.TotalPayableAmount.Int64(),
+			productArg, sourceTypeArg, sourceIDArg, auctionIDArg,
 		)
 		return err
 	}))
@@ -433,23 +485,20 @@ func TestOrderItemProductIdentity_Convergence_RuntimeProof(t *testing.T) {
 	// --- 3/8. auction order (fresh product) ---
 	product3 := createProduct("P3")
 	option3 := stage5Shipping(t, ctx, tdb, sellerID, product3)
-	auction3ID := stage5Auction(t, ctx, tdb, product3, sellerID)
+	auction3ID := stage5BidWinAuction(t, ctx, tdb, product3, sellerID, buyerID, 500_000)
 	auctionSnapshot3 := stage5Snapshot(uuid.New(), 500_000)
-	stage5PricingToken(t, ctx, tdb, auctionSnapshot3, buyerID, buyerAddressID, option3)
+	stage5AuctionPricingToken(t, ctx, tdb, auctionSnapshot3, buyerID, product3, auction3ID, buyerAddressID, option3)
 	var auctionOrderID uuid.UUID
 	require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
 		order, err := svc.CreateFromAuction(ctx, tx, orderApp.CreateFromAuctionInput{
-			AuctionID:             auction3ID,
-			AuctionSellerID:       sellerID,
-			ProductID:             product3,
-			BuyerID:               buyerID,
-			WinningBid:            500_000,
-			AddressID:             buyerAddressID,
-			ShippingSetupID:       option3,
-			AuctionSettlementType: orderentity.AuctionSettlementBidWin,
-			PricingSnapshot:       auctionSnapshot3,
-			RecipientName:         orderRecipientName(),
-			RecipientPhone:        orderRecipientPhone(),
+			AuctionID:       auction3ID,
+			ProductID:       product3,
+			BuyerID:         buyerID,
+			AddressID:       buyerAddressID,
+			ShippingSetupID: option3,
+			PricingSnapshot: auctionSnapshot3,
+			RecipientName:   orderRecipientName(),
+			RecipientPhone:  orderRecipientPhone(),
 		})
 		if err != nil {
 			return err
@@ -466,23 +515,20 @@ func TestOrderItemProductIdentity_Convergence_RuntimeProof(t *testing.T) {
 	// --- 4. auction on a fresh product ---
 	product4 := createProduct("P4")
 	option4 := stage5Shipping(t, ctx, tdb, sellerID, product4)
-	reuseAuctionID := stage5Auction(t, ctx, tdb, product4, sellerID)
+	reuseAuctionID := stage5BidWinAuction(t, ctx, tdb, product4, sellerID, buyerID, 400_000)
 	reuseSnapshot := stage5Snapshot(uuid.New(), 400_000)
-	stage5PricingToken(t, ctx, tdb, reuseSnapshot, buyerID, buyerAddressID, option4)
+	stage5AuctionPricingToken(t, ctx, tdb, reuseSnapshot, buyerID, product4, reuseAuctionID, buyerAddressID, option4)
 	var reuseAuctionOrderID uuid.UUID
 	require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
 		order, err := svc.CreateFromAuction(ctx, tx, orderApp.CreateFromAuctionInput{
-			AuctionID:             reuseAuctionID,
-			AuctionSellerID:       sellerID,
-			ProductID:             product4,
-			BuyerID:               buyerID,
-			WinningBid:            400_000,
-			AddressID:             buyerAddressID,
-			ShippingSetupID:       option4,
-			AuctionSettlementType: orderentity.AuctionSettlementBidWin,
-			PricingSnapshot:       reuseSnapshot,
-			RecipientName:         orderRecipientName(),
-			RecipientPhone:        orderRecipientPhone(),
+			AuctionID:       reuseAuctionID,
+			ProductID:       product4,
+			BuyerID:         buyerID,
+			AddressID:       buyerAddressID,
+			ShippingSetupID: option4,
+			PricingSnapshot: reuseSnapshot,
+			RecipientName:   orderRecipientName(),
+			RecipientPhone:  orderRecipientPhone(),
 		})
 		if err != nil {
 			return err
@@ -521,6 +567,45 @@ func stage5Auction(t *testing.T, ctx context.Context, tdb *testdb.TestDB, produc
 	require.NoError(t, auction.Activate())
 	require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
 		return auctioninfra.NewAuctionRepository().CreateTx(ctx, tx, auction)
+	}))
+	return auction.ID
+}
+
+func stage5BidWinAuction(
+	t *testing.T, ctx context.Context, tdb *testdb.TestDB,
+	productID, sellerID, winnerID uuid.UUID, winningBid int64,
+) uuid.UUID {
+	t.Helper()
+	auction := auctionentity.NewScheduled(
+		sellerID, productID, 50_000, 5_000, nil,
+		time.Now().Add(-2*time.Hour), time.Now().Add(-time.Hour),
+	)
+	require.NoError(t, auction.Activate())
+	require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
+		return auctioninfra.NewAuctionRepository().CreateTx(ctx, tx, auction)
+	}))
+	require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
+		_, err := tx.Exec(ctx, `
+			UPDATE auctions
+			SET status = 'waiting_settlement',
+			    current_winner_id = $2,
+			    current_bid = $3,
+			    settlement_method = 'bid_win',
+			    end_at = NOW() - INTERVAL '1 hour',
+			    updated_at = NOW()
+			WHERE id = $1
+		`, auction.ID, winnerID, winningBid)
+		return err
+	}))
+	require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
+		return auctioninfra.NewAuctionBidRepository().CreateTx(ctx, tx, &auctionentity.AuctionBid{
+			ID:             uuid.New(),
+			AuctionID:      auction.ID,
+			BidderID:       winnerID,
+			Amount:         winningBid,
+			IdempotencyKey: uuid.NewString(),
+			CreatedAt:      time.Now(),
+		})
 	}))
 	return auction.ID
 }

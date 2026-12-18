@@ -70,6 +70,7 @@ func newPublishService(seller uuid.UUID, checker *txRecordingChecker, repo *stub
 		repo:             repo,
 		roleChecker:      checker,
 		creationResolver: NewCreationContextResolver(nil),
+		commerceGovRepo:  &forSaleCommerceRestrictionRepo{restricted: false},
 	}
 }
 
@@ -116,6 +117,7 @@ func TestMarketAuthorityTx_CreateDeniedInsideTx(t *testing.T) {
 	svc := &ForSaleService{
 		roleChecker:      checker,
 		creationResolver: NewCreationContextResolver(nil),
+		commerceGovRepo:  &forSaleCommerceRestrictionRepo{restricted: false},
 	}
 	tx := &mockTx{accountStatus: "active", deletedAt: nil, emailAt: &now, hasProfile: true}
 

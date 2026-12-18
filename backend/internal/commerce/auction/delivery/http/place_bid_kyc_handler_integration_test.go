@@ -24,6 +24,7 @@ import (
 	"go.uber.org/zap"
 
 	auctionApp "github.com/hishumi/backend/internal/commerce/auction/application"
+	commercegovrepo "github.com/hishumi/backend/internal/commerce/governance/commercegov/infrastructure/repository"
 	"github.com/hishumi/backend/internal/platform/response"
 	socialRepo "github.com/hishumi/backend/internal/social/graph/infrastructure/repository"
 	"github.com/hishumi/backend/pkg/db"
@@ -49,7 +50,7 @@ type kycDenyingRoleChecker struct{}
 func (kycDenyingRoleChecker) HasActiveSellerCapabilityTx(context.Context, db.Tx, uuid.UUID) (bool, error) {
 	return true, nil
 }
-func (kycDenyingRoleChecker) HasSellerAccountAuthorityTx(context.Context, db.Tx, uuid.UUID) (bool, error) {
+func (kycDenyingRoleChecker) HasSellerActiveAuctionAuthorityTx(context.Context, db.Tx, uuid.UUID) (bool, error) {
 	return true, nil
 }
 
@@ -95,6 +96,7 @@ func TestPlaceBidHandler_KYCDenial_Is403KYCRequired(t *testing.T) {
 	// BLOCK ENFORCEMENT: canonical authority, exactly as production wires it
 	// (no blocks in this fixture, so the KYC gate remains the denial under test).
 	outboxSvc.SetBlockGuard(socialRepo.NewSocialRepository())
+	outboxSvc.SetCommerceGovRepository(commercegovrepo.NewRepository())
 	h := NewAuctionHandler(outboxSvc, nil, nil, database, zap.NewNop(), nil)
 
 	// Rp1.500.000 crosses the Rp1.000.000 lifetime threshold, so the

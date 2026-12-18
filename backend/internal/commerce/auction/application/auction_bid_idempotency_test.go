@@ -90,13 +90,14 @@ var _ db.Tx = (*idempotencySpyTx)(nil)
 
 func newMinimalAuctionService() *AuctionService {
 	return &AuctionService{
-		accountStatus: noopAccountStatusChecker{},
-		auctionRepo:   &auctionRepo.AuctionRepository{},
-		bidRepo:       &auctionRepo.AuctionBidRepository{},
-		outboxRepo:    &outboxRepo.OutboxRepository{},
-		configService: &platformconfigApp.ConfigService{},
-		roleChecker:   noopRoleChecker{},
-		log:           zap.NewNop(),
+		accountStatus:   noopAccountStatusChecker{},
+		auctionRepo:     &auctionRepo.AuctionRepository{},
+		bidRepo:         &auctionRepo.AuctionBidRepository{},
+		outboxRepo:      &outboxRepo.OutboxRepository{},
+		configService:   &platformconfigApp.ConfigService{},
+		roleChecker:     noopRoleChecker{},
+		commerceGovRepo: &auctionCommerceRestrictionRepo{restricted: false},
+		log:             zap.NewNop(),
 	}
 }
 

@@ -99,6 +99,7 @@ func checkoutHTTPAddress(
 type checkoutHTTPFixture struct {
 	ctx            context.Context
 	tdb            *testdb.TestDB
+	deps           *serverboot.Dependencies
 	router         *gin.Engine
 	pricingSvc     *pricingtokenApp.PricingTokenService
 	sellerID       uuid.UUID
@@ -186,6 +187,7 @@ func newCheckoutHTTPFixture(t *testing.T) *checkoutHTTPFixture {
 	return &checkoutHTTPFixture{
 		ctx:            ctx,
 		tdb:            tdb,
+		deps:           deps,
 		router:         router,
 		pricingSvc:     pricingSvc,
 		sellerID:       sellerID,
@@ -616,6 +618,7 @@ func TestCheckoutHTTP_BidWinNeedsNoPreOrderQuote(t *testing.T) {
 	auctionID := sqSeedWaitingSettlementAuction(
 		t, f.ctx, f.tdb, f.sellerID, auctionProduct, f.buyerID, winningBid,
 	)
+	sqSeedWinningBid(t, f.ctx, f.tdb, auctionID, f.buyerID, winningBid)
 	optionID := stage5Shipping(t, f.ctx, f.tdb, f.sellerID, auctionProduct)
 	token, escrow := f.newAuctionToken(t, f.buyerID, f.addressID, auctionID, optionID)
 

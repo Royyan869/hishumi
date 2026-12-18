@@ -153,7 +153,7 @@ func (r auctionRoleCheckerStub) HasActiveSellerCapabilityTx(_ context.Context, t
 	}
 	return r.hasCapability, r.err
 }
-func (r auctionRoleCheckerStub) HasSellerAccountAuthorityTx(_ context.Context, tx db.Tx, _ uuid.UUID) (bool, error) {
+func (r auctionRoleCheckerStub) HasSellerActiveAuctionAuthorityTx(_ context.Context, tx db.Tx, _ uuid.UUID) (bool, error) {
 	if r.accountTxCalls != nil {
 		*r.accountTxCalls++
 	}

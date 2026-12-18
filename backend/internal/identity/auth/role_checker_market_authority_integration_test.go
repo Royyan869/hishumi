@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/hishumi/backend/pkg/db"
 	"github.com/hishumi/backend/pkg/testdb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -103,6 +104,73 @@ func TestRoleCheckerDB_HasActiveSellerCapability_CanonicalMatrix(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
+}
+
+// Negative contract: SystemCallerID is attribution, never seller authority.
+// The DB adapter must deny it through the same canonical facts as any seller.
+func TestRoleCheckerDB_SellerAuthority_SystemCallerDenied(t *testing.T) {
+	tdb, cleanup := testdb.SetupDB(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	checker := newRoleCheckerWithPool(tdb.Pool())
+
+	got, err := checker.HasActiveSellerCapability(ctx, SystemCallerID)
+	require.NoError(t, err)
+	assert.False(t, got, "system caller must not bypass seller authority")
+
+	require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
+		market, err := checker.HasActiveSellerCapabilityTx(ctx, tx, SystemCallerID)
+		require.NoError(t, err)
+		assert.False(t, market)
+
+		continuation, err := checker.HasSellerActiveAuctionAuthorityTx(ctx, tx, SystemCallerID)
+		require.NoError(t, err)
+		assert.False(t, continuation)
+		return nil
+	}))
+}
+
+// The two canonical actions share account/profile security while differing
+// only on the subscription requirement: expired subscription denies market
+// entry but still allows active-auction continuation; suspended account denies
+// both.
+func TestRoleCheckerDB_ActiveAuctionContinuationAndMarketEntry(t *testing.T) {
+	tdb, cleanup := testdb.SetupDB(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	checker := newRoleCheckerWithPool(tdb.Pool())
+
+	expiredSeller := insertUser(t, ctx, tdb, "active", false)
+	insertSellerProfile(t, ctx, tdb, expiredSeller)
+	insertSellerSubscription(t, ctx, tdb, expiredSeller, "expired")
+
+	require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
+		market, err := checker.HasActiveSellerCapabilityTx(ctx, tx, expiredSeller)
+		require.NoError(t, err)
+		assert.False(t, market, "expired subscription must deny market entry")
+
+		continuation, err := checker.HasSellerActiveAuctionAuthorityTx(ctx, tx, expiredSeller)
+		require.NoError(t, err)
+		assert.True(t, continuation, "expired subscription alone must allow active-auction continuation")
+		return nil
+	}))
+
+	suspendedSeller := insertUser(t, ctx, tdb, "suspended", false)
+	insertSellerProfile(t, ctx, tdb, suspendedSeller)
+	insertSellerSubscription(t, ctx, tdb, suspendedSeller, "active")
+
+	require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
+		market, err := checker.HasActiveSellerCapabilityTx(ctx, tx, suspendedSeller)
+		require.NoError(t, err)
+		assert.False(t, market, "suspended account must deny market entry")
+
+		continuation, err := checker.HasSellerActiveAuctionAuthorityTx(ctx, tx, suspendedSeller)
+		require.NoError(t, err)
+		assert.False(t, continuation, "suspended account must deny active-auction continuation")
+		return nil
+	}))
 }
 
 // insertOutOfWindowSubscription inserts an active-status row whose interval

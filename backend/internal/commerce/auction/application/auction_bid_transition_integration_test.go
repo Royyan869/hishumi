@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/hishumi/backend/internal/commerce/auction/entity"
+	commercegovrepo "github.com/hishumi/backend/internal/commerce/governance/commercegov/infrastructure/repository"
 	outboxRepo "github.com/hishumi/backend/internal/platform/outbox/infrastructure/repository"
 	"github.com/hishumi/backend/pkg/db"
 	"github.com/hishumi/backend/pkg/testdb"
@@ -43,6 +44,7 @@ func newBidTransitionService(database *db.DB) *AuctionService {
 	service.SetBidderKYCGuard(approvedBidderKYCStub{})
 	// BLOCK ENFORCEMENT: canonical authority, exactly as production wires it.
 	wireTestBlockGuard(service)
+	service.SetCommerceGovRepository(commercegovrepo.NewRepository())
 	return service
 }
 

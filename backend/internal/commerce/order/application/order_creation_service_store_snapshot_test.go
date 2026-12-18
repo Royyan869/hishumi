@@ -110,18 +110,15 @@ func TestCreateFromAuction_FreezesStoreName(t *testing.T) {
 
 	methodCode := "bank_transfer"
 	auctionInput := CreateFromAuctionInput{
-		AuctionID:             uuid.New(),
-		AuctionSellerID:       forSale.forSale.SellerID,
-		ProductID:             product.ID,
-		BuyerID:               saleInput.BuyerID,
-		WinningBid:            100_000,
-		AddressID:             saleInput.AddressID,
-		ShippingSetupID:       saleInput.ShippingSetupID,
-		AuctionSettlementType: orderentity.AuctionSettlementBuyNow,
-		PricingSnapshot:       saleInput.PricingSnapshot,
-		PaymentMethodCode:     &methodCode,
-		RecipientName:         saleInput.RecipientName,
-		RecipientPhone:        saleInput.RecipientPhone,
+		AuctionID:         happyPathAuction(svc).ID,
+		ProductID:         product.ID,
+		BuyerID:           saleInput.BuyerID,
+		AddressID:         saleInput.AddressID,
+		ShippingSetupID:   saleInput.ShippingSetupID,
+		PricingSnapshot:   saleInput.PricingSnapshot,
+		PaymentMethodCode: &methodCode,
+		RecipientName:     saleInput.RecipientName,
+		RecipientPhone:    saleInput.RecipientPhone,
 	}
 
 	order, err := svc.CreateFromAuction(context.Background(), happyPathTx{}, auctionInput)

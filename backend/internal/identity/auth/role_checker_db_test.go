@@ -17,6 +17,8 @@ package auth
 
 import (
 	"context"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -84,4 +86,17 @@ func TestRoleCheckerDB_SetRole_SelfEscalationBlocked(t *testing.T) {
 // mismatch between the write path and the authority constant.
 func TestRoleCheckerDB_RoleVocabulary_MatchesCanonicalAdminRole(t *testing.T) {
 	assert.Equal(t, "admin", capabilityEntity.AdminRole)
+}
+
+// Negative contract: seller authority is owned by Commerce/Seller and has no
+// SystemCallerID bypass inside the DB adapter.
+func TestRoleCheckerDB_SellerAuthorityUsesCanonicalVerdictWithoutSystemBypass(t *testing.T) {
+	b, err := os.ReadFile("role_checker_db.go")
+	require.NoError(t, err)
+	src := strings.ReplaceAll(string(b), "\r\n", "\n")
+
+	require.Contains(t, src, "seller.SellerAuthorityVerdict", "must delegate to the canonical Commerce/Seller verdict")
+	require.Contains(t, src, "seller.ActionMarketEntry")
+	require.Contains(t, src, "seller.ActionActiveAuctionContinuation")
+	require.NotContains(t, src, "IsSystemCaller", "seller authority must not bypass account/profile/subscription checks for system callers")
 }

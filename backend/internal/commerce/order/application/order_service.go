@@ -21,8 +21,8 @@ import (
 	shippingRepoImpl "github.com/hishumi/backend/internal/commerce/shipping/infrastructure/repository"
 	escrowApp "github.com/hishumi/backend/internal/core/escrow/application"
 	auditApp "github.com/hishumi/backend/internal/governance/audit/application"
-	"github.com/hishumi/backend/internal/identity/auth"
 	addressRepo "github.com/hishumi/backend/internal/identity/address/repository"
+	"github.com/hishumi/backend/internal/identity/auth"
 	capabilityEntity "github.com/hishumi/backend/internal/platform/capability/entity"
 	platformconfigApp "github.com/hishumi/backend/internal/platform/config/application"
 	outboxRepo "github.com/hishumi/backend/internal/platform/outbox/infrastructure/repository"
@@ -53,7 +53,7 @@ func NewOrderService(
 	shippingService *shippingApp.ShippingService,
 	outboxRepo *outboxRepo.OutboxRepository,
 	configService *platformconfigApp.ConfigService,
-	roleChecker auth.RoleChecker,
+	roleChecker orderSellerAuthorityTxChecker,
 	actorResolver capabilityEntity.ActorResolver, // SERVICE LAYER ENFORCEMENT
 	auditService *auditApp.AuditService, // OBSERVABILITY: Audit service
 	productShippingRepo shippingRepoImpl.ProductShippingSetupRepository, // DI: Product shipping options
@@ -107,9 +107,23 @@ func (s *OrderService) SetBlockGuard(guard commerceShared.TxBlockAuthority) {
 	s.creationService.SetBlockGuard(guard)
 }
 
-// SetWinningBidLookup wires the authoritative winning-bid resolver used only
-// for the bid-win checkout exception under active block. Fail-closed
-// (exception denied) while unwired.
+// SetAuctionObligationRepository wires the canonical locked-Auction
+// repository used by CreateFromAuction to prove settlement obligations and bind
+// the created order to the auction inside the same transaction. Fail-closed
+// while unwired.
+func (s *OrderService) SetAuctionObligationRepository(repo AuctionObligationRepository) {
+	s.creationService.SetAuctionObligationRepository(repo)
+}
+
+// SetPricingTokenLookup wires the persisted pricing-token lookup used by
+// CreateFromAuction to verify the authoritative auction pricing snapshot.
+// Fail-closed while unwired.
+func (s *OrderService) SetPricingTokenLookup(lookup AuctionPricingTokenLookup) {
+	s.creationService.SetPricingTokenLookup(lookup)
+}
+
+// SetWinningBidLookup wires the authoritative winning-bid resolver used for
+// bid-win obligation proof and the Block exception. Fail-closed while unwired.
 func (s *OrderService) SetWinningBidLookup(lookup WinningBidLookup) {
 	s.creationService.SetWinningBidLookup(lookup)
 }

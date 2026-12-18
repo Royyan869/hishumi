@@ -24,12 +24,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	auctionapp "github.com/hishumi/backend/internal/commerce/auction/application"
 	auctioninfra "github.com/hishumi/backend/internal/commerce/auction/infrastructure/repository"
 	fpsinfra "github.com/hishumi/backend/internal/commerce/forsale/infrastructure/repository"
 	platformevent "github.com/hishumi/backend/internal/platform/event"
 	"github.com/hishumi/backend/internal/worker"
 	"github.com/hishumi/backend/pkg/db"
 	"github.com/hishumi/backend/pkg/testdb"
+	"go.uber.org/zap"
 )
 
 // expireSellerSubscription flips a fixture seller's (stage6b seeds an active
@@ -87,7 +89,8 @@ func TestSellerSubscriptionExpiry_LapsesScheduledHidesInventory_PreservesRunning
 	// 1+2. Run the REAL outbox handler on the expiry event.
 	payload, err := json.Marshal(map[string]string{"user_id": expiredSeller.String()})
 	require.NoError(t, err)
-	h := worker.NewSellerSubscriptionExpiredHandler(db.NewFromPool(tdb.Pool()), nil)
+	auctionSvc := auctionapp.NewAuctionService(nil, nil, nil, nil, nil, nil, nil, nil, nil, zap.NewNop())
+	h := worker.NewSellerSubscriptionExpiredHandler(db.NewFromPool(tdb.Pool()), auctionSvc, nil)
 	require.NoError(t, h.Handle(ctx, platformevent.OutboxEvent{
 		ID:      uuid.New(),
 		Payload: payload,

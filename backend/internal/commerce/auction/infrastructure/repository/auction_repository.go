@@ -282,6 +282,38 @@ func (r *AuctionRepository) UpdateTx(
 	return nil
 }
 
+// ListScheduledBySellerForUpdate locks and returns one seller's scheduled
+// auctions in the caller's transaction. Used by the Commerce/Seller
+// subscription-lapse command to apply the canonical entity Lapse transition.
+func (r *AuctionRepository) ListScheduledBySellerForUpdate(
+	ctx context.Context,
+	tx db.Tx,
+	sellerID uuid.UUID,
+) ([]*entity.Auction, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT `+joinedAuctionColumns+`
+		FROM auctions a
+		JOIN products p ON p.id = a.product_id
+		LEFT JOIN varieties v ON v.id = p.variety_id
+		WHERE a.seller_id = $1
+		  AND a.status = 'scheduled'
+		ORDER BY a.id
+		FOR UPDATE OF a, p
+	`, sellerID)
+	if err != nil {
+		return nil, fmt.Errorf("list scheduled auctions for seller failed: %w", err)
+	}
+	defer rows.Close()
+
+	auctions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*entity.Auction, error) {
+		return scanJoinedAuction(row)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("scan scheduled auctions for seller failed: %w", err)
+	}
+	return auctions, nil
+}
+
 // MarkSellerQuoteProvided flips auctions.seller_quote_provided = true for the
 // auction's current settlement. Called atomically when the seller creates a
 // private shipping quote for a waiting_settlement auction.

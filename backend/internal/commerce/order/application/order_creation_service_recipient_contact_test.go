@@ -197,18 +197,15 @@ func TestCreateFromAuction_RejectsMissingRecipientContact(t *testing.T) {
 	}}
 
 	auctionInput := CreateFromAuctionInput{
-		AuctionID:             uuid.New(),
-		AuctionSellerID:       forSale.forSale.SellerID,
-		ProductID:             forSale.forSale.ProductID,
-		BuyerID:               saleInput.BuyerID,
-		WinningBid:            100_000,
-		AddressID:             saleInput.AddressID,
-		ShippingSetupID:       saleInput.ShippingSetupID,
-		AuctionSettlementType: orderentity.AuctionSettlementBuyNow,
-		PricingSnapshot:       saleInput.PricingSnapshot,
-		PaymentMethodCode:     saleInput.PaymentMethodCode,
-		RecipientName:         nil,
-		RecipientPhone:        saleInput.RecipientPhone,
+		AuctionID:         happyPathAuction(svc).ID,
+		ProductID:         forSale.forSale.ProductID,
+		BuyerID:           saleInput.BuyerID,
+		AddressID:         saleInput.AddressID,
+		ShippingSetupID:   saleInput.ShippingSetupID,
+		PricingSnapshot:   saleInput.PricingSnapshot,
+		PaymentMethodCode: saleInput.PaymentMethodCode,
+		RecipientName:     nil,
+		RecipientPhone:    saleInput.RecipientPhone,
 	}
 
 	order, err := svc.CreateFromAuction(context.Background(), happyPathTx{}, auctionInput)

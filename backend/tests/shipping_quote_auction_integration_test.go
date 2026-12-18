@@ -15,7 +15,6 @@ import (
 	auctionRepoImpl "github.com/hishumi/backend/internal/commerce/auction/infrastructure/repository"
 	forsaleRepo "github.com/hishumi/backend/internal/commerce/forsale/infrastructure/repository"
 	orderApp "github.com/hishumi/backend/internal/commerce/order/application"
-	orderentity "github.com/hishumi/backend/internal/commerce/order/entity"
 	orderRepo "github.com/hishumi/backend/internal/commerce/order/infrastructure/repository"
 	productEntity "github.com/hishumi/backend/internal/commerce/product/entity"
 	productInfraRepo "github.com/hishumi/backend/internal/commerce/product/infrastructure/repository"
@@ -102,6 +101,7 @@ func sqSeedWaitingSettlementAuction(
 			SET status = 'waiting_settlement',
 			    current_winner_id = $2,
 			    current_bid = $3,
+			    settlement_method = 'bid_win',
 			    end_at = NOW() - INTERVAL '1 hour',
 			    updated_at = NOW()
 			WHERE id = $1
@@ -109,6 +109,23 @@ func sqSeedWaitingSettlementAuction(
 		return err
 	}))
 	return auction.ID
+}
+
+func sqSeedWinningBid(
+	t *testing.T, ctx context.Context, tdb *testdb.TestDB,
+	auctionID, bidderID uuid.UUID, amount int64,
+) {
+	t.Helper()
+	require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
+		return auctionRepoImpl.NewAuctionBidRepository().CreateTx(ctx, tx, &auctionEntity.AuctionBid{
+			ID:             uuid.New(),
+			AuctionID:      auctionID,
+			BidderID:       bidderID,
+			Amount:         amount,
+			IdempotencyKey: uuid.NewString(),
+			CreatedAt:      time.Now(),
+		})
+	}))
 }
 
 func sqNewShippingQuoteService(t *testing.T, ctx context.Context, tdb *testdb.TestDB) (*shippingQuoteApp.Service, *chatApp.Service) {
@@ -181,6 +198,7 @@ func TestShippingQuote_Auction_ProductionFlow(t *testing.T) {
 	product := sqSeedAuctionProduct(t, ctx, tdb, sellerID, "SQ Auction Koi")
 	const winningBid int64 = 100_000
 	auctionID := sqSeedWaitingSettlementAuction(t, ctx, tdb, sellerID, product, winnerID, winningBid)
+	sqSeedWinningBid(t, ctx, tdb, auctionID, winnerID, winningBid)
 
 	// Chat A: seller <-> winner (direct). Chat B: a DIFFERENT conversation for
 	// the same pair (different room_type), used for wrong-conversation/expired.
@@ -275,16 +293,13 @@ func TestShippingQuote_Auction_ProductionFlow(t *testing.T) {
 	var orderID uuid.UUID
 	require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
 		order, e := orderSvc.CreateFromAuction(ctx, tx, orderApp.CreateFromAuctionInput{
-			AuctionID:             auctionID,
-			AuctionSellerID:       sellerID,
-			ProductID:             product,
-			BuyerID:               winnerID,
-			WinningBid:            winningBid,
-			AddressID:             winnerAddressID,
-			AuctionSettlementType: orderentity.AuctionSettlementBidWin,
-			PricingSnapshot:       sqAuctionSnapshot(tokenA, quote.ID, roomA, winningBid, 25_000),
-			RecipientName:         orderRecipientName(),
-			RecipientPhone:        orderRecipientPhone(),
+			AuctionID:       auctionID,
+			ProductID:       product,
+			BuyerID:         winnerID,
+			AddressID:       winnerAddressID,
+			PricingSnapshot: sqAuctionSnapshot(tokenA, quote.ID, roomA, winningBid, 25_000),
+			RecipientName:   orderRecipientName(),
+			RecipientPhone:  orderRecipientPhone(),
 		})
 		if e != nil {
 			return e
@@ -312,16 +327,13 @@ func TestShippingQuote_Auction_ProductionFlow(t *testing.T) {
 	var reusedOrderID uuid.UUID
 	require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
 		order, e := orderSvc.CreateFromAuction(ctx, tx, orderApp.CreateFromAuctionInput{
-			AuctionID:             auctionID,
-			AuctionSellerID:       sellerID,
-			ProductID:             product,
-			BuyerID:               winnerID,
-			WinningBid:            winningBid,
-			AddressID:             winnerAddressID,
-			AuctionSettlementType: orderentity.AuctionSettlementBidWin,
-			PricingSnapshot:       sqAuctionSnapshot(uuid.New(), quote.ID, roomA, winningBid, 25_000),
-			RecipientName:         orderRecipientName(),
-			RecipientPhone:        orderRecipientPhone(),
+			AuctionID:       auctionID,
+			ProductID:       product,
+			BuyerID:         winnerID,
+			AddressID:       winnerAddressID,
+			PricingSnapshot: sqAuctionSnapshot(uuid.New(), quote.ID, roomA, winningBid, 25_000),
+			RecipientName:   orderRecipientName(),
+			RecipientPhone:  orderRecipientPhone(),
 		})
 		if e != nil {
 			return e
@@ -364,16 +376,13 @@ func TestShippingQuote_Auction_ProductionFlow(t *testing.T) {
 
 	err = tdb.WithTx(ctx, func(tx db.Tx) error {
 		_, e := orderSvc.CreateFromAuction(ctx, tx, orderApp.CreateFromAuctionInput{
-			AuctionID:             auctionID,
-			AuctionSellerID:       sellerID,
-			ProductID:             product,
-			BuyerID:               winnerID,
-			WinningBid:            winningBid,
-			AddressID:             winnerAddressID,
-			AuctionSettlementType: orderentity.AuctionSettlementBidWin,
-			PricingSnapshot:       sqAuctionSnapshot(tokenB, quote2.ID, roomB, winningBid, 25_000),
-			RecipientName:         orderRecipientName(),
-			RecipientPhone:        orderRecipientPhone(),
+			AuctionID:       auctionID,
+			ProductID:       product,
+			BuyerID:         winnerID,
+			AddressID:       winnerAddressID,
+			PricingSnapshot: sqAuctionSnapshot(tokenB, quote2.ID, roomB, winningBid, 25_000),
+			RecipientName:   orderRecipientName(),
+			RecipientPhone:  orderRecipientPhone(),
 		})
 		return e
 	})
@@ -417,16 +426,13 @@ func TestShippingQuote_Auction_ProductionFlow(t *testing.T) {
 	}))
 	err = tdb.WithTx(ctx, func(tx db.Tx) error {
 		_, e := orderSvc.CreateFromAuction(ctx, tx, orderApp.CreateFromAuctionInput{
-			AuctionID:             auctionID,
-			AuctionSellerID:       sellerID,
-			ProductID:             product,
-			BuyerID:               winnerID,
-			WinningBid:            winningBid,
-			AddressID:             winnerAddressID,
-			AuctionSettlementType: orderentity.AuctionSettlementBidWin,
-			PricingSnapshot:       sqAuctionSnapshot(tokenC, quote3.ID, roomB, winningBid, 25_000),
-			RecipientName:         orderRecipientName(),
-			RecipientPhone:        orderRecipientPhone(),
+			AuctionID:       auctionID,
+			ProductID:       product,
+			BuyerID:         winnerID,
+			AddressID:       winnerAddressID,
+			PricingSnapshot: sqAuctionSnapshot(tokenC, quote3.ID, roomB, winningBid, 25_000),
+			RecipientName:   orderRecipientName(),
+			RecipientPhone:  orderRecipientPhone(),
 		})
 		return e
 	})

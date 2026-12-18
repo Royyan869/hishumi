@@ -43,8 +43,9 @@ func newPublishFixture(status entity.ForSaleStatus) (*entity.ForSale, *fakeForSa
 func TestPublish_OwnerSucceeds(t *testing.T) {
 	listing, repo := newPublishFixture(entity.ForSaleStatusActive)
 	svc := &ForSaleService{
-		repo:        repo,
-		roleChecker: fakeRoleCheckerCanonical{hasCapability: true},
+		repo:            repo,
+		roleChecker:     fakeRoleCheckerCanonical{hasCapability: true},
+		commerceGovRepo: &forSaleCommerceRestrictionRepo{restricted: false},
 	}
 
 	before := *listing
@@ -76,8 +77,9 @@ func TestPublish_NonOwnerForbidden(t *testing.T) {
 	buyer := uuid.New()
 	listing.RecipientBuyerID = &buyer
 	svc := &ForSaleService{
-		repo:        repo,
-		roleChecker: fakeRoleCheckerCanonical{hasCapability: true},
+		repo:            repo,
+		roleChecker:     fakeRoleCheckerCanonical{hasCapability: true},
+		commerceGovRepo: &forSaleCommerceRestrictionRepo{restricted: false},
 	}
 
 	_, err := svc.Publish(context.Background(), nil, PublishForSaleInput{
@@ -95,8 +97,9 @@ func TestPublish_NonOwnerForbidden(t *testing.T) {
 func TestPublish_NonOwnerCannotWithoutMarketAuthority(t *testing.T) {
 	listing, repo := newPublishFixture(entity.ForSaleStatusActive)
 	svc := &ForSaleService{
-		repo:        repo,
-		roleChecker: fakeRoleCheckerCanonical{hasCapability: false},
+		repo:            repo,
+		roleChecker:     fakeRoleCheckerCanonical{hasCapability: false},
+		commerceGovRepo: &forSaleCommerceRestrictionRepo{restricted: false},
 	}
 
 	_, err := svc.Publish(context.Background(), nil, PublishForSaleInput{
@@ -115,8 +118,9 @@ func TestPublish_AlreadyPublicConflict(t *testing.T) {
 	listing.Visibility = entity.ForSaleVisibilityPublic
 	listing.RecipientBuyerID = nil
 	svc := &ForSaleService{
-		repo:        repo,
-		roleChecker: fakeRoleCheckerCanonical{hasCapability: true},
+		repo:            repo,
+		roleChecker:     fakeRoleCheckerCanonical{hasCapability: true},
+		commerceGovRepo: &forSaleCommerceRestrictionRepo{restricted: false},
 	}
 
 	_, err := svc.Publish(context.Background(), nil, PublishForSaleInput{
@@ -133,8 +137,9 @@ func TestPublish_AlreadyPublicConflict(t *testing.T) {
 func TestPublish_ExpiredSellerDenied(t *testing.T) {
 	listing, repo := newPublishFixture(entity.ForSaleStatusActive)
 	svc := &ForSaleService{
-		repo:        repo,
-		roleChecker: fakeRoleCheckerCanonical{hasCapability: false},
+		repo:            repo,
+		roleChecker:     fakeRoleCheckerCanonical{hasCapability: false},
+		commerceGovRepo: &forSaleCommerceRestrictionRepo{restricted: false},
 	}
 
 	_, err := svc.Publish(context.Background(), nil, PublishForSaleInput{
@@ -145,6 +150,27 @@ func TestPublish_ExpiredSellerDenied(t *testing.T) {
 	assert.ErrorIs(t, err, auth.ErrMarketAuthorityRequired)
 	assert.Equal(t, 0, repo.publishCalls)
 	assert.Equal(t, entity.ForSaleVisibilityPrivate, listing.Visibility)
+}
+
+// TestRelist_ExpiredSellerDeniedBeforeMutation proves an expired seller cannot
+// relist a withdrawn For Sale and the entity/persistence stay untouched.
+func TestRelist_ExpiredSellerDeniedBeforeMutation(t *testing.T) {
+	listing, repo := newPublishFixture(entity.ForSaleStatusWithdrawn)
+	listing.Visibility = entity.ForSaleVisibilityPublic
+	listing.RecipientBuyerID = nil
+	svc := &ForSaleService{
+		repo:            repo,
+		roleChecker:     fakeRoleCheckerCanonical{hasCapability: false},
+		commerceGovRepo: &forSaleCommerceRestrictionRepo{restricted: false},
+	}
+
+	_, err := svc.Relist(context.Background(), nil, RelistForSaleInput{
+		ForSaleID: listing.ID,
+		SellerID:  listing.SellerID,
+	})
+	require.ErrorIs(t, err, auth.ErrMarketAuthorityRequired)
+	assert.Equal(t, entity.ForSaleStatusWithdrawn, listing.Status, "denied relist must not mutate status")
+	assert.False(t, repo.updateStatusCalled, "denied relist must not persist")
 }
 
 // TestPublish_CommerceRestrictedDenied proves a commerce-restricted seller
@@ -215,8 +241,9 @@ func TestPublish_NotFound(t *testing.T) {
 		getForUpdateErr: errors.Join(entity.ErrForSaleNotFound, errors.New("no rows")),
 	}
 	svc := &ForSaleService{
-		repo:        repo,
-		roleChecker: fakeRoleCheckerCanonical{hasCapability: true},
+		repo:            repo,
+		roleChecker:     fakeRoleCheckerCanonical{hasCapability: true},
+		commerceGovRepo: &forSaleCommerceRestrictionRepo{restricted: false},
 	}
 
 	_, err := svc.Publish(context.Background(), nil, PublishForSaleInput{
@@ -234,8 +261,9 @@ func TestPublish_RepositoryConflictPropagates(t *testing.T) {
 	listing, repo := newPublishFixture(entity.ForSaleStatusActive)
 	repo.publishErr = entity.ErrForSalePublishConflict
 	svc := &ForSaleService{
-		repo:        repo,
-		roleChecker: fakeRoleCheckerCanonical{hasCapability: true},
+		repo:            repo,
+		roleChecker:     fakeRoleCheckerCanonical{hasCapability: true},
+		commerceGovRepo: &forSaleCommerceRestrictionRepo{restricted: false},
 	}
 
 	_, err := svc.Publish(context.Background(), nil, PublishForSaleInput{
@@ -252,8 +280,9 @@ func TestPublish_RepositoryConflictPropagates(t *testing.T) {
 func TestPublish_RepeatIsSafelyRejected(t *testing.T) {
 	listing, repo := newPublishFixture(entity.ForSaleStatusActive)
 	svc := &ForSaleService{
-		repo:        repo,
-		roleChecker: fakeRoleCheckerCanonical{hasCapability: true},
+		repo:            repo,
+		roleChecker:     fakeRoleCheckerCanonical{hasCapability: true},
+		commerceGovRepo: &forSaleCommerceRestrictionRepo{restricted: false},
 	}
 	input := PublishForSaleInput{ForSaleID: listing.ID, SellerID: listing.SellerID}
 

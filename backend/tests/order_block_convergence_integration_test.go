@@ -27,6 +27,7 @@ package tests
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -39,6 +40,7 @@ import (
 	auctionEntity "github.com/hishumi/backend/internal/commerce/auction/entity"
 	auctionRepoImpl "github.com/hishumi/backend/internal/commerce/auction/infrastructure/repository"
 	fpsinfra "github.com/hishumi/backend/internal/commerce/forsale/infrastructure/repository"
+	commercegovrepo "github.com/hishumi/backend/internal/commerce/governance/commercegov/infrastructure/repository"
 	negotiationApp "github.com/hishumi/backend/internal/commerce/negotiation/application"
 	negotiationEntity "github.com/hishumi/backend/internal/commerce/negotiation/entity"
 	orderApp "github.com/hishumi/backend/internal/commerce/order/application"
@@ -339,7 +341,7 @@ var (
 func (blockTestRoleChecker) HasActiveSellerCapabilityTx(_ context.Context, _ db.Tx, _ uuid.UUID) (bool, error) {
 	return true, nil
 }
-func (blockTestRoleChecker) HasSellerAccountAuthorityTx(_ context.Context, _ db.Tx, _ uuid.UUID) (bool, error) {
+func (blockTestRoleChecker) HasSellerActiveAuctionAuthorityTx(_ context.Context, _ db.Tx, _ uuid.UUID) (bool, error) {
 	return true, nil
 }
 
@@ -382,6 +384,7 @@ func newBlockTestAuctionService(t *testing.T, ctx context.Context, tdb *testdb.T
 	// the KYC decision is computed without consulting a guard (fail-closed only
 	// at/above threshold, which these tests never reach).
 	svc.SetBlockGuard(socialRepo.NewSocialRepository())
+	svc.SetCommerceGovRepository(commercegovrepo.NewRepository())
 	return svc
 }
 
@@ -438,29 +441,32 @@ func setupBlockBuyNowFixture(t *testing.T, buyNow int64) *blockAuctionFixture {
 	return &blockAuctionFixture{blockOrderFixture: f, auctionID: auctionID}
 }
 
-func (f *blockAuctionFixture) auctionInput(buyerID uuid.UUID, winningBid int64, settlement orderentity.AuctionSettlementType) orderApp.CreateFromAuctionInput {
+func (f *blockAuctionFixture) auctionInput(buyerID uuid.UUID, price int64, settlement orderentity.AuctionSettlementType) orderApp.CreateFromAuctionInput {
 	// Bid-win orders are created UNBOUND (the winner picks a method at Order
-	// Detail; first payment binds it) — a non-nil code violates the
-	// orders_payment_method_code_fkey. Buy-now binds the buyer-chosen method.
+	// Detail; first payment binds it). Buy-now binds the buyer-chosen method.
 	var methodCode *string
+	snapshot := blockAuctionSnapshot(uuid.New(), price, 15_000)
 	if settlement == orderentity.AuctionSettlementBuyNow {
-		methodCode = strPtrLive("bank_transfer")
+		code := "bank_transfer"
+		methodCode = &code
+		snapshot.PaymentMethod = orderApp.PaymentMethodClassForCode(code)
 	}
 	return orderApp.CreateFromAuctionInput{
-		AuctionID:             f.auctionID,
-		AuctionSellerID:       f.sellerID,
-		ProductID:             f.productID,
-		BuyerID:               buyerID,
-		WinningBid:            winningBid,
-		AddressID:             f.buyerAddressID,
-		ShippingSetupID:       f.optionID,
-		AuctionSettlementType: settlement,
-		PricingSnapshot:       blockAuctionSnapshot(uuid.New(), winningBid, 15_000),
-		RecipientName:         orderRecipientName(),
-		RecipientPhone:        orderRecipientPhone(),
-		ShippingResolvedAt:    time.Now(),
-		PaymentMethodCode:     methodCode,
+		AuctionID:         f.auctionID,
+		ProductID:         f.productID,
+		BuyerID:           buyerID,
+		AddressID:         f.buyerAddressID,
+		ShippingSetupID:   f.optionID,
+		PricingSnapshot:   snapshot,
+		RecipientName:     orderRecipientName(),
+		RecipientPhone:    orderRecipientPhone(),
+		PaymentMethodCode: methodCode,
 	}
+}
+
+func (f *blockAuctionFixture) seedAuctionToken(t *testing.T, snapshot *orderApp.PricingSnapshot) {
+	t.Helper()
+	stage5AuctionPricingToken(t, f.ctx, f.tdb, snapshot, f.buyerID, f.productID, f.auctionID, f.buyerAddressID, f.optionID)
 }
 
 func (f *blockAuctionFixture) createAuctionOrder(input orderApp.CreateFromAuctionInput) (*orderentity.Order, error) {
@@ -478,7 +484,7 @@ func TestOrderBlock_BuyNow_NoBlock_Succeeds(t *testing.T) {
 	f := setupBlockBuyNowFixture(t, buyNow)
 
 	input := f.auctionInput(f.buyerID, buyNow, orderentity.AuctionSettlementBuyNow)
-	stage5PricingToken(t, f.ctx, f.tdb, input.PricingSnapshot, f.buyerID, f.buyerAddressID, f.optionID)
+	f.seedAuctionToken(t, input.PricingSnapshot)
 	order, err := f.createAuctionOrder(input)
 	require.NoError(t, err)
 	require.NotNil(t, order)
@@ -492,7 +498,9 @@ func TestOrderBlock_BuyNow_BlockedEitherDirection_Denied(t *testing.T) {
 		f := setupBlockBuyNowFixture(t, buyNow)
 		insertBlockPairAt(t, f.ctx, f.tdb, f.sellerID, f.buyerID, nil)
 
-		_, err := f.createAuctionOrder(f.auctionInput(f.buyerID, buyNow, orderentity.AuctionSettlementBuyNow))
+		input := f.auctionInput(f.buyerID, buyNow, orderentity.AuctionSettlementBuyNow)
+		f.seedAuctionToken(t, input.PricingSnapshot)
+		_, err := f.createAuctionOrder(input)
 		requireBlockedDenial(t, err)
 		require.Equal(t, 0, f.orderCount())
 	})
@@ -501,7 +509,9 @@ func TestOrderBlock_BuyNow_BlockedEitherDirection_Denied(t *testing.T) {
 		f := setupBlockBuyNowFixture(t, buyNow)
 		insertBlockPairAt(t, f.ctx, f.tdb, f.buyerID, f.sellerID, nil)
 
-		_, err := f.createAuctionOrder(f.auctionInput(f.buyerID, buyNow, orderentity.AuctionSettlementBuyNow))
+		input := f.auctionInput(f.buyerID, buyNow, orderentity.AuctionSettlementBuyNow)
+		f.seedAuctionToken(t, input.PricingSnapshot)
+		_, err := f.createAuctionOrder(input)
 		requireBlockedDenial(t, err)
 		require.Equal(t, 0, f.orderCount())
 	})
@@ -543,6 +553,7 @@ func setupBlockBidWinRealBidFixture(t *testing.T, winningBid int64) (*blockAucti
 	)
 	// BLOCK ENFORCEMENT: canonical authority, exactly as production wires it.
 	auctionSvc.SetBlockGuard(socialRepo.NewSocialRepository())
+	auctionSvc.SetCommerceGovRepository(commercegovrepo.NewRepository())
 	return af, auctionSvc
 }
 
@@ -610,11 +621,55 @@ func TestOrderBlock_BidWin_NoBlock_Succeeds(t *testing.T) {
 	f := setupBlockBidWinFixture(t, winningBid, time.Now().Add(-time.Hour))
 
 	input := f.auctionInput(f.buyerID, winningBid, orderentity.AuctionSettlementBidWin)
-	stage5PricingToken(t, f.ctx, f.tdb, input.PricingSnapshot, f.buyerID, f.buyerAddressID, f.optionID)
+	f.seedAuctionToken(t, input.PricingSnapshot)
 	order, err := f.createAuctionOrder(input)
 	require.NoError(t, err)
 	require.NotNil(t, order)
 	require.Equal(t, 1, f.orderCount())
+}
+
+// Rollback proof: after CreateFromAuction has written Order, outbox, shipping
+// anchor, and Auction binding inside a real PostgreSQL transaction, forcing
+// the transaction to roll back must leave zero Orders, zero auction.order.created
+// outbox rows, and no Auction order_id / shipping_resolved_at binding.
+func TestOrderBlock_BidWin_TransactionRollbackLeavesNoPartialState(t *testing.T) {
+	const winningBid = int64(100_000)
+	f := setupBlockForSaleFixture(t, 1)
+	auctionProduct := sqSeedAuctionProduct(t, f.ctx, f.tdb, f.sellerID, "Rollback BidWin Koi")
+	f.productID = auctionProduct
+	f.optionID = stage5Shipping(t, f.ctx, f.tdb, f.sellerID, auctionProduct)
+	auctionID := sqSeedWaitingSettlementAuction(t, f.ctx, f.tdb, f.sellerID, auctionProduct, f.buyerID, winningBid)
+	af := &blockAuctionFixture{blockOrderFixture: f, auctionID: auctionID}
+	sqSeedWinningBid(t, f.ctx, f.tdb, auctionID, f.buyerID, winningBid)
+
+	input := af.auctionInput(f.buyerID, winningBid, orderentity.AuctionSettlementBidWin)
+	af.seedAuctionToken(t, input.PricingSnapshot)
+
+	err := f.tdb.WithTx(f.ctx, func(tx db.Tx) error {
+		order, innerErr := f.svc.CreateFromAuction(f.ctx, tx, input)
+		if innerErr != nil {
+			return innerErr
+		}
+		require.NotNil(t, order, "service must have created the order before the injected rollback")
+		return errors.New("injected rollback after order/outbox/auction binding")
+	})
+	require.ErrorContains(t, err, "injected rollback after order/outbox/auction binding")
+
+	var orderCount, outboxCount int
+	require.NoError(t, f.tdb.Pool().QueryRow(f.ctx,
+		`SELECT COUNT(*) FROM orders WHERE source_type = 'auction' AND source_id = $1`, auctionID).Scan(&orderCount))
+	require.Equal(t, 0, orderCount, "rolled-back transaction must not leave an Order")
+	require.NoError(t, f.tdb.Pool().QueryRow(f.ctx,
+		`SELECT COUNT(*) FROM outbox WHERE event_type = 'auction.order.created'`).Scan(&outboxCount))
+	require.Equal(t, 0, outboxCount, "rolled-back transaction must not leave an auction.order.created outbox row")
+
+	var boundOrderID *uuid.UUID
+	var shippingResolvedAt *time.Time
+	require.NoError(t, f.tdb.Pool().QueryRow(f.ctx,
+		`SELECT order_id, shipping_resolved_at FROM auctions WHERE id = $1`, auctionID).
+		Scan(&boundOrderID, &shippingResolvedAt))
+	require.Nil(t, boundOrderID, "rolled-back transaction must not leave Auction order_id binding")
+	require.Nil(t, shippingResolvedAt, "rolled-back transaction must not leave Auction shipping anchor")
 }
 
 // Owner-selected exception, proven end-to-end through production write paths:
@@ -643,7 +698,7 @@ func TestOrderBlock_BidWin_PreBlockBid_Allowed(t *testing.T) {
 		"bid recorded before the episode began: recorded_at=%v episode_start=%v", recordedAt, episodeStart)
 
 	input := f.auctionInput(f.buyerID, winningBid, orderentity.AuctionSettlementBidWin)
-	stage5PricingToken(t, f.ctx, f.tdb, input.PricingSnapshot, f.buyerID, f.buyerAddressID, f.optionID)
+	f.seedAuctionToken(t, input.PricingSnapshot)
 	order, err := f.createAuctionOrder(input)
 	require.NoError(t, err, "winning bid predates the active block episode: exception must allow checkout")
 	require.NotNil(t, order)
@@ -672,26 +727,30 @@ func TestOrderBlock_BidWin_PostBlockBid_Denied(t *testing.T) {
 	blockSeedBidAtWithProvenance(t, f.ctx, f.tdb, auctionID, f.buyerID, winningBid,
 		afterStart, &afterStart)
 
-	_, err := af.createAuctionOrder(af.auctionInput(f.buyerID, winningBid, orderentity.AuctionSettlementBidWin))
+	input := af.auctionInput(f.buyerID, winningBid, orderentity.AuctionSettlementBidWin)
+	af.seedAuctionToken(t, input.PricingSnapshot)
+	_, err := af.createAuctionOrder(input)
 	requireBlockedDenial(t, err)
 	require.Equal(t, 0, f.orderCount())
 }
 
 // The exception proof is authoritative: a forged winning amount never matches
-// the recorded winning bid → denied.
+// the persisted winning bid -> denied by the obligation proof.
 func TestOrderBlock_BidWin_ForgedAmount_Denied(t *testing.T) {
 	const winningBid = int64(100_000)
 	f := setupBlockBidWinFixture(t, winningBid, time.Now().Add(-time.Hour))
 	blockViaService(t, f.ctx, f.tdb, f.sellerID, f.buyerID)
 
 	forged := f.auctionInput(f.buyerID, winningBid+5_000, orderentity.AuctionSettlementBidWin)
+	f.seedAuctionToken(t, forged.PricingSnapshot)
 	_, err := f.createAuctionOrder(forged)
-	requireBlockedDenial(t, err)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "auction price mismatch")
 	require.Equal(t, 0, f.orderCount())
 }
 
-// Block active but the winner has no recorded bid → denied (nothing proves a
-// pre-block commitment).
+// Block active but the winner has no recorded bid -> denied by the obligation
+// proof (missing persisted winning-bid row).
 func TestOrderBlock_BidWin_NoBidRecord_Denied(t *testing.T) {
 	const winningBid = int64(100_000)
 	f := setupBlockForSaleFixture(t, 1)
@@ -702,12 +761,15 @@ func TestOrderBlock_BidWin_NoBidRecord_Denied(t *testing.T) {
 	af := &blockAuctionFixture{blockOrderFixture: f, auctionID: auctionID}
 	blockViaService(t, f.ctx, f.tdb, f.sellerID, f.buyerID)
 
-	_, err := af.createAuctionOrder(af.auctionInput(f.buyerID, winningBid, orderentity.AuctionSettlementBidWin))
-	requireBlockedDenial(t, err)
+	input := af.auctionInput(f.buyerID, winningBid, orderentity.AuctionSettlementBidWin)
+	af.seedAuctionToken(t, input.PricingSnapshot)
+	_, err := af.createAuctionOrder(input)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "winning bid proof missing")
 	require.Equal(t, 0, f.orderCount())
 }
 
-// Legacy bid without trustworthy provenance → denied even though its
+// Legacy bid without trustworthy provenance -> denied even though its
 // app-clock timestamp predates the block. The bid row carries an explicit
 // NULL recorded_at, exactly the state of every pre-correction row.
 func TestOrderBlock_BidWin_LegacyBidWithoutProvenance_Denied(t *testing.T) {
@@ -725,12 +787,14 @@ func TestOrderBlock_BidWin_LegacyBidWithoutProvenance_Denied(t *testing.T) {
 	blockViaService(t, f.ctx, f.tdb, f.sellerID, f.buyerID)
 
 	af := &blockAuctionFixture{blockOrderFixture: f, auctionID: auctionID}
-	_, err := af.createAuctionOrder(af.auctionInput(f.buyerID, winningBid, orderentity.AuctionSettlementBidWin))
+	input := af.auctionInput(f.buyerID, winningBid, orderentity.AuctionSettlementBidWin)
+	af.seedAuctionToken(t, input.PricingSnapshot)
+	_, err := af.createAuctionOrder(input)
 	requireBlockedDenial(t, err, "unverifiable provenance must deny even a plausibly-old bid")
 	require.Equal(t, 0, f.orderCount())
 }
 
-// A bid recorded exactly AT the episode start → denied (strictly-before rule).
+// A bid recorded exactly AT the episode start -> denied (strictly-before rule).
 // Hand-set on both sides to construct the equality edge: this tests the
 // comparator boundary, while provenance tests cover the write path.
 func TestOrderBlock_BidWin_BidAtEpisodeStart_Denied(t *testing.T) {
@@ -750,7 +814,9 @@ func TestOrderBlock_BidWin_BidAtEpisodeStart_Denied(t *testing.T) {
 		*episodeStart, episodeStart)
 
 	af := &blockAuctionFixture{blockOrderFixture: f, auctionID: auctionID}
-	_, err := af.createAuctionOrder(af.auctionInput(f.buyerID, winningBid, orderentity.AuctionSettlementBidWin))
+	input := af.auctionInput(f.buyerID, winningBid, orderentity.AuctionSettlementBidWin)
+	af.seedAuctionToken(t, input.PricingSnapshot)
+	_, err := af.createAuctionOrder(input)
 	requireBlockedDenial(t, err, "bid recorded exactly at the episode start must be denied")
 	require.Equal(t, 0, f.orderCount())
 }
@@ -898,7 +964,7 @@ func TestOrderBlock_Concurrency_BidWinCheckoutFirst_BlockWaits(t *testing.T) {
 	settleBlockAuctionForBidWin(t, f.ctx, f.tdb, f.auctionID)
 
 	input := f.auctionInput(f.buyerID, winningBid, orderentity.AuctionSettlementBidWin)
-	stage5PricingToken(t, f.ctx, f.tdb, input.PricingSnapshot, f.buyerID, f.buyerAddressID, f.optionID)
+	f.seedAuctionToken(t, input.PricingSnapshot)
 
 	database := db.NewFromPool(f.tdb.Pool())
 	socialSvc := blockTestSocialService(t, f.ctx, f.tdb)
@@ -949,8 +1015,10 @@ func TestOrderBlock_Concurrency_BidWinCheckoutFirst_BlockWaits(t *testing.T) {
 }
 
 // Block-first: a committed Block makes concurrent bid-win checkout attempts
-// fail. The auction carries no pre-block winning bid, so the F3 exception
-// cannot apply and every attempt is denied with the stable denial.
+// fail. The auction has a matching winning-bid row whose DB provenance falls
+// AFTER the block episode started: the obligation proof passes, but the
+// Block exception requires strictly-before provenance and therefore denies
+// every attempt.
 func TestOrderBlock_Concurrency_BlockFirst_BidWinCheckoutDenied(t *testing.T) {
 	const winningBid = int64(100_000)
 	f := setupBlockForSaleFixture(t, 1)
@@ -961,14 +1029,21 @@ func TestOrderBlock_Concurrency_BlockFirst_BidWinCheckoutDenied(t *testing.T) {
 	af := &blockAuctionFixture{blockOrderFixture: f, auctionID: auctionID}
 
 	blockViaService(t, f.ctx, f.tdb, f.sellerID, f.buyerID)
+	episodeStart, active := episodeStartedAt(t, f.ctx, f.tdb, f.sellerID, f.buyerID)
+	require.True(t, active)
+	require.NotNil(t, episodeStart)
+	afterStart := episodeStart.Add(time.Hour)
+	blockSeedBidAtWithProvenance(t, f.ctx, f.tdb, auctionID, f.buyerID, winningBid, afterStart, &afterStart)
 
+	input := af.auctionInput(f.buyerID, winningBid, orderentity.AuctionSettlementBidWin)
+	af.seedAuctionToken(t, input.PricingSnapshot)
 	var wg sync.WaitGroup
 	errs := make([]error, 4)
 	for i := range errs {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			_, errs[i] = af.createAuctionOrder(af.auctionInput(f.buyerID, winningBid, orderentity.AuctionSettlementBidWin))
+			_, errs[i] = af.createAuctionOrder(input)
 		}(i)
 	}
 	wg.Wait()

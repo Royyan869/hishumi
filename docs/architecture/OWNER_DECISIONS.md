@@ -10,17 +10,24 @@
 
 ## B-01 — KYC Scope and Seller Authority
 
-- KYC is required when a user's cumulative Buy + Bid activity reaches Rp1,000,000 or more, before proceeding with the next Buy or Bid.
-- Bid amounts count even when the user loses the auction.
+- KYC is required when a user's accumulated completed Buy plus current Bid/Buy activity reaches Rp1,000,000 or more, before proceeding with the next Buy or Bid.
+- Only completed Buy counts toward permanent accumulation. Losing bids and previous bids do not accumulate permanently.
+- The current Bid is checked together with accumulated completed Buy.
+- A single Bid of Rp1,000,000 or more triggers KYC immediately.
 - This applies to both For Sale and Auction.
 - KYC is required for withdrawal.
 - Seller registration and marketplace operation do not require KYC.
 - KYC does not determine seller authority.
+- Seller authority requires an active account, a valid seller profile, and an active subscription within its valid period.
 - Seller authority depends on account status, seller profile, and subscription requirements.
 - Commerce/Seller owns seller authority business rules.
 - Identity owns account and identity information.
 - Platform/Capability enforces capabilities but does not own seller authority rules.
-- For Sale and Auction use the same seller authority rules.
+- For Sale and Auction use the same seller authority rules at market entry (create, publish, relist, and new market activation).
+- An expired subscription prevents creating new For Sale listings, creating new Auctions, relisting, and activating new market exposure.
+- An already-active Auction continues to completion after the seller's subscription expires; bids on an active Auction remain allowed when the seller subscription has expired and/or the seller has an active Commerce Restriction, while account suspension/ban and security protections still apply.
+- Existing orders and transaction obligations remain completable after subscription expiry.
+- Expired sellers retain access to their seller workspace and management of existing obligations.
 - Seller profile is created during seller registration; authority becomes active when applicable requirements, including subscription, are satisfied.
 
 **Cross-references:** B-04, B-08, B-11, B-15.
@@ -56,8 +63,9 @@
 
 ## B-04 — KYC Consequences
 
-- KYC affects Buy/Bid actions when cumulative Buy + Bid reaches Rp1,000,000 or more.
-- Bid counts even if the user loses.
+- KYC affects Buy/Bid actions when accumulated completed Buy plus the current Bid/Buy reaches Rp1,000,000 or more.
+- Only completed Buy accumulates permanently; losing/previous bids do not.
+- A single Bid of Rp1,000,000 or more triggers KYC immediately.
 - KYC is required for withdrawal.
 - KYC status does not automatically remove seller authority.
 - Status changes require reasons and audit records.
@@ -228,10 +236,15 @@ Audit records must never contain passwords, tokens, original NIK, or full bank a
 ## B-15 — KYC and Marketplace Authority
 
 - KYC is not a prerequisite for seller registration or marketplace operation.
+- Seller authority requires an active account, a valid seller profile, and an active subscription within its valid period.
 - Seller authority is determined by account status, seller profile, and subscription.
 - KYC controls only the Buy/Bid threshold, bank account addition eligibility, and withdrawal actions.
-- Bid amount counts even if the user loses.
+- Only completed Buy counts toward permanent KYC accumulation; the current Bid is evaluated against that accumulation and does not add to it. Losing/previous bids do not accumulate.
 - Commerce/Seller owns seller authority rules; Platform/Capability enforces them.
+- Expired subscription prevents creating new For Sale listings, creating new Auctions, relisting, and activating new market exposure.
+- An already-active Auction continues to completion after the seller's subscription expires; bids on an active Auction remain allowed when the seller subscription has expired and/or the seller has an active Commerce Restriction, while account suspension/ban and security protections still apply.
+- Existing orders and transaction obligations remain completable after subscription expiry.
+- Expired sellers retain access to their seller workspace and management of existing obligations.
 
 **Cross-references:** B-01, B-04, B-11.
 

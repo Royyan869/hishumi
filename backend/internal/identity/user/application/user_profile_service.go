@@ -11,6 +11,7 @@ import (
 	firebaseauth "firebase.google.com/go/v4/auth"
 	"github.com/google/uuid"
 	"github.com/hishumi/backend/internal/commerce/governance/commercegov"
+	seller "github.com/hishumi/backend/internal/commerce/seller"
 	sellerRepo "github.com/hishumi/backend/internal/commerce/seller/repository"
 	subscriptionEntity "github.com/hishumi/backend/internal/commerce/subscription/entity"
 	subscriptionRepo "github.com/hishumi/backend/internal/commerce/subscription/repository"
@@ -20,7 +21,6 @@ import (
 	"github.com/hishumi/backend/internal/identity/user/delivery/http/dto"
 	userEntity "github.com/hishumi/backend/internal/identity/user/domain/entity"
 	"github.com/hishumi/backend/internal/pkg/publiccard"
-	"github.com/hishumi/backend/internal/platform/capability"
 	"github.com/hishumi/backend/internal/platform/events"
 	"github.com/hishumi/backend/internal/platform/mediaresolve"
 	outboxInfra "github.com/hishumi/backend/internal/platform/outbox/infrastructure/repository"
@@ -71,10 +71,10 @@ type refreshSessionRevoker interface {
 // make a user a Seller.
 //
 // MARKET AUTHORITY (HasMarketAuthority) is the canonical market verdict and
-// MUST equal capability.CanonicalMarketAuthorityVerdict: account active AND
-// seller_profiles row exists AND in-window active subscription. It is the same
-// verdict RequireSellerMiddleware enforces; this snapshot only reports it,
-// never grants it.
+// MUST equal seller.SellerAuthorityVerdict(ActionMarketEntry, ...): account
+// active AND seller_profiles row exists AND in-window active subscription. It
+// is the same verdict RequireSellerMiddleware enforces; this snapshot only
+// reports it, never grants it.
 type SellerState struct {
 	IsSeller              bool
 	HasActiveSubscription bool
@@ -609,7 +609,8 @@ func (s *UserProfileService) getSellerState(ctx context.Context, tx db.Tx, userI
 	// Never-paid users have no interval and therefore no market authority; a
 	// subscription without a saved profile, or an inactive account, likewise
 	// yields no authority. Identical to RequireSellerMiddleware enforcement.
-	state.HasMarketAuthority = capability.CanonicalMarketAuthorityVerdict(
+	state.HasMarketAuthority = seller.SellerAuthorityVerdict(
+		seller.ActionMarketEntry,
 		accountActive,
 		hasSellerProfile,
 		state.HasActiveSubscription,

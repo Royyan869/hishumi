@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
+	commercegovrepo "github.com/hishumi/backend/internal/commerce/governance/commercegov/infrastructure/repository"
 	commerceShared "github.com/hishumi/backend/internal/commerce/shared"
 	outboxRepo "github.com/hishumi/backend/internal/platform/outbox/infrastructure/repository"
 	socialApp "github.com/hishumi/backend/internal/social/graph/application"
@@ -71,6 +72,7 @@ func newBlockBidService(t *testing.T, database *db.DB) *AuctionService {
 	svc.SetBidderKYCGuard(approvedBidderKYCStub{})
 	// BLOCK ENFORCEMENT: canonical authority, exactly as production wires it.
 	wireTestBlockGuard(svc)
+	svc.SetCommerceGovRepository(commercegovrepo.NewRepository())
 	return svc
 }
 

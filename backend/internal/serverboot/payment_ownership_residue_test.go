@@ -3,6 +3,7 @@ package serverboot
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -74,7 +75,7 @@ func TestPaymentOwnershipResidue_ServerbootIsCompositionOnly(t *testing.T) {
 			t.Fatalf("serverboot must only construct/wire the canonical payment services and handler (%q missing)", want)
 		}
 	}
-	if !strings.Contains(dependenciesSrc, "PaymentHandler:         paymentHandler,") {
+	if !regexp.MustCompile(`(?m)^[ \t]*PaymentHandler:[ \t]+paymentHandler,[ \t]*$`).MatchString(dependenciesSrc) {
 		t.Fatal("serverboot must inject the canonical payment handler into Dependencies")
 	}
 }

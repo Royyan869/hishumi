@@ -4,11 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/hishumi/backend/internal/audit"
-	"github.com/hishumi/backend/internal/platform/capability"
+	"github.com/hishumi/backend/internal/commerce/seller"
 	capabilityEntity "github.com/hishumi/backend/internal/platform/capability/entity"
 	"github.com/hishumi/backend/internal/platform/capability/invariant"
 	"github.com/hishumi/backend/pkg/db"
@@ -49,199 +48,102 @@ func (rc *RoleCheckerDB) IsAdmin(ctx context.Context, userID uuid.UUID) (bool, e
 	return role == capabilityEntity.AdminRole, nil
 }
 
-// HasActiveSellerCapabilityTx is the in-transaction variant of
-// HasActiveSellerCapability: identical three-gate predicate evaluated with
-// the caller's tx so the verdict shares the mutation's snapshot. Use it for
-// checks that must be atomic with a write (create/publish gates).
-func (rc *RoleCheckerDB) HasActiveSellerCapabilityTx(ctx context.Context, tx db.Tx, sellerID uuid.UUID) (bool, error) {
-	if IsSystemCaller(sellerID) {
-		return true, nil
-	}
-
-	// GATE 1: ACCOUNT STATUS CHECK (tx-scoped truth)
+// sellerAuthorityTx gathers Commerce/Seller authority facts from the caller's
+// transaction and delegates the decision to the ONE canonical predicate owned
+// by Commerce/Seller (commerce/seller.SellerAuthorityVerdict).
+//
+// No SystemCallerID bypass exists: system identity is attribution, not seller
+// authority. A caller must satisfy the same account/profile/subscription facts
+// as any other seller.
+//
+// Account-state denials are business facts (verdict false); infrastructure
+// failures propagate so callers fail closed rather than silently misclassify.
+func (rc *RoleCheckerDB) sellerAuthorityTx(
+	ctx context.Context,
+	tx db.Tx,
+	sellerID uuid.UUID,
+	action seller.AuthorityAction,
+) (bool, error) {
 	accountActive := true
 	if err := rc.accountStatusChecker.EnsureActiveTx(ctx, tx, sellerID); err != nil {
-		// Sellers who are suspended or banned CANNOT operate, regardless of subscription.
-		accountActive = false
-	}
-
-	// GATE 2: SELLER PROFILE CHECK
-	var hasSellerProfile bool
-	err := tx.QueryRow(ctx, `
-		SELECT EXISTS(
-			SELECT 1 FROM seller_profiles WHERE user_id = $1 LIMIT 1
-		)
-	`, sellerID).Scan(&hasSellerProfile)
-	if err != nil {
-		return false, fmt.Errorf("failed to check seller profile: %w", err)
-	}
-
-	if !hasSellerProfile {
-		return capability.CanonicalMarketAuthorityVerdict(accountActive, false, false), nil
-	}
-
-	// GATE 3: SUBSCRIPTION TIME BOUNDS CHECK
-	var subscriptionStatus string
-	var startedAt, expiresAt time.Time
-	err = tx.QueryRow(ctx, `
-		SELECT status, started_at, expires_at
-		FROM seller_subscriptions
-		WHERE user_id = $1
-		  AND status = 'active'
-		  AND started_at <= NOW()
-		  AND NOW() < expires_at
-		ORDER BY started_at DESC
-		LIMIT 1
-	`, sellerID).Scan(&subscriptionStatus, &startedAt, &expiresAt)
-	hasActiveSubscription := err == nil
-	if err != nil {
-		if err.Error() == "no rows in result set" {
-			return capability.CanonicalMarketAuthorityVerdict(accountActive, hasSellerProfile, false), nil
-		}
-		return false, fmt.Errorf("failed to check subscription: %w", err)
-	}
-
-	// ONE verdict: account active AND profile exists AND in-window subscription.
-	return capability.CanonicalMarketAuthorityVerdict(accountActive, hasSellerProfile, hasActiveSubscription), nil
-}
-
-// HasSellerAccountAuthorityTx is the subscription-exempt seller-authority
-// variant: account-active AND seller-profile-exists, evaluated with the
-// caller's tx so check and mutation run in the same transaction and session.
-// (Under the callers' PostgreSQL READ COMMITTED isolation each statement
-// observes its own snapshot; these reads lock no authority rows.)
-//
-// Owner final decisions 1-3 (Option A): an ACTIVE auction keeps accepting bids
-// after the seller's subscription expires AND after the seller becomes
-// commerce-restricted — the winner still settles and restriction keeps biting
-// at market-entry (Create, Relist, activation). The subscription window is
-// therefore NOT part of this verdict. Account status (suspended/banned/
-// removed) and profile existence still deny — expiry or restriction alone must
-// never be confused with an account action.
-//
-// Transport failures return an error (fail closed); denials return false, nil.
-func (rc *RoleCheckerDB) HasSellerAccountAuthorityTx(ctx context.Context, tx db.Tx, sellerID uuid.UUID) (bool, error) {
-	if IsSystemCaller(sellerID) {
-		return true, nil
-	}
-
-	// GATE 1: ACCOUNT STATUS CHECK (same-transaction observation). Suspended,
-	// banned, removed, or otherwise inactive accounts cannot transact even
-	// when a subscription row is still in-window — the bid-path exception
-	// covers subscription expiry and commerce restriction only.
-	accountActive := true
-	if err := rc.accountStatusChecker.EnsureActiveTx(ctx, tx, sellerID); err != nil {
-		if errors.Is(err, ErrAccountSuspended) || errors.Is(err, ErrAccountBanned) ||
-			errors.Is(err, ErrAccountInactive) || errors.Is(err, ErrAccountRemoved) ||
-			errors.Is(err, ErrInvalidCaller) {
+		if isAccountInactiveError(err) {
 			accountActive = false
 		} else {
 			return false, fmt.Errorf("failed to check account status: %w", err)
 		}
 	}
 
-	// GATE 2: SELLER PROFILE CHECK (same-transaction observation).
 	var hasSellerProfile bool
-	err := tx.QueryRow(ctx, `
+	if err := tx.QueryRow(ctx, `
 		SELECT EXISTS(
 			SELECT 1 FROM seller_profiles WHERE user_id = $1 LIMIT 1
 		)
-	`, sellerID).Scan(&hasSellerProfile)
-	if err != nil {
+	`, sellerID).Scan(&hasSellerProfile); err != nil {
 		return false, fmt.Errorf("failed to check seller profile: %w", err)
 	}
 
-	// NOTE: no subscription gate — see doc comment above.
-	return accountActive && hasSellerProfile, nil
-}
-
-// HasActiveSellerCapability checks if the user has active seller capability.
-//
-// Seller capability requires all of the canonical market-authority predicate
-// (see capability.CanonicalMarketAuthorityVerdict):
-// 1. Account must be operational
-// 2. Seller profile must exist
-// 3. Subscription interval must satisfy started_at <= now < expires_at
-//
-// This is the canonical check for market-facing seller operations. The gates
-// below evaluate the SAME predicate every other hasMarketAuthority producer
-// uses; only the data source differs (direct row reads here).
-func (rc *RoleCheckerDB) HasActiveSellerCapability(ctx context.Context, userID uuid.UUID) (bool, error) {
-	if IsSystemCaller(userID) {
-		return true, nil
-	}
-
-	// ============================================================
-	// GATE 1: ACCOUNT STATUS CHECK (DB-backed truth)
-	// ============================================================
-	// Sellers who are suspended or banned CANNOT operate, regardless of subscription.
-	// This uses the backend-authoritative DB account status, not Firebase claims.
-	accountActive := true
-	if err := rc.accountStatusChecker.EnsureActive(ctx, userID); err != nil {
-		// Account is suspended, banned, or inactive
-		// Return false to indicate no capability - the error contains the reason
-		accountActive = false
-	}
-
-	// ============================================================
-	// GATE 2: SELLER PROFILE CHECK
-	// ============================================================
-	// Check if user has seller profile
-	var hasSellerProfile bool
-	err := rc.db.Pool().QueryRow(ctx, `
-		SELECT EXISTS(
-			SELECT 1 FROM seller_profiles WHERE user_id = $1 LIMIT 1
-		)
-	`, userID).Scan(&hasSellerProfile)
-	if err != nil {
-		return false, fmt.Errorf("failed to check seller profile: %w", err)
-	}
-
-	if !hasSellerProfile {
-		// Short-circuit: without a profile the canonical verdict is false
-		// regardless of subscription state. The final return below evaluates
-		// the same predicate for clarity.
-		return capability.CanonicalMarketAuthorityVerdict(accountActive, false, false), nil
-	}
-
-	// ============================================================
-	// GATE 3: SUBSCRIPTION TIME BOUNDS CHECK
-	// ============================================================
-	var subscriptionStatus string
-	var startedAt, expiresAt time.Time
-	err = rc.db.Pool().QueryRow(ctx, `
-		SELECT status, started_at, expires_at
-		FROM seller_subscriptions
-		WHERE user_id = $1
-		  AND status = 'active'
-		  AND started_at <= NOW()
-		  AND NOW() < expires_at
-		ORDER BY started_at DESC
-		LIMIT 1
-	`, userID).Scan(&subscriptionStatus, &startedAt, &expiresAt)
-	hasActiveSubscription := err == nil
-	if err != nil {
-		if err.Error() == "no rows in result set" {
-			return capability.CanonicalMarketAuthorityVerdict(accountActive, hasSellerProfile, false), nil
+	hasActiveSubscription := false
+	if action == seller.ActionMarketEntry && hasSellerProfile {
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1
+				FROM seller_subscriptions
+				WHERE user_id = $1
+				  AND status = 'active'
+				  AND started_at <= NOW()
+				  AND NOW() < expires_at
+			)
+		`, sellerID).Scan(&hasActiveSubscription); err != nil {
+			return false, fmt.Errorf("failed to check subscription: %w", err)
 		}
-		return false, fmt.Errorf("failed to check subscription: %w", err)
 	}
 
-	// ONE verdict: account active AND profile exists AND in-window subscription.
-	return capability.CanonicalMarketAuthorityVerdict(accountActive, hasSellerProfile, hasActiveSubscription), nil
+	return seller.SellerAuthorityVerdict(
+		action,
+		accountActive,
+		hasSellerProfile,
+		hasActiveSubscription,
+	), nil
 }
 
-// hasTimeBoundedSellerCapability is the runtime fail-safe for seller authority.
-// A subscription grants capability only while it is active and the current
-// time is within the subscription interval.
-func hasTimeBoundedSellerCapability(status string, startedAt, expiresAt, now time.Time) bool {
-	if status != "active" {
-		return false
+func isAccountInactiveError(err error) bool {
+	return errors.Is(err, ErrAccountSuspended) ||
+		errors.Is(err, ErrAccountBanned) ||
+		errors.Is(err, ErrAccountInactive) ||
+		errors.Is(err, ErrAccountRemoved) ||
+		errors.Is(err, ErrInvalidCaller)
+}
+
+// HasActiveSellerCapabilityTx is the in-transaction market-entry variant of
+// HasActiveSellerCapability: the same canonical seller-authority verdict
+// evaluated with the caller's tx so the verdict shares the mutation's snapshot.
+func (rc *RoleCheckerDB) HasActiveSellerCapabilityTx(ctx context.Context, tx db.Tx, sellerID uuid.UUID) (bool, error) {
+	return rc.sellerAuthorityTx(ctx, tx, sellerID, seller.ActionMarketEntry)
+}
+
+// HasSellerActiveAuctionAuthorityTx is the canonical continuation gate for an
+// already-ACTIVE auction: account security + seller profile are required,
+// while subscription expiry and Commerce Restriction are not inputs to this
+// authority action. Used only by PlaceBid on an existing active auction.
+func (rc *RoleCheckerDB) HasSellerActiveAuctionAuthorityTx(ctx context.Context, tx db.Tx, sellerID uuid.UUID) (bool, error) {
+	return rc.sellerAuthorityTx(ctx, tx, sellerID, seller.ActionActiveAuctionContinuation)
+}
+
+// HasActiveSellerCapability checks if the user may enter the seller market.
+// It evaluates the canonical Commerce/Seller verdict (account active + seller
+// profile + in-window active subscription) inside a transaction using the
+// same implementation as HasActiveSellerCapabilityTx.
+func (rc *RoleCheckerDB) HasActiveSellerCapability(ctx context.Context, userID uuid.UUID) (bool, error) {
+	var verdict bool
+	err := rc.db.WithTx(ctx, func(tx db.Tx) error {
+		var err error
+		verdict, err = rc.sellerAuthorityTx(ctx, tx, userID, seller.ActionMarketEntry)
+		return err
+	})
+	if err != nil {
+		return false, err
 	}
-	if now.Before(startedAt) {
-		return false
-	}
-	return now.Before(expiresAt)
+	return verdict, nil
 }
 
 // IsSeller checks if the user is a Seller.

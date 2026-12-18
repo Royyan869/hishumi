@@ -72,9 +72,9 @@ func TestOrderBlock_Episode_T1T5(t *testing.T) {
 	// T0: real bid before any block exists.
 	require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
 		_, err := auctionSvc.PlaceBid(ctx, tx, auctionApp.PlaceBidInput{
-			AuctionID:    auctionID,
-			BidderID:     f.buyerID,
-			Amount:       winningBid,
+			AuctionID:      auctionID,
+			BidderID:       f.buyerID,
+			Amount:         winningBid,
 			IdempotencyKey: "t1t5-pre-" + uuid.New().String(),
 		})
 		return err
@@ -106,9 +106,9 @@ func TestOrderBlock_Episode_T1T5(t *testing.T) {
 	// T4: B attempts a new bid → denied while the block is active.
 	require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
 		_, err := auctionSvc.PlaceBid(ctx, tx, auctionApp.PlaceBidInput{
-			AuctionID:    auctionID,
-			BidderID:     f.buyerID,
-			Amount:       winningBid + 10_000,
+			AuctionID:      auctionID,
+			BidderID:       f.buyerID,
+			Amount:         winningBid + 10_000,
 			IdempotencyKey: "t1t5-race-" + uuid.New().String(),
 		})
 		requireBlockedDenial(t, err)
@@ -131,7 +131,7 @@ func TestOrderBlock_Episode_T1T5(t *testing.T) {
 	// The pre-E1 bid remains eligible: settle the auction and check out.
 	settleBlockAuctionForBidWin(t, ctx, tdb, auctionID)
 	input := af.auctionInput(f.buyerID, winningBid, orderentity.AuctionSettlementBidWin)
-	stage5PricingToken(t, f.ctx, f.tdb, input.PricingSnapshot, f.buyerID, f.buyerAddressID, f.optionID)
+	af.seedAuctionToken(t, input.PricingSnapshot)
 	order, err := af.createAuctionOrder(input)
 	require.NoError(t, err, "pre-block bid stays eligible: recorded before the current episode began")
 	require.NotNil(t, order)
@@ -191,9 +191,9 @@ func TestOrderBlock_StaleTxStart_EpisodeUsesPostLockTime(t *testing.T) {
 		// REAL PlaceBid inside the lock-holding tx: recorded_at is generated
 		// here (t1), after the lock was acquired.
 		_, err := auctionSvc.PlaceBid(ctx, tx, auctionApp.PlaceBidInput{
-			AuctionID:    auctionID,
-			BidderID:     f.buyerID,
-			Amount:       winningBid,
+			AuctionID:      auctionID,
+			BidderID:       f.buyerID,
+			Amount:         winningBid,
 			IdempotencyKey: "stale-tx-" + uuid.New().String(),
 		})
 		return err
@@ -221,7 +221,7 @@ func TestOrderBlock_StaleTxStart_EpisodeUsesPostLockTime(t *testing.T) {
 	// And the F3 checkout must ALLOW the bid: it predates the episode.
 	settleBlockAuctionForBidWin(t, ctx, tdb, auctionID)
 	input := af.auctionInput(f.buyerID, winningBid, orderentity.AuctionSettlementBidWin)
-	stage5PricingToken(t, f.ctx, f.tdb, input.PricingSnapshot, f.buyerID, f.buyerAddressID, f.optionID)
+	af.seedAuctionToken(t, input.PricingSnapshot)
 	order, err := af.createAuctionOrder(input)
 	require.NoError(t, err, "stale-tx bid predates the post-lock episode start: checkout must allow")
 	require.NotNil(t, order)

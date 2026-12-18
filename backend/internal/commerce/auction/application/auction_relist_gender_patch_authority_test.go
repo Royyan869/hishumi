@@ -67,13 +67,14 @@ func newRelistGenderService(
 	setupID := uuid.New()
 	tx := &auctionUpdateSpyTx{row: auctionUpdateSpyRow{auction: auction}}
 	svc := &AuctionService{
-		auctionRepo: &auctionRepo.AuctionRepository{},
-		productRepo: productRepo,
-		ownership:   auth.NewOwnershipValidator(),
-		roleChecker: auctionRoleCheckerStub{hasCapability: true},
-		addressRepo: newStubOriginAddressRepo(),
-		log:         zap.NewNop(),
-		outboxRepo:  &outboxRepo.OutboxRepository{},
+		auctionRepo:     &auctionRepo.AuctionRepository{},
+		productRepo:     productRepo,
+		ownership:       auth.NewOwnershipValidator(),
+		roleChecker:     auctionRoleCheckerStub{hasCapability: true},
+		commerceGovRepo: &auctionCommerceRestrictionRepo{restricted: false},
+		addressRepo:     newStubOriginAddressRepo(),
+		log:             zap.NewNop(),
+		outboxRepo:      &outboxRepo.OutboxRepository{},
 		shippingCoverageRepo: relistCoverageRepoStub{
 			coverage: &shippingEntity.ShippingCoverage{IsAvailable: true},
 		},
