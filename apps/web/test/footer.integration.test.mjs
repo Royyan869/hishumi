@@ -1,12 +1,13 @@
 // Footer — renders on every page using the root layout.
 // Proves against the REAL production server (`next start`):
-//   - identity is limited to the logo and Beranda, with old brand copy removed
+//   - logo and Beranda are removed, with old brand copy gone too
 //   - Fitur links use canonical labels (Komunitas, For Sale, Lelang)
 //   - Bantuan & Kontak holds /support and both official mailto links
 //   - Informasi holds /about and all five legal documents
+//   - Unduh Aplikasi is the fourth main column with both store badges
 //   - legal links are not repeated in the bottom strip
 //   - Google Play + App Store badges remain visible, non-interactive visuals
-//   - l10n copyright stays dynamic
+//   - bottom strip only shows the dynamic copyright
 //   - exactly one footer and one shared app-install banner per page
 //   - footer present on home AND non-home layout pages
 //
@@ -104,18 +105,15 @@ function linksIn(html) {
   }));
 }
 
-test('footer identity is the logo and Beranda without old brand copy', async () => {
+test('footer omits the logo and Beranda without old brand copy', async () => {
   const html = await (await fetch(`${state.webBase}/`)).text();
   const footer = footerHtml(html);
-  assert.ok(footer.includes('src="/app_logo_text.png"'), 'canonical wordmark logo');
-  assert.ok(footer.includes('alt="HiShumi"'), 'logo names the brand');
-  assert.ok(footer.includes('href="/"'), 'Beranda link target');
-  const berandaIndex = footer.indexOf('href="/"');
-  const fiturIndex = footer.indexOf('footer-fitur-heading');
-  assert.ok(berandaIndex >= 0 && berandaIndex < fiturIndex, 'Beranda belongs to the identity area');
+  assert.ok(!footer.includes('app_logo_text.png'), 'wordmark logo removed');
+  assert.doesNotMatch(footer, /<img\b/, 'footer renders no image');
+  assert.ok(!footer.includes('href="/"'), 'Beranda link target removed');
 
   const text = visibleText(footer);
-  assert.match(text, /Beranda/);
+  assert.doesNotMatch(text, /\bBeranda\b/, 'Beranda link label removed');
   assert.doesNotMatch(text, /Platform Koi Social Commerce/, 'old tagline removed');
   assert.doesNotMatch(text, /HiShumi adalah platform social commerce/, 'old intro removed');
   assert.doesNotMatch(text, /Dikelola oleh PT LABUDA/, 'operator line removed');
@@ -163,6 +161,21 @@ test('footer Informasi group holds About and all legal documents', async () => {
   ]);
 });
 
+test('footer Unduh Aplikasi column is part of the main area before the bottom strip', async () => {
+  const html = await (await fetch(`${state.webBase}/`)).text();
+  const footer = footerHtml(html);
+  const match = footer.match(
+    /<section[^>]*aria-labelledby="footer-unduh-heading"[^>]*>[\s\S]*?<\/section>/,
+  );
+  assert.ok(match, 'Unduh Aplikasi column exists');
+  const unduh = match[0];
+  assert.match(visibleText(unduh), /Unduh Aplikasi/);
+  assert.match(visibleText(unduh), /Google Play/);
+  assert.match(visibleText(unduh), /App Store/);
+  const bottomStart = footer.lastIndexOf('border-t');
+  assert.ok(footer.indexOf(unduh) < bottomStart, 'store badges live in the main grid, not the bottom');
+});
+
 test('footer legal links are not duplicated in the bottom strip', async () => {
   const html = await (await fetch(`${state.webBase}/`)).text();
   const footer = footerHtml(html);
@@ -178,8 +191,19 @@ test('footer legal links are not duplicated in the bottom strip', async () => {
     const count = (footer.match(new RegExp(`href="${href}"`, 'g')) ?? []).length;
     assert.equal(count, 1, `${href} appears exactly once`);
   }
-  const bottomArea = footer.slice(footer.lastIndexOf('</nav>') + '</nav>'.length);
+  const bottomArea = footer.slice(footer.lastIndexOf('</section>') + '</section>'.length);
   assert.deepEqual(linksIn(bottomArea), [], 'bottom strip contains no links');
+  assert.doesNotMatch(
+    bottomArea,
+    /role="img"|Google Play|App Store/,
+    'bottom strip contains no store badges',
+  );
+  const year = new Date().getFullYear();
+  assert.equal(
+    visibleText(bottomArea).trim(),
+    `© ${year} Tim HiShumi`,
+    'bottom strip only contains the copyright',
+  );
 });
 
 test('footer emits only the approved internal link set', async () => {
@@ -190,7 +214,6 @@ test('footer emits only the approved internal link set', async () => {
     .filter((href) => href.startsWith('/'))
     .sort();
   assert.deepEqual(internalHrefs, [
-    '/',
     '/about',
     '/auction',
     '/auction-rules',
@@ -248,8 +271,10 @@ test('non-home layout pages render the same footer', async () => {
     const html = await (await fetch(`${state.webBase}${route}`)).text();
     const footer = footerHtml(html);
     const text = visibleText(footer);
-    assert.ok(footer.includes('src="/app_logo_text.png"'), `logo on ${route}`);
+    assert.ok(!footer.includes('app_logo_text.png'), `logo removed on ${route}`);
+    assert.ok(!footer.includes('href="/"'), `Beranda link removed on ${route}`);
     assert.match(text, /Fitur/, `Fitur group on ${route}`);
+    assert.match(text, /Unduh Aplikasi/, `download group on ${route}`);
     assert.match(text, /Google Play/, `store badges on ${route}`);
     const year = new Date().getFullYear().toString();
     assert.ok(text.includes(`© ${year} Tim HiShumi`), `copyright on ${route}`);

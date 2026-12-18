@@ -325,6 +325,28 @@ test('valid public content -> 200 with caption, media and author identity', asyn
   assert.ok(html.includes(`/post/${SHARED_POST_ID}`), 'shared projection links to original post');
 });
 
+test('post detail sidebar carries the shared four-item navigation', async () => {
+  const { status, html } = await contentPage(PUBLIC_ID);
+  assert.equal(status, 200);
+  const match = html.match(/<nav[^>]*aria-label="Jelajahi HiShumi"[^>]*>[\s\S]*?<\/nav>/);
+  assert.ok(match, 'Jelajahi HiShumi sidebar renders on post detail');
+  const sidebar = match[0];
+  const links = [...sidebar.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)].map(([, attrs, body]) => ({
+    href: (attrs.match(/href="([^"]*)"/) ?? [])[1],
+    label: visibleText(body).trim(),
+    current: (attrs.match(/aria-current="([^"]*)"/) ?? [])[1] ?? null,
+  }));
+  assert.deepEqual(links, [
+    { href: '/', label: 'Beranda', current: null },
+    { href: '/for-sale', label: 'For Sale', current: null },
+    { href: '/auction', label: 'Lelang', current: null },
+    { href: '/post', label: 'Komunitas', current: 'page' },
+  ]);
+  const text = visibleText(sidebar);
+  assert.doesNotMatch(text, /\bCari\b/, 'Cari is removed from the sidebar');
+  assert.ok(!sidebar.includes('href="/search"'), 'no /search href in the sidebar');
+});
+
 test('shared tombstone projection renders the existing unavailable fallback', async () => {
   const { status, html } = await contentPage(TOMBSTONE_ID);
   assert.equal(status, 200);

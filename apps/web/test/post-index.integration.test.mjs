@@ -385,13 +385,27 @@ test('Post index renders no mutation form or active affordance', async () => {
   assert.ok(!html.includes('>Komentar<'), 'no Comment button on the index');
 });
 
-test('sidebar carries only approved navigation', async () => {
+test('sidebar carries only the approved four navigation links in order', async () => {
   const { html } = await get('/post');
-  const text = visibleText(html);
-  assert.ok(html.includes('href="/"'), 'sidebar links Beranda');
-  assert.ok(html.includes('href="/for-sale"'), 'sidebar links For Sale');
-  assert.ok(html.includes('href="/search"'), 'sidebar links Cari');
+  const match = html.match(/<nav[^>]*aria-label="Jelajahi HiShumi"[^>]*>[\s\S]*?<\/nav>/);
+  assert.ok(match, 'Jelajahi HiShumi sidebar renders');
+  const sidebar = match[0];
+  const links = [...sidebar.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)].map(([, attrs, body]) => ({
+    href: (attrs.match(/href="([^"]*)"/) ?? [])[1],
+    label: visibleText(body).trim(),
+    current: (attrs.match(/aria-current="([^"]*)"/) ?? [])[1] ?? null,
+  }));
+  assert.deepEqual(links, [
+    { href: '/', label: 'Beranda', current: null },
+    { href: '/for-sale', label: 'For Sale', current: null },
+    { href: '/auction', label: 'Lelang', current: null },
+    { href: '/post', label: 'Komunitas', current: 'page' },
+  ]);
+  const text = visibleText(sidebar);
+  assert.doesNotMatch(text, /\bCari\b/, 'Cari is removed from the sidebar');
+  assert.ok(!sidebar.includes('href="/search"'), 'no /search href in the sidebar');
   assert.doesNotMatch(text, /Terpopuler|Peringkat|peringkat|Rekomendasi/, 'no fabricated sidebar content');
+  assert.doesNotMatch(sidebar, /<p\b/, 'no static unclickable sidebar item');
 });
 
 test('header links to /post and the shared banner appears exactly once', async () => {

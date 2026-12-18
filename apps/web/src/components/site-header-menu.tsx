@@ -10,6 +10,9 @@ const NAV_LINKS = [
   { href: '/auction', label: 'Lelang' },
   { href: '/post', label: 'Komunitas' },
   { href: '/support', label: 'Pusat Bantuan' },
+  { href: '/about', label: 'Tentang Kami' },
+  { href: '/terms', label: 'Syarat & Ketentuan' },
+  { href: '/privacy', label: 'Kebijakan Privasi' },
 ] as const;
 
 type NavHref = (typeof NAV_LINKS)[number]['href'];
@@ -17,8 +20,10 @@ type NavHref = (typeof NAV_LINKS)[number]['href'];
 function isActiveRoute(href: NavHref, pathname: string): boolean {
   const current = pathname.replace(/\/+$/, '') || '/';
   if (href === '/') return current === '/';
-  if (href === '/support') return current === '/support';
-  return current === href || current.startsWith(`${href}/`);
+  if (href === '/for-sale' || href === '/auction' || href === '/post') {
+    return current === href || current.startsWith(`${href}/`);
+  }
+  return current === href;
 }
 
 function HamburgerIcon() {
@@ -94,7 +99,7 @@ export function SiteHeaderMenu() {
   }, [open]);
 
   return (
-    <div ref={rootRef}>
+    <div ref={rootRef} className="relative">
       <button
         type="button"
         onClick={() => setMenu((current) => ({ pathname, open: !current.open }))}
@@ -109,9 +114,9 @@ export function SiteHeaderMenu() {
         <nav
           id="site-nav-panel"
           aria-label="Navigasi utama"
-          className="absolute inset-x-0 top-full z-50 max-h-[calc(100dvh-3.5rem)] animate-fade-in overflow-y-auto border-b border-outline-variant bg-surface shadow-xl"
+          className="absolute right-0 top-full z-50 mt-2.5 max-h-[calc(100dvh-4.5rem)] w-[calc(100vw-2rem)] max-w-xs animate-fade-in overflow-y-auto rounded-container border border-outline-variant bg-surface shadow-xl"
         >
-          <div className="mx-auto flex w-full max-w-content flex-col gap-1 px-4 py-3 sm:px-6">
+          <div className="flex w-full flex-col gap-1 p-2">
             {NAV_LINKS.map((link) => {
               const active = isActiveRoute(link.href, pathname);
               return (

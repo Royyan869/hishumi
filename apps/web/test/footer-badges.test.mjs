@@ -55,7 +55,6 @@ test('footer internal links all target routes that exist', () => {
   assert.deepEqual(
     [...routes].sort(),
     [
-      '/',
       '/about',
       '/auction',
       '/auction-rules',
@@ -97,10 +96,15 @@ test('single canonical footer mounted once in the root layout', () => {
   assert.doesNotMatch(src(HOME_PAGE), /SiteFooter/, 'home page no longer mounts its own footer');
 });
 
-test('footer uses semantic grouped navigation landmarks', () => {
+test('footer uses semantic grouped landmarks for all four columns', () => {
   const footer = src(FOOTER);
-  for (const id of ['footer-fitur-heading', 'footer-bantuan-heading', 'footer-informasi-heading']) {
-    assert.ok(footer.includes(`aria-labelledby="${id}"`), `nav labelled by ${id}`);
+  for (const id of [
+    'footer-fitur-heading',
+    'footer-bantuan-heading',
+    'footer-informasi-heading',
+    'footer-unduh-heading',
+  ]) {
+    assert.ok(footer.includes(`aria-labelledby="${id}"`), `column labelled by ${id}`);
     assert.ok(footer.includes(`id="${id}"`), `heading id ${id} exists`);
   }
   assert.ok(footer.includes('<h2'), 'group headings are semantic headings');

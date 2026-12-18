@@ -489,6 +489,26 @@ test('Home introduces the brand pillars with honest links only (public domain in
   assert.doesNotMatch(html, /href="\/profile"/, 'no profile index route is linked');
 });
 
+test('Home does not render the Jelajahi HiShumi sidebar while keeping the pillars section', async () => {
+  const { html } = await home();
+  assert.ok(
+    !html.includes('aria-label="Jelajahi HiShumi"'),
+    'sidebar nav is not rendered on Home',
+  );
+  assert.ok(
+    !html.includes('aria-label="Informasi pendukung"'),
+    'sidebar aside is not rendered on Home',
+  );
+  const pilarAt = html.indexOf('id="pilar"');
+  const pilarEnd = html.indexOf('</section>', pilarAt);
+  assert.ok(pilarAt >= 0 && pilarEnd > pilarAt, 'Home pillars section stays rendered');
+  const pillars = html.slice(pilarAt, pilarEnd);
+  assert.match(visibleText(pillars), /Jelajahi HiShumi/);
+  assert.ok(pillars.includes('href="/for-sale"'), 'For Sale pillar intact');
+  assert.ok(pillars.includes('href="/auction"'), 'Lelang pillar intact');
+  assert.ok(pillars.includes('href="/post"'), 'Komunitas pillar intact');
+});
+
 test('Home keeps the canonical section order: pillars -> For Sale -> Lelang', async () => {
   const { html } = await home();
   const order = ['id="pilar"', 'id="for-sale"', 'id="lelang"'].map((marker) => {

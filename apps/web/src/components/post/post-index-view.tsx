@@ -15,7 +15,7 @@ function Note({ children }: { children: React.ReactNode }) {
  * navigation that already exists. No recommendations, rankings, stats, or
  * editorial material — none has a canonical source.
  */
-export function IndexSidebar() {
+export function IndexSidebar({ activeHref }: { activeHref?: string } = {}) {
   return (
     <aside aria-label="Informasi pendukung" className="flex flex-col gap-4 lg:sticky lg:top-20 lg:self-start">
       <nav
@@ -26,19 +26,25 @@ export function IndexSidebar() {
         {[
           { href: '/', label: 'Beranda' },
           { href: '/for-sale', label: 'For Sale' },
-          { href: '/search', label: 'Cari' },
-        ].map((link) => (
-          <Link
-            key={link.href}
-            href={link.href}
-            className="rounded-button px-2 py-1.5 text-sm text-ink-variant transition hover:bg-surface-variant hover:text-ink"
-          >
-            {link.label}
-          </Link>
-        ))}
-        <p aria-current="page" className="rounded-button bg-surface-variant px-2 py-1.5 text-sm font-medium">
-          Komunitas
-        </p>
+          { href: '/auction', label: 'Lelang' },
+          { href: '/post', label: 'Komunitas' },
+        ].map((link) => {
+          const active = link.href === activeHref;
+          return (
+            <Link
+              key={link.href}
+              href={link.href}
+              aria-current={active ? 'page' : undefined}
+              className={
+                active
+                  ? 'rounded-button bg-surface-variant px-2 py-1.5 text-sm font-medium'
+                  : 'rounded-button px-2 py-1.5 text-sm text-ink-variant transition hover:bg-surface-variant hover:text-ink'
+              }
+            >
+              {link.label}
+            </Link>
+          );
+        })}
       </nav>
     </aside>
   );
@@ -133,7 +139,7 @@ export function PostIndexView({
           ) : null}
         </div>
 
-        <IndexSidebar />
+        <IndexSidebar activeHref="/post" />
       </div>
     </main>
   );

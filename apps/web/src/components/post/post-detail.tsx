@@ -152,7 +152,7 @@ export function PostDetailView({
           </Suspense>
         </section>
         </article>
-        <IndexSidebar />
+        <IndexSidebar activeHref="/post" />
       </div>
     </main>
   );

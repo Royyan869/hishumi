@@ -12,11 +12,12 @@ import { fileURLToPath } from 'node:url';
 const WEB_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const footer = readFileSync(path.join(WEB_DIR, 'src/components/site-footer.tsx'), 'utf8');
 
-test('footer identity is limited to the logo and Beranda link', () => {
-  assert.ok(footer.includes('src="/app_logo_text.png"'), 'wordmark logo present');
-  assert.ok(footer.includes('alt="HiShumi"'), 'logo names the brand');
-  assert.ok(footer.includes('href="/"'), 'home link present');
+test('footer omits the logo and Beranda link', () => {
+  assert.ok(!footer.includes('/app_logo_text.png'), 'wordmark logo removed');
+  assert.ok(!footer.includes('href="/"'), 'home link removed');
+  assert.doesNotMatch(footer, /\bBeranda\b/, 'Beranda label removed');
   const rendered = footer.replace(/^\/\/.*$/gm, '');
+  assert.doesNotMatch(rendered, /<img\b/, 'no image rendered in footer');
   assert.doesNotMatch(rendered, /Platform Koi Social Commerce/, 'old tagline removed');
   assert.doesNotMatch(
     rendered,
@@ -56,6 +57,7 @@ test('footer groups follow canonical product and information labels', () => {
   assert.ok(footer.includes("label: 'Tentang Kami'"), 'About link label present');
   assert.ok(footer.includes('Bantuan &amp; Kontak'), 'help and contact group heading');
   assert.ok(footer.includes('Informasi'), 'information group heading');
+  assert.ok(footer.includes('Unduh Aplikasi'), 'download group heading');
   for (const route of ['/post', '/for-sale', '/auction', '/about', '/terms', '/privacy', '/buyer-policy', '/seller-policy', '/auction-rules']) {
     assert.ok(footer.includes(`href: '${route}'`), `grouped link ${route}`);
   }

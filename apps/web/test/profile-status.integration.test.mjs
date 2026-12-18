@@ -587,6 +587,29 @@ test('valid public profile -> 200 with the username as identity', async () => {
   assert.match(html, /Halo, saya alice\./);
 });
 
+test('profile sidebar carries the shared four-item navigation without marking Komunitas active', async () => {
+  const { status, html } = await profilePage(ACTIVE_ID);
+  assert.equal(status, 200);
+  const match = html.match(/<nav[^>]*aria-label="Jelajahi HiShumi"[^>]*>[\s\S]*?<\/nav>/);
+  assert.ok(match, 'Jelajahi HiShumi sidebar renders on profile');
+  const sidebar = match[0];
+  const links = [...sidebar.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)].map(([, attrs, body]) => ({
+    href: (attrs.match(/href="([^"]*)"/) ?? [])[1],
+    label: visibleText(body).trim(),
+    current: (attrs.match(/aria-current="([^"]*)"/) ?? [])[1] ?? null,
+  }));
+  assert.deepEqual(links, [
+    { href: '/', label: 'Beranda', current: null },
+    { href: '/for-sale', label: 'For Sale', current: null },
+    { href: '/auction', label: 'Lelang', current: null },
+    { href: '/post', label: 'Komunitas', current: null },
+  ]);
+  const text = visibleText(sidebar);
+  assert.doesNotMatch(text, /\bCari\b/, 'Cari is removed from the sidebar');
+  assert.ok(!sidebar.includes('href="/search"'), 'no /search href in the sidebar');
+  assert.doesNotMatch(sidebar, /aria-current="page"/, 'no link is marked active on profile');
+});
+
 test('seller profile -> localized tabs and Tentang content follow the public profile contract', async () => {
   const { status, html, title } = await profilePage(SELLER_ID);
   assert.equal(status, 200);
@@ -639,6 +662,10 @@ test('profile cover: uploaded cover never renders the default behind it', async 
   assert.equal(status, 200);
   assert.match(html, /<img[^>]*src="https:\/\/cdn\.example\.com\/cover\.jpg"/, 'the uploaded cover is the rendered image');
   assert.doesNotMatch(html, /cover_profile\.png/, 'the official default must not be painted behind an uploaded cover');
+  assert.ok(
+    html.includes('class="relative aspect-[9/4] w-full overflow-hidden bg-surface"'),
+    'cover wrapper uses the 9:4 aspect ratio without a fixed height',
+  );
 });
 
 test('profile cover: confirmed missing renders the official default', async () => {

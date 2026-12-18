@@ -72,20 +72,7 @@ export function SiteFooter() {
   return (
     <footer className="border-t border-outline-variant bg-surface">
       <div className="mx-auto w-full max-w-content px-4 py-10 sm:px-6 sm:py-12">
-        <div className="grid grid-cols-1 gap-x-8 gap-y-10 sm:grid-cols-2 lg:grid-cols-[1.15fr_0.75fr_1.15fr_1.25fr] lg:gap-x-10">
-          <div className="flex flex-col items-start gap-4">
-            <img
-              src="/app_logo_text.png"
-              alt="HiShumi"
-              loading="lazy"
-              decoding="async"
-              className="h-8 w-auto object-contain"
-            />
-            <Link href="/" className={LINK_CLASS}>
-              Beranda
-            </Link>
-          </div>
-
+        <div className="grid grid-cols-1 gap-x-8 gap-y-10 sm:grid-cols-2 lg:grid-cols-[0.75fr_1.1fr_1.15fr_1.1fr] lg:gap-x-10">
           <nav aria-labelledby="footer-fitur-heading" className="flex flex-col gap-4">
             <h2 id="footer-fitur-heading" className={HEADING_CLASS}>
               Fitur
@@ -138,45 +125,47 @@ export function SiteFooter() {
               ))}
             </ul>
           </nav>
+
+          <section aria-labelledby="footer-unduh-heading" className="flex flex-col gap-4">
+            <h2 id="footer-unduh-heading" className={HEADING_CLASS}>
+              Unduh Aplikasi
+            </h2>
+            <div role="group" aria-label="Aplikasi HiShumi" className="flex flex-col gap-3">
+              <StoreBadge
+                name="Google Play"
+                kicker="Dapatkan di"
+                url={GOOGLE_PLAY_URL}
+                icon={
+                  <svg viewBox="0 0 24 24" width={24} height={24} fill="currentColor" aria-hidden="true">
+                    <path d="M8 5v14l11-7L8 5Z" />
+                  </svg>
+                }
+              />
+              <StoreBadge
+                name="App Store"
+                kicker="Unduh di"
+                url={APP_STORE_URL}
+                icon={
+                  <svg
+                    viewBox="0 0 24 24"
+                    width={24}
+                    height={24}
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={1.8}
+                    aria-hidden="true"
+                  >
+                    <rect x="7" y="2.5" width="10" height="19" rx="2.5" />
+                    <path d="M11 18.5h2" strokeLinecap="round" />
+                  </svg>
+                }
+              />
+            </div>
+          </section>
         </div>
 
-        <div className="mt-12 flex flex-col gap-6 border-t border-outline-variant pt-8 sm:flex-row sm:items-center sm:justify-between">
+        <div className="mt-12 border-t border-outline-variant pt-8">
           <p className="text-sm text-ink-variant">© {year} Tim HiShumi</p>
-          <div
-            role="group"
-            aria-label="Aplikasi HiShumi"
-            className="flex flex-col gap-3 sm:flex-row sm:items-center"
-          >
-            <StoreBadge
-              name="Google Play"
-              kicker="Dapatkan di"
-              url={GOOGLE_PLAY_URL}
-              icon={
-                <svg viewBox="0 0 24 24" width={24} height={24} fill="currentColor" aria-hidden="true">
-                  <path d="M8 5v14l11-7L8 5Z" />
-                </svg>
-              }
-            />
-            <StoreBadge
-              name="App Store"
-              kicker="Unduh di"
-              url={APP_STORE_URL}
-              icon={
-                <svg
-                  viewBox="0 0 24 24"
-                  width={24}
-                  height={24}
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth={1.8}
-                  aria-hidden="true"
-                >
-                  <rect x="7" y="2.5" width="10" height="19" rx="2.5" />
-                  <path d="M11 18.5h2" strokeLinecap="round" />
-                </svg>
-              }
-            />
-          </div>
         </div>
       </div>
     </footer>
