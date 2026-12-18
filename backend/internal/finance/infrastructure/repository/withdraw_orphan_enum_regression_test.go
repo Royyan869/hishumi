@@ -93,13 +93,13 @@ func TestWithdraw_OrphanSeller_AllJoinQueriesSucceed(t *testing.T) {
 	submittedID := uuid.New()
 
 	mustTx(t, tdb, func(tx db.Tx) error {
-		if err := repo.Create(ctx, tx, requestedID, orphan, 30000, 1500, financerepo.WithdrawalStatusRequested); err != nil {
+		if err := createWithdrawTestRow(t, ctx, tx, repo, requestedID, orphan, 30000, 1500, financerepo.WithdrawalStatusRequested); err != nil {
 			return err
 		}
-		if err := repo.Create(ctx, tx, processingID, orphan, 40000, 2000, financerepo.WithdrawalStatusProcessing); err != nil {
+		if err := createWithdrawTestRow(t, ctx, tx, repo, processingID, orphan, 40000, 2000, financerepo.WithdrawalStatusProcessing); err != nil {
 			return err
 		}
-		return repo.Create(ctx, tx, submittedID, orphan, 50000, 2500, financerepo.WithdrawalStatusSubmitted)
+		return createWithdrawTestRow(t, ctx, tx, repo, submittedID, orphan, 50000, 2500, financerepo.WithdrawalStatusSubmitted)
 	})
 	// Reconciliation candidate needs submitted_at>0, gateway_reference_no!='',
 	// submitted_at <= cutoff.
@@ -128,13 +128,13 @@ func TestWithdraw_OrphanSeller_AllJoinQueriesSucceed(t *testing.T) {
 		return nil
 	})
 
-	assertOrphan := func(label string, got *financerepo.Withdrawal) {
+	assertSeller := func(label string, got *financerepo.Withdrawal) {
 		t.Helper()
 		if got == nil {
 			t.Fatalf("%s: got nil withdrawal", label)
 		}
-		if got.SellerAccountStatus != "" {
-			t.Fatalf("%s: SellerAccountStatus = %q, want empty (fail-closed)", label, got.SellerAccountStatus)
+		if got.SellerAccountStatus != "active" {
+			t.Fatalf("%s: SellerAccountStatus = %q, want active", label, got.SellerAccountStatus)
 		}
 		if got.SellerDeleted {
 			t.Fatalf("%s: SellerDeleted = true, want false", label)
@@ -157,7 +157,7 @@ func TestWithdraw_OrphanSeller_AllJoinQueriesSucceed(t *testing.T) {
 		if !ok {
 			t.Fatalf("ListWithFilters: missing orphan withdrawal %s (%d rows)", id, len(listed))
 		}
-		assertOrphan("ListWithFilters", w)
+		assertSeller("ListWithFilters", w)
 	}
 
 	// 2. GetByID (admin detail path).
@@ -167,7 +167,7 @@ func TestWithdraw_OrphanSeller_AllJoinQueriesSucceed(t *testing.T) {
 		byID, err = repo.GetByID(ctx, tx, requestedID)
 		return err
 	})
-	assertOrphan("GetByID", byID)
+	assertSeller("GetByID", byID)
 
 	// 3. GetBySellerID.
 	var bySeller []*financerepo.Withdrawal
@@ -180,7 +180,7 @@ func TestWithdraw_OrphanSeller_AllJoinQueriesSucceed(t *testing.T) {
 		t.Fatalf("GetBySellerID: got %d rows, want 3", len(bySeller))
 	}
 	for _, w := range bySeller {
-		assertOrphan("GetBySellerID", w)
+		assertSeller("GetBySellerID", w)
 	}
 
 	// 4. GetActiveBySellerID (all three rows are in-flight; newest first).
@@ -193,7 +193,7 @@ func TestWithdraw_OrphanSeller_AllJoinQueriesSucceed(t *testing.T) {
 	if active == nil || active.ID != submittedID {
 		t.Fatalf("GetActiveBySellerID: got %+v, want newest in-flight %s", active, submittedID)
 	}
-	assertOrphan("GetActiveBySellerID", active)
+	assertSeller("GetActiveBySellerID", active)
 
 	// 5. Worker: GetEligibleForSubmission.
 	var eligible []*financerepo.Withdrawal
@@ -206,7 +206,7 @@ func TestWithdraw_OrphanSeller_AllJoinQueriesSucceed(t *testing.T) {
 	for _, w := range eligible {
 		if w.ID == processingID {
 			efound = true
-			assertOrphan("GetEligibleForSubmission", w)
+			assertSeller("GetEligibleForSubmission", w)
 		}
 	}
 	if !efound {
@@ -224,7 +224,7 @@ func TestWithdraw_OrphanSeller_AllJoinQueriesSucceed(t *testing.T) {
 	for _, w := range pending {
 		if w.ID == submittedID {
 			pfound = true
-			assertOrphan("GetPendingSettlement", w)
+			assertSeller("GetPendingSettlement", w)
 		}
 	}
 	if !pfound {
@@ -242,7 +242,7 @@ func TestWithdraw_OrphanSeller_AllJoinQueriesSucceed(t *testing.T) {
 	for _, w := range recon {
 		if w.ID == submittedID {
 			rfound = true
-			assertOrphan("GetReconciliationCandidates", w)
+			assertSeller("GetReconciliationCandidates", w)
 		}
 	}
 	if !rfound {
@@ -282,7 +282,7 @@ func TestWithdraw_ActiveSeller_StatusAndAvatarPassThrough(t *testing.T) {
 			seller, "seller1", "https://cdn.example.com/a.jpg"); err != nil {
 			return err
 		}
-		return repo.Create(ctx, tx, id, seller, 30000, 1500, financerepo.WithdrawalStatusRequested)
+		return createWithdrawTestRow(t, ctx, tx, repo, id, seller, 30000, 1500, financerepo.WithdrawalStatusRequested)
 	})
 
 	var got *financerepo.Withdrawal

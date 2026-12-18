@@ -188,7 +188,35 @@ class AuthProfileRepository {
         );
       }
 
-      final currentUserResult = await _userDatasource.getCurrentUser();
+      // Post-exchange self snapshot during the active complete-profile session
+      // transition: the session binding is still withheld until the controller
+      // commits. Read the access credential as a ticket-scoped snapshot and
+      // send it explicitly (skipAuth) so a newer transition's token can never
+      // be substituted while this HTTP request is in flight.
+      final accessTokenResult = await credentialGate.readAccessToken(
+        ticketGeneration: ticketGeneration,
+      );
+      if (accessTokenResult.isError || accessTokenResult.data == null) {
+        return Result.error(
+          AuthFailure.completeProfileFailed.name,
+          code: accessTokenResult.errorCode,
+        );
+      }
+      final currentUserResult = await _userDatasource
+          .getCurrentUserWithAccessToken(accessTokenResult.data!);
+
+      // The self-read is only usable while this exact transition ticket is
+      // still current; stale responses are discarded before any mapping,
+      // mismatch cleanup, or credential mutation.
+      final ticketValidation = await credentialGate.verifyMaterialPresent(
+        ticketGeneration: ticketGeneration,
+      );
+      if (ticketValidation.isError) {
+        return Result.error(
+          AuthFailure.completeProfileFailed.name,
+          code: ticketValidation.errorCode,
+        );
+      }
       if (currentUserResult.isError || currentUserResult.data == null) {
         return Result.error(
           AuthFailure.completeProfileFailed.name,

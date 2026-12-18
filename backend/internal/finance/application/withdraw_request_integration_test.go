@@ -128,15 +128,10 @@ func (a *withdrawalIntegrationAuthority) RecordWithdrawalComplete(
 
 type withdrawalVerificationGate struct {
 	verified bool
-	reviewed bool
 }
 
 func (g withdrawalVerificationGate) IsUserVerifiedTx(_ context.Context, _ db.Tx, _ uuid.UUID) (bool, error) {
 	return g.verified, nil
-}
-
-func (g withdrawalVerificationGate) IsReviewedBankAccountTx(_ context.Context, _ db.Tx, _, _ uuid.UUID) (bool, error) {
-	return g.reviewed, nil
 }
 
 func setupWithdrawalIntegrationService(
@@ -165,7 +160,7 @@ func setupWithdrawalIntegrationService(
 				id, user_id, bank_name, bank_code, account_number, account_holder_name,
 				is_default, status, deleted_at, created_at, updated_at
 			)
-			VALUES ($1, $2, 'Bank Central Asia', 'BCA', '1234567890', 'Seller One', true, 'active', NULL, $3, $3)
+			VALUES ($1, $2, 'Bank Central Asia', 'BCA', '1234567890', 'Seller One', true, 'approved', NULL, $3, $3)
 		`, bankID, sellerID, now)
 		require.NoError(t, err)
 
@@ -193,7 +188,6 @@ func setupWithdrawalIntegrationService(
 	require.NoError(t, err)
 
 	authority := &withdrawalIntegrationAuthority{
-		ledgerRepo:          financerepo.NewLedgerRepository(),
 		sellerPayableID:     sellerPayableID,
 		withdrawalPendingID: withdrawalPendingID,
 		withdrawable:        withdrawable,
@@ -201,7 +195,6 @@ func setupWithdrawalIntegrationService(
 
 	svc := &WithdrawService{
 		db:                   tdb,
-		ledgerRepo:           financerepo.NewLedgerRepository(),
 		withdrawRepo:         financerepo.NewWithdrawRepository(),
 		bankAccountRepo:      bankaccountrepo.NewBankAccountRepository(),
 		roleChecker:          &mockRoleChecker{},
@@ -210,7 +203,6 @@ func setupWithdrawalIntegrationService(
 		adminAuditLogger:     &mockAdminAuditLogger{},
 		verificationService: withdrawalVerificationGate{
 			verified: true,
-			reviewed: true,
 		},
 		outboxRepo: nil,
 	}
@@ -273,6 +265,80 @@ func seedWithdrawalRowFromService(
 		SellerID: sellerID,
 		Amount:   amount,
 	})
+}
+
+func TestRequestWithdrawal_ApprovedBank_SuccessReservesLedgerAndSnapshotsAccount(t *testing.T) {
+	tdb, svc, sellerID, _, cleanup := setupWithdrawalIntegrationService(t, 500000)
+	defer cleanup()
+	ctx := context.Background()
+
+	out, err := svc.RequestWithdrawal(ctx, CanonicalRequestWithdrawalInput{
+		SellerID: sellerID,
+		Amount:   100000,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, out)
+	require.Equal(t, int64(100000), out.Amount)
+	require.Equal(t, int64(5000), out.FeeAmount)
+
+	require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
+		var status, bankName, bankCode, accountNumber, holder string
+		require.NoError(t, tx.QueryRow(ctx, `
+			SELECT status::text, bank_name_snapshot, bank_code_snapshot,
+			       account_number_snapshot, account_holder_snapshot
+			FROM withdrawals WHERE id = $1
+		`, out.WithdrawalID).Scan(&status, &bankName, &bankCode, &accountNumber, &holder))
+		require.Equal(t, "REQUESTED", status)
+		require.Equal(t, "Bank Central Asia", bankName)
+		require.Equal(t, "BCA", bankCode)
+		require.Equal(t, "1234567890", accountNumber)
+		require.Equal(t, "Seller One", holder)
+
+		var txCount, entryCount int
+		require.NoError(t, tx.QueryRow(ctx, `
+			SELECT COUNT(*) FROM ledger_transactions
+			WHERE idempotency_key = $1
+		`, "withdrawal_request_"+out.WithdrawalID.String()).Scan(&txCount))
+		require.Equal(t, 1, txCount)
+		require.NoError(t, tx.QueryRow(ctx, `
+			SELECT COUNT(*)
+			FROM ledger_entries le
+			JOIN ledger_transactions lt ON lt.id = le.transaction_id
+			WHERE lt.idempotency_key = $1
+		`, "withdrawal_request_"+out.WithdrawalID.String()).Scan(&entryCount))
+		require.Equal(t, 2, entryCount)
+		return nil
+	}))
+}
+
+func TestRequestWithdrawal_RejectsPendingAndRejectedBankAccountWithoutSideEffects(t *testing.T) {
+	for _, status := range []string{"pending_review", "rejected"} {
+		t.Run(status, func(t *testing.T) {
+			tdb, svc, sellerID, bankID, cleanup := setupWithdrawalIntegrationService(t, 500000)
+			defer cleanup()
+			ctx := context.Background()
+
+			require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
+				_, err := tx.Exec(ctx, `UPDATE bank_accounts SET status = $1 WHERE id = $2`, status, bankID)
+				return err
+			}))
+
+			_, err := svc.RequestWithdrawal(ctx, CanonicalRequestWithdrawalInput{
+				SellerID: sellerID,
+				Amount:   100000,
+			})
+			var notApproved *ErrBankAccountNotApproved
+			require.ErrorAs(t, err, &notApproved)
+			require.Equal(t, status, string(notApproved.Status))
+
+			require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
+				require.Equal(t, int64(0), countWithdrawalsBySeller(t, ctx, tx, sellerID))
+				require.Equal(t, int64(0), countLedgerTransactionsByPrefix(t, ctx, tx, "withdrawal_request_"))
+				require.Equal(t, int64(0), countLedgerEntries(t, ctx, tx))
+				return nil
+			}))
+		})
+	}
 }
 
 func TestRequestWithdrawal_Idempotency_ConcurrentSameSellerCreatesOneWithdrawalAndOneLedgerReservation(t *testing.T) {

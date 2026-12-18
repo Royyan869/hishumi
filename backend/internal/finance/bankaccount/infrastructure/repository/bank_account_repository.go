@@ -225,7 +225,6 @@ func (r *BankAccountRepository) SetDefaultBankAccount(
 // Uses FOR UPDATE to prevent concurrent modifications.
 // Returns error if:
 // - Account is already deleted
-// - Account is the only active account for the seller
 // - Active withdrawals exist for the seller in REQUESTED or PROCESSING status
 func (r *BankAccountRepository) SoftDeleteBankAccount(
 	ctx context.Context,
@@ -291,6 +290,146 @@ func (r *BankAccountRepository) SoftDeleteBankAccount(
 	}
 
 	return nil
+}
+
+// PendingReviewItem is the admin review-queue projection for one bank account.
+// Identity fields come from the canonical KYC row and public profile; they are
+// read-only context for the manual admin comparison.
+type PendingReviewItem struct {
+	entity.BankAccount
+	FullName  string
+	KYCStatus string
+	Username  string
+}
+
+// GetByIDForUpdate locks a bank account row for admin review.
+func (r *BankAccountRepository) GetByIDForUpdate(
+	ctx context.Context,
+	tx db.Tx,
+	id uuid.UUID,
+) (*entity.BankAccount, error) {
+	var ba entity.BankAccount
+	var deletedAt *time.Time
+	err := tx.QueryRow(ctx, `
+		SELECT id, user_id, bank_name, bank_code, account_number, account_holder_name,
+		       is_default, status, deleted_at, created_at, updated_at
+		FROM bank_accounts
+		WHERE id = $1
+		FOR UPDATE
+	`, id).Scan(
+		&ba.ID, &ba.UserID, &ba.BankName, &ba.BankCode, &ba.AccountNumber, &ba.AccountHolderName,
+		&ba.IsDefault, &ba.Status, &deletedAt, &ba.CreatedAt, &ba.UpdatedAt,
+	)
+	if err != nil {
+		if err.Error() == "no rows in result set" {
+			return nil, fmt.Errorf("bank account: not found")
+		}
+		return nil, fmt.Errorf("bank account: lock failed: %w", err)
+	}
+	ba.DeletedAt = deletedAt
+	return &ba, nil
+}
+
+// UpdateStatusWithCheck performs a compare-and-set status transition.
+func (r *BankAccountRepository) UpdateStatusWithCheck(
+	ctx context.Context,
+	tx db.Tx,
+	id uuid.UUID,
+	expected entity.Status,
+	next entity.Status,
+) (int64, error) {
+	result, err := tx.Exec(ctx, `
+		UPDATE bank_accounts
+		SET status = $1, updated_at = $2
+		WHERE id = $3 AND status = $4 AND deleted_at IS NULL
+	`, next, time.Now(), id, expected)
+	if err != nil {
+		return 0, fmt.Errorf("bank account: update status failed: %w", err)
+	}
+	return result.RowsAffected(), nil
+}
+
+// ResetApprovedBankAccountsForUserTx returns every admin-approved bank account
+// of userID to pending_review. It is used atomically when the canonical KYC
+// legal name changes, invalidating prior holder-name approvals. Only rows with
+// status='approved' are changed; rejected, pending_review, deleted, and other
+// users' rows are untouched.
+func (r *BankAccountRepository) ResetApprovedBankAccountsForUserTx(
+	ctx context.Context,
+	tx db.Tx,
+	userID uuid.UUID,
+) (int64, error) {
+	result, err := tx.Exec(ctx, `
+		UPDATE bank_accounts
+		SET status = 'pending_review', updated_at = $2
+		WHERE user_id = $1 AND status = 'approved'
+	`, userID, time.Now())
+	if err != nil {
+		return 0, fmt.Errorf("bank account: reset approved accounts failed: %w", err)
+	}
+	return result.RowsAffected(), nil
+}
+
+// ListPendingReview returns non-deleted pending accounts for admin review,
+// joined with canonical KYC legal name and public username.
+func (r *BankAccountRepository) ListPendingReview(
+	ctx context.Context,
+	tx db.Tx,
+	limit, offset int,
+) ([]*PendingReviewItem, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT ba.id, ba.user_id, ba.bank_name, ba.bank_code, ba.account_number,
+		       ba.account_holder_name, ba.is_default, ba.status, ba.deleted_at,
+		       ba.created_at, ba.updated_at,
+		       COALESCE(uv.full_name, ''), COALESCE(uv.status::text, ''), COALESCE(up.username, '')
+		FROM bank_accounts ba
+		LEFT JOIN user_verifications uv ON uv.user_id = ba.user_id
+		LEFT JOIN user_profiles up ON up.user_id = ba.user_id
+		WHERE ba.deleted_at IS NULL
+		  AND ba.status = 'pending_review'
+		ORDER BY ba.created_at ASC
+		LIMIT $1 OFFSET $2
+	`, limit, offset)
+	if err != nil {
+		return nil, fmt.Errorf("bank account: list pending review failed: %w", err)
+	}
+	defer rows.Close()
+
+	var items []*PendingReviewItem
+	for rows.Next() {
+		var item PendingReviewItem
+		var deletedAt *time.Time
+		if err := rows.Scan(
+			&item.ID, &item.UserID, &item.BankName, &item.BankCode, &item.AccountNumber,
+			&item.AccountHolderName, &item.IsDefault, &item.Status, &deletedAt,
+			&item.CreatedAt, &item.UpdatedAt,
+			&item.FullName, &item.KYCStatus, &item.Username,
+		); err != nil {
+			return nil, fmt.Errorf("bank account: scan pending review failed: %w", err)
+		}
+		item.DeletedAt = deletedAt
+		items = append(items, &item)
+	}
+	if rows.Err() != nil {
+		return nil, fmt.Errorf("bank account: pending review rows failed: %w", rows.Err())
+	}
+	return items, nil
+}
+
+// CountPendingReview returns the total pending-review account count.
+func (r *BankAccountRepository) CountPendingReview(
+	ctx context.Context,
+	tx db.Tx,
+) (int, error) {
+	var total int
+	if err := tx.QueryRow(ctx, `
+		SELECT COUNT(*)
+		FROM bank_accounts
+		WHERE deleted_at IS NULL AND status = 'pending_review'
+	`).Scan(&total); err != nil {
+		return 0, fmt.Errorf("bank account: count pending review failed: %w", err)
+	}
+	return total, nil
 }
 
 // scanOne scans a single bank account from a query.

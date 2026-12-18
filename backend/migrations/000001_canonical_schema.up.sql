@@ -33,7 +33,9 @@ CREATE TYPE public.auction_status_enum AS ENUM (
     'lapsed'
 );
 CREATE TYPE public.bank_account_status_enum AS ENUM (
-    'active',
+    'pending_review',
+    'approved',
+    'rejected',
     'deleted'
 );
 CREATE TYPE public.billing_status_enum AS ENUM (
@@ -747,7 +749,7 @@ CREATE TABLE public.bank_accounts (
     account_number text NOT NULL,
     account_holder_name text NOT NULL,
     is_default boolean DEFAULT false NOT NULL,
-    status public.bank_account_status_enum DEFAULT 'active'::public.bank_account_status_enum NOT NULL,
+    status public.bank_account_status_enum DEFAULT 'pending_review'::public.bank_account_status_enum NOT NULL,
     deleted_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL
@@ -2300,23 +2302,25 @@ CREATE TABLE public.user_verifications (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     user_id uuid NOT NULL,
     status public.seller_verification_status_enum DEFAULT 'not_submitted'::public.seller_verification_status_enum NOT NULL,
+    full_name text NOT NULL,
     submitted_at timestamp with time zone,
     reviewed_at timestamp with time zone,
     reviewed_by uuid,
     reason text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    reviewed_bank_account_ids uuid[] DEFAULT '{}'::uuid[] NOT NULL,
     national_id_ciphertext bytea,
     national_id_nonce bytea,
     national_id_fingerprint text,
     national_id_last4 text,
     nik_verified_at timestamp with time zone,
+    CONSTRAINT user_verifications_full_name_check CHECK (((char_length(full_name) >= 1) AND (char_length(full_name) <= 100) AND (full_name !~ '^[[:space:]]'::text) AND (full_name !~ '[[:space:]]$'::text))),
     CONSTRAINT user_verifications_national_id_cipher_pair_check CHECK ((((national_id_ciphertext IS NULL) AND (national_id_nonce IS NULL)) OR ((national_id_ciphertext IS NOT NULL) AND (national_id_nonce IS NOT NULL)))),
     CONSTRAINT user_verifications_national_id_last4_check CHECK (((national_id_last4 IS NULL) OR (national_id_last4 ~ '^[0-9]{4}$'::text)))
 );
 COMMENT ON TABLE public.user_verifications IS 'Global user KYC lifecycle. One row per user; status is the single verified authority.';
 COMMENT ON COLUMN public.user_verifications.user_id IS 'Global KYC owner: users.id.';
+COMMENT ON COLUMN public.user_verifications.full_name IS 'Canonical legal identity name from KTP. Required, trimmed, 1-100 characters; frozen after approval.';
 COMMENT ON COLUMN public.user_verifications.national_id_ciphertext IS 'AES-256-GCM ciphertext of the NIK. NULL for grandfathered approved rows and unsanctioned submissions.';
 COMMENT ON COLUMN public.user_verifications.national_id_nonce IS 'AES-GCM nonce paired with national_id_ciphertext.';
 COMMENT ON COLUMN public.user_verifications.national_id_fingerprint IS 'HMAC-SHA256 keyed fingerprint used for duplicate detection before approval.';
@@ -2344,12 +2348,8 @@ CREATE TABLE public.users (
     phone_number text,
     phone_verified boolean DEFAULT false NOT NULL,
     account_status public.user_account_status_enum DEFAULT 'active'::public.user_account_status_enum NOT NULL,
-    is_id_verified boolean DEFAULT false NOT NULL,
-    is_farm_verified boolean DEFAULT false NOT NULL,
     email_verified_at timestamp with time zone,
     phone_verified_at timestamp with time zone,
-    id_verified_at timestamp with time zone,
-    farm_verified_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     deleted_at timestamp with time zone,
@@ -2393,7 +2393,8 @@ CREATE TABLE public.withdrawals (
     status public.withdrawal_status_enum DEFAULT 'REQUESTED'::public.withdrawal_status_enum NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    seller_id uuid,
+    seller_id uuid NOT NULL,
+    bank_account_id uuid NOT NULL,
     idempotency_key text DEFAULT ''::text NOT NULL,
     bank_name_snapshot text DEFAULT ''::text NOT NULL,
     bank_code_snapshot text DEFAULT ''::text NOT NULL,
@@ -2411,6 +2412,8 @@ CREATE TABLE public.withdrawals (
     CONSTRAINT chk_withdrawals_net_payout_minimum CHECK (((amount - fee_amount) >= 10000)),
     CONSTRAINT withdrawals_amount_check CHECK ((amount > 0))
 );
+COMMENT ON COLUMN public.withdrawals.seller_id IS 'Withdrawal owner (users.id); matches bank_account_id owner through composite FK.';
+COMMENT ON COLUMN public.withdrawals.bank_account_id IS 'Canonical bank account selected at request time; snapshot columns remain immutable payout/history evidence.';
 ALTER TABLE ONLY public.addresses
     ADD CONSTRAINT addresses_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY public.admin_audit_logs
@@ -2435,6 +2438,8 @@ ALTER TABLE ONLY public.auth_refresh_sessions
     ADD CONSTRAINT auth_refresh_sessions_token_hash_unique UNIQUE (token_hash);
 ALTER TABLE ONLY public.bank_accounts
     ADD CONSTRAINT bank_accounts_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY public.bank_accounts
+    ADD CONSTRAINT bank_accounts_user_id_id_key UNIQUE (user_id, id);
 ALTER TABLE ONLY public.billing_transactions
     ADD CONSTRAINT billing_transactions_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY public.block_episodes
@@ -2763,6 +2768,7 @@ CREATE INDEX idx_auth_refresh_sessions_user_family ON public.auth_refresh_sessio
 CREATE INDEX idx_auth_refresh_sessions_user_status ON public.auth_refresh_sessions USING btree (user_id, status);
 CREATE UNIQUE INDEX idx_bank_accounts_user_active_default_unique ON public.bank_accounts USING btree (user_id) WHERE ((is_default = true) AND (deleted_at IS NULL));
 CREATE INDEX idx_bank_accounts_user_id ON public.bank_accounts USING btree (user_id, deleted_at) WHERE (deleted_at IS NULL);
+CREATE INDEX idx_withdrawals_bank_account_id ON public.withdrawals USING btree (bank_account_id);
 CREATE INDEX idx_billing_transactions_payer_id ON public.billing_transactions USING btree (payer_id);
 CREATE INDEX idx_billing_transactions_status ON public.billing_transactions USING btree (status);
 CREATE INDEX idx_billing_transactions_target_id ON public.billing_transactions USING btree (target_id);
@@ -3458,6 +3464,8 @@ ALTER TABLE ONLY public.user_warnings
     ADD CONSTRAINT user_warnings_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
 ALTER TABLE ONLY public.verification_documents
     ADD CONSTRAINT verification_documents_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+ALTER TABLE ONLY public.withdrawals
+    ADD CONSTRAINT withdrawals_seller_bank_account_fkey FOREIGN KEY (seller_id, bank_account_id) REFERENCES public.bank_accounts(user_id, id) ON DELETE RESTRICT;
 
 INSERT INTO public.payment_methods (method_code, display_name, enabled, fee_type, flat_amount_rupiah, percent_bps, min_fee_rupiah, max_fee_rupiah, midtrans_channels, sort_order, created_at, updated_at, rate_source, rate_source_note, merchant_verified_at) VALUES ('bank_transfer', 'Transfer Bank (Virtual Account)', true, 'flat', 4000, 0, NULL, NULL, '{bca_va,bni_va,bri_va,permata_va,other_va}', 10, '2026-12-15 21:32:22.599201+00', '2026-12-15 21:32:22.599201+00', 'public_baseline', 'Public Midtrans pricing checked externally on 2026-07-06. Not HiShumi''s merchant-contract rate.', NULL);
 INSERT INTO public.payment_methods (method_code, display_name, enabled, fee_type, flat_amount_rupiah, percent_bps, min_fee_rupiah, max_fee_rupiah, midtrans_channels, sort_order, created_at, updated_at, rate_source, rate_source_note, merchant_verified_at) VALUES ('qris', 'QRIS', true, 'percent', 0, 70, 500, NULL, '{other_qris}', 20, '2026-12-15 21:32:22.599201+00', '2026-12-15 21:32:22.599201+00', 'public_baseline', 'Public Midtrans pricing checked externally on 2026-07-06. Not HiShumi''s merchant-contract rate.', NULL);

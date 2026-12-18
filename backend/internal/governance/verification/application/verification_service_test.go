@@ -63,8 +63,8 @@ func (t *verificationServiceTx) Commit(context.Context) error   { return nil }
 func (t *verificationServiceTx) Rollback(context.Context) error { return nil }
 
 // singleUpdate returns the args of the ONE user_verifications UPDATE the
-// service executed (repo.Update arg order: status, submitted_at, reviewed_at,
-// reviewed_by, reason, reviewed_bank_account_ids, updated_at, id).
+// service executed (repo.Update arg order: status, full_name, submitted_at,
+// reviewed_at, reviewed_by, reason, updated_at, id).
 func (t *verificationServiceTx) singleUpdate(t2 *testing.T) []any {
 	t2.Helper()
 	var updates []recordedExec
@@ -111,11 +111,11 @@ func (r *verificationScanRow) Scan(dest ...any) error {
 	*dest[0].(*uuid.UUID) = rec.ID
 	*dest[1].(*uuid.UUID) = rec.UserID
 	*dest[2].(*entity.Status) = rec.Status
-	*dest[3].(**time.Time) = rec.SubmittedAt
-	*dest[4].(**time.Time) = rec.ReviewedAt
-	*dest[5].(**uuid.UUID) = rec.ReviewedBy
-	*dest[6].(**string) = rec.Reason
-	*dest[7].(*any) = rec.ReviewedBankAccountIDs
+	*dest[3].(*string) = rec.FullName
+	*dest[4].(**time.Time) = rec.SubmittedAt
+	*dest[5].(**time.Time) = rec.ReviewedAt
+	*dest[6].(**uuid.UUID) = rec.ReviewedBy
+	*dest[7].(**string) = rec.Reason
 	*dest[8].(*time.Time) = rec.CreatedAt
 	*dest[9].(*time.Time) = rec.UpdatedAt
 	return nil
@@ -234,6 +234,7 @@ func TestVerificationService_ApproveVerification(t *testing.T) {
 		userID := uuid.New()
 		adminID := uuid.New()
 		v := entity.NewUserVerification(userID)
+		v.FullName = "Seller Test"
 		_ = v.Submit()
 		tx := &verificationServiceTx{record: v}
 		service := newVerificationServiceForTest(tx)
@@ -247,7 +248,7 @@ func TestVerificationService_ApproveVerification(t *testing.T) {
 		if status := args[0].(entity.Status); status != entity.StatusApproved {
 			t.Errorf("expected UPDATE status %s, got %s", entity.StatusApproved, status)
 		}
-		reviewedBy := args[3].(*uuid.UUID)
+		reviewedBy := args[4].(*uuid.UUID)
 		if reviewedBy == nil || *reviewedBy != adminID {
 			t.Errorf("expected reviewed_by %s, got %v", adminID, reviewedBy)
 		}
@@ -294,7 +295,7 @@ func TestVerificationService_RejectVerification(t *testing.T) {
 		if status := args[0].(entity.Status); status != entity.StatusRejected {
 			t.Errorf("expected UPDATE status %s, got %s", entity.StatusRejected, status)
 		}
-		gotReason := args[4].(*string)
+		gotReason := args[5].(*string)
 		if gotReason == nil || *gotReason != reason {
 			t.Errorf("expected rejection reason %q, got %v", reason, gotReason)
 		}

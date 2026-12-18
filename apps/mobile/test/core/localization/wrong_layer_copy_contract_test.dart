@@ -279,7 +279,7 @@ const _requiredKeys = [
   'mediaUploadFailedMany',
   'sellerWithdrawInsufficientBalance',
   'sellerWithdrawNotVerified',
-  'sellerWithdrawBankNotReviewed',
+  'sellerWithdrawBankNotApproved',
   'sellerWithdrawBankMissing',
 ];
 
@@ -456,7 +456,7 @@ void main() {
       'withdraw_error_labels.dart',
     ).readAsStringSync();
     expect(resolver, contains('sellerWithdrawInsufficientBalance'));
-    expect(resolver, contains('sellerWithdrawBankNotReviewed'));
+    expect(resolver, contains('sellerWithdrawBankNotApproved'));
   });
 
   test('phone verification service emits machine codes, not copy', () {

@@ -198,6 +198,44 @@ class CredentialGate {
     });
   }
 
+  /// Reads a ticket-scoped access credential snapshot without mutating.
+  ///
+  /// Runs on the same serial queue as every mutation, validates the ticket
+  /// before touching storage and again after the storage read, and returns a
+  /// non-empty access token only when the same generation still owns it. A
+  /// stale transition can therefore never obtain a newer session's token.
+  Future<Result<String>> readAccessToken({required int ticketGeneration}) {
+    return _runSerial(() async {
+      if (ticketGeneration != _currentGeneration()) {
+        return Result<String>.error(
+          'Stale credential ticket: access token read refused',
+          code: staleTicketCode,
+        );
+      }
+      final access = await _storage.readHiShumiAccessToken();
+      if (access.isError) {
+        return Result<String>.error(
+          access.error ?? 'Credential read failed',
+          code: access.errorCode,
+        );
+      }
+      if (ticketGeneration != _currentGeneration()) {
+        return Result<String>.error(
+          'Access token read completed after generation change',
+          code: staleTicketCode,
+        );
+      }
+      final token = access.data?.trim();
+      if (token == null || token.isEmpty) {
+        return Result<String>.error(
+          'Access credential missing',
+          code: 'MATERIAL_MISSING',
+        );
+      }
+      return Result<String>.success(token);
+    });
+  }
+
   /// Verifies credential material for [ticketGeneration] without mutating.
   ///
   /// Succeeds only if the ticket is still active and both the access and
@@ -212,6 +250,9 @@ class CredentialGate {
       }
       final access = await _storage.readHiShumiAccessToken();
       final refresh = await _storage.readHiShumiRefreshToken();
+      if (ticketGeneration != _currentGeneration()) {
+        return _stale('Stale ticket: verify material completed after generation change');
+      }
       if (access.isError || refresh.isError) {
         return Result<void>.error(
           access.error ?? refresh.error ?? 'Credential read failed',

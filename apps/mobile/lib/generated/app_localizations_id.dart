@@ -7206,7 +7206,13 @@ class AppLocalizationsId extends AppLocalizations {
   String get bankPrimaryAccount => 'Rekening Utama';
 
   @override
-  String get bankActive => 'Aktif';
+  String get bankStatusPendingReview => 'Menunggu Pemeriksaan Admin';
+
+  @override
+  String get bankStatusApproved => 'Disetujui';
+
+  @override
+  String get bankStatusRejected => 'Ditolak';
 
   @override
   String get bankDeleted => 'Dihapus';
@@ -7219,9 +7225,6 @@ class AppLocalizationsId extends AppLocalizations {
 
   @override
   String get bankSetPrimary => 'Jadikan Utama';
-
-  @override
-  String get bankEdit => 'Ubah';
 
   @override
   String get bankDelete => 'Hapus';
@@ -7279,9 +7282,6 @@ class AppLocalizationsId extends AppLocalizations {
   String get bankPrimaryFailed => 'Gagal menetapkan rekening utama';
 
   @override
-  String get bankEditTitle => 'Ubah Rekening Bank';
-
-  @override
   String get bankAccountNumberHint => 'Masukkan nomor rekening';
 
   @override
@@ -7303,9 +7303,6 @@ class AppLocalizationsId extends AppLocalizations {
   String get bankAccountHolderMin => 'Nama minimal 3 karakter';
 
   @override
-  String get bankUpdateAction => 'Perbarui';
-
-  @override
   String get bankAddConfirm => 'Tambah Rekening';
 
   @override
@@ -7318,10 +7315,8 @@ class AppLocalizationsId extends AppLocalizations {
   String get bankRequired => 'Bank wajib dipilih';
 
   @override
-  String get bankAddedSuccess => 'Rekening bank berhasil ditambahkan';
-
-  @override
-  String get bankUpdatedSuccess => 'Rekening bank berhasil diperbarui';
+  String get bankAddedSuccess =>
+      'Rekening bank berhasil ditambahkan. Menunggu pemeriksaan admin.';
 
   @override
   String get bankSaveFailed => 'Gagal menyimpan rekening';
@@ -10970,8 +10965,8 @@ class AppLocalizationsId extends AppLocalizations {
       'Anda harus terverifikasi untuk menarik dana.';
 
   @override
-  String get sellerWithdrawBankNotReviewed =>
-      'Rekening bank Anda belum ditinjau admin. Hubungi admin atau gunakan rekening yang sudah terdaftar.';
+  String get sellerWithdrawBankNotApproved =>
+      'Rekening bank utama Anda belum disetujui admin. Pilih rekening yang sudah disetujui atau tunggu hasil pemeriksaan.';
 
   @override
   String get sellerWithdrawBankMissing =>

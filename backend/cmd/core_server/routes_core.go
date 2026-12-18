@@ -859,12 +859,18 @@ func SetupRoutes(
 			adminRoutes.POST("/user-verifications/:user_id/restore",
 				middleware.RequireCapability("seller.verification.review"),
 				deps.AdminVerificationHandler.Restore)
-			// Mark a specific bank account as reviewed for payout without full re-KYC.
-			// Use when seller adds a post-approval account that admin has manually verified.
-			// Idempotent; requires seller to be in approved status.
-			adminRoutes.POST("/user-verifications/:user_id/bank-accounts/:bank_account_id/mark-reviewed",
+			// Bank-account review queue (manual KYC-name vs holder-name review).
+			// Bank-account status is owned by bank_accounts; approving requires
+			// the user's KYC to be approved and forbids self-review.
+			adminRoutes.GET("/bank-accounts/pending",
 				middleware.RequireCapability("seller.verification.review"),
-				deps.AdminVerificationHandler.MarkBankAccountReviewed)
+				deps.AdminBankAccountHandler.ListPending)
+			adminRoutes.POST("/user-verifications/:user_id/bank-accounts/:bank_account_id/approve",
+				middleware.RequireCapability("seller.verification.review"),
+				deps.AdminBankAccountHandler.Approve)
+			adminRoutes.POST("/user-verifications/:user_id/bank-accounts/:bank_account_id/reject",
+				middleware.RequireCapability("seller.verification.review"),
+				deps.AdminBankAccountHandler.Reject)
 			// Short-lived presigned GET URL for a KYC document (5 min TTL).
 			// Useful when the URL embedded in GetDetail has expired.
 			adminRoutes.GET("/user-verifications/:user_id/documents/:document_id/view-url",

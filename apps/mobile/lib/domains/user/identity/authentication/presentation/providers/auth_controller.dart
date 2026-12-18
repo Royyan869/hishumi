@@ -1823,6 +1823,7 @@ class AuthController extends Notifier<AuthState> {
     required bool isEmailSignup,
     required AuthSyncOrigin origin,
     String? termsAcceptedVersion,
+    void Function(int generation)? onTransitionStarted,
   }) async {
     final principal = FirebasePrincipal.fromFirebaseUser(firebaseUser);
     _logger.log(
@@ -1960,6 +1961,7 @@ class AuthController extends Notifier<AuthState> {
       // written. The gate refuses stale tickets without touching storage,
       // so a superseded login can never overwrite a newer session.
       sessionTicket = beginTransition();
+      onTransitionStarted?.call(sessionTicket.generation);
       final syncResult = await _userSyncService!
           .syncUser(
             username: syncUsername,
@@ -3281,6 +3283,12 @@ class AuthController extends Notifier<AuthState> {
   /// completion surface renders them INLINE without mutating the global auth
   /// state — the user stays on the correction screen instead of being routed
   /// away to the login flow.
+  bool _isCompleteProfileTicketCurrent(SessionTransitionTicket ticket) {
+    final authority = ref.read(sessionAuthorityProvider);
+    return authority.phase == SessionTransitionPhase.transitioning &&
+        authority.generation == ticket.generation;
+  }
+
   Future<ProfileCompletionOutcome> completeProfile({
     required String username,
   }) async {
@@ -3301,9 +3309,27 @@ class AuthController extends Notifier<AuthState> {
         ticketGeneration: completeProfileTicket.generation,
       );
 
+      // A late repository result (success or failure) belongs only to its
+      // exact transition ticket. Never mutate AuthState, hydration, or
+      // credentials for a superseded generation.
+      if (!_isCompleteProfileTicketCurrent(completeProfileTicket)) {
+        _logger.warning(
+          '[AUTH] completeProfile result ignored for stale ticket '
+          '${completeProfileTicket.generation}',
+        );
+        return const ProfileCompletionOutcome.failure(
+          AuthFailure.completeProfileFailed,
+        );
+      }
+
     if (result.isSuccess && result.data != null) {
       final firebaseUser = activeFirebaseUser;
       if (firebaseUser == null) {
+        if (!_isCompleteProfileTicketCurrent(completeProfileTicket)) {
+          return const ProfileCompletionOutcome.failure(
+            AuthFailure.completeProfileFailed,
+          );
+        }
         _setState(const AuthState.unauthenticated());
         return const ProfileCompletionOutcome.failure(
           AuthFailure.sessionExpired,
@@ -3315,6 +3341,11 @@ class AuthController extends Notifier<AuthState> {
       final completedStatus =
           completedUser.accountStatus ?? AccountStatus.active;
       if (completedStatus.isRestricted) {
+        if (!_isCompleteProfileTicketCurrent(completeProfileTicket)) {
+          return const ProfileCompletionOutcome.failure(
+            AuthFailure.completeProfileFailed,
+          );
+        }
         // Restricted accounts never receive a committed authenticated
         // authority. The transition is aborted by the finally below.
         _setState(
@@ -3325,6 +3356,11 @@ class AuthController extends Notifier<AuthState> {
         );
         return const ProfileCompletionOutcome.success();
       }
+      if (!_isCompleteProfileTicketCurrent(completeProfileTicket)) {
+        return const ProfileCompletionOutcome.failure(
+          AuthFailure.completeProfileFailed,
+        );
+      }
       _authIntent = null;
       _pendingVerificationIntent = null;
       _syncedUserId = firebaseUser.uid;
@@ -3333,6 +3369,11 @@ class AuthController extends Notifier<AuthState> {
       // observers never see an authenticated state without its committed
       // binding. A stale ticket/era establishes nothing; the state stays
       // RequiresProfileCompletion and the caller surfaces the failure.
+      if (!_isCompleteProfileTicketCurrent(completeProfileTicket)) {
+        return const ProfileCompletionOutcome.failure(
+          AuthFailure.completeProfileFailed,
+        );
+      }
       final hydrationTicket = _beginHydrationRequest();
       if (!_commitSessionAuthenticated(
         completeProfileTicket,
@@ -3386,6 +3427,11 @@ class AuthController extends Notifier<AuthState> {
     final error = result.error;
 
     if (errorCode == 'SESSION_USER_MISMATCH') {
+      if (!_isCompleteProfileTicketCurrent(completeProfileTicket)) {
+        return const ProfileCompletionOutcome.failure(
+          AuthFailure.completeProfileFailed,
+        );
+      }
       _setState(const AuthState.error(AuthFailure.sessionUserMismatch));
       return const ProfileCompletionOutcome.failure(
         AuthFailure.sessionUserMismatch,
@@ -3396,16 +3442,36 @@ class AuthController extends Notifier<AuthState> {
         errorCode == 'INVALID_TOKEN' ||
         errorCode == 'INVALID_SCOPE' ||
         errorCode == 'TOKEN_EXPIRED') {
-      final refreshed = await refreshAuthState();
+      if (!_isCompleteProfileTicketCurrent(completeProfileTicket)) {
+        return const ProfileCompletionOutcome.failure(
+          AuthFailure.completeProfileFailed,
+        );
+      }
+      int? refreshGeneration;
+      final refreshed = await refreshAuthState(
+        onTransitionStarted: (generation) {
+          refreshGeneration = generation;
+        },
+      );
       if (!refreshed) {
         return const ProfileCompletionOutcome.failure(
           AuthFailure.completeProfileFailed,
         );
       }
+      // The continuation belongs to the refresh transition started here, not
+      // to any newer transition that may have taken over while refresh ran.
+      final authorityAfterRefresh = ref.read(sessionAuthorityProvider);
       final binding = _currentSessionBinding();
-      if (binding != null) {
-        _schedulePostAuthLocale(binding);
+      if (binding == null ||
+          refreshGeneration == null ||
+          authorityAfterRefresh.phase != SessionTransitionPhase.idle ||
+          authorityAfterRefresh.generation != refreshGeneration ||
+          binding.generation != refreshGeneration) {
+        return const ProfileCompletionOutcome.failure(
+          AuthFailure.completeProfileFailed,
+        );
       }
+      _schedulePostAuthLocale(binding);
       return const ProfileCompletionOutcome.success();
     }
 
@@ -3487,7 +3553,9 @@ class AuthController extends Notifier<AuthState> {
   ///
   /// D2: an unverified session is routed to the verify-email screen by the
   /// hard gate — never to the exchange.
-  Future<bool> refreshAuthState() async {
+  Future<bool> refreshAuthState({
+    void Function(int generation)? onTransitionStarted,
+  }) async {
     try {
       // 🔐 CRITICAL: RELOAD Firebase user before checking status
       await activeFirebaseUser?.reload();
@@ -3519,6 +3587,7 @@ class AuthController extends Notifier<AuthState> {
         firebaseUser,
         isEmailSignup: false,
         origin: AuthSyncOrigin.sessionRefresh,
+        onTransitionStarted: onTransitionStarted,
       );
     } catch (e) {
       _logger.error(

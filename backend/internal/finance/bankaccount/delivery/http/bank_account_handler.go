@@ -10,6 +10,7 @@ import (
 	bankaccountApp "github.com/hishumi/backend/internal/finance/bankaccount/application"
 	bankaccountEntity "github.com/hishumi/backend/internal/finance/bankaccount/entity"
 	"github.com/hishumi/backend/internal/middleware"
+	"github.com/hishumi/backend/internal/platform/masking"
 	"github.com/hishumi/backend/internal/platform/response"
 	"github.com/hishumi/backend/pkg/db"
 	"go.uber.org/zap"
@@ -63,6 +64,11 @@ type CreateBankAccountRequest struct {
 }
 
 // BankAccountResponse is the response shape for a single bank account.
+//
+// CanSetPrimary is the backend authority for whether the authenticated actor
+// may set this account as their primary payout destination. Clients render the
+// Set Primary action solely from this capability and must not re-derive it
+// from status/default fields.
 type BankAccountResponse struct {
 	ID                string    `json:"id"`
 	BankName          string    `json:"bank_name"`
@@ -71,19 +77,36 @@ type BankAccountResponse struct {
 	AccountHolderName string    `json:"account_holder_name"`
 	IsDefault         bool      `json:"is_default"`
 	Status            string    `json:"status"`
+	CanSetPrimary     bool      `json:"can_set_primary"`
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`
 }
 
-func toBankAccountResponse(ba *bankaccountEntity.BankAccount) BankAccountResponse {
+// canSetPrimaryBankAccount mirrors the SetDefaultBankAccount authorization
+// policy for the authenticated actor: the account must belong to the actor,
+// must not be soft-deleted, and must not already be the primary account.
+// Review status is intentionally NOT part of this rule — selecting a primary
+// payout destination is independent of admin review/withdrawal eligibility.
+func canSetPrimaryBankAccount(ba *bankaccountEntity.BankAccount, actorID uuid.UUID) bool {
+	if ba == nil || actorID == uuid.Nil || ba.UserID != actorID {
+		return false
+	}
+	if ba.DeletedAt != nil || ba.Status == bankaccountEntity.StatusDeleted {
+		return false
+	}
+	return !ba.IsDefault
+}
+
+func toBankAccountResponse(ba *bankaccountEntity.BankAccount, actorID uuid.UUID) BankAccountResponse {
 	return BankAccountResponse{
 		ID:                ba.ID.String(),
 		BankName:          ba.BankName,
 		BankCode:          ba.BankCode,
-		AccountNumber:     ba.AccountNumber,
+		AccountNumber:     masking.MaskAccountNumber(ba.AccountNumber),
 		AccountHolderName: ba.AccountHolderName,
 		IsDefault:         ba.IsDefault,
 		Status:            string(ba.Status),
+		CanSetPrimary:     canSetPrimaryBankAccount(ba, actorID),
 		CreatedAt:         ba.CreatedAt,
 		UpdatedAt:         ba.UpdatedAt,
 	}
@@ -136,7 +159,7 @@ func (h *BankAccountHandler) CreateBankAccount(c *gin.Context) {
 		zap.String("seller_id", sellerID.String()),
 		zap.String("bank_account_id", created.ID.String()),
 	)
-	response.Created(c, toBankAccountResponse(created))
+	response.Created(c, toBankAccountResponse(created, sellerID))
 }
 
 // ListBankAccounts handles GET /api/v1/bank-accounts.
@@ -165,7 +188,7 @@ func (h *BankAccountHandler) ListBankAccounts(c *gin.Context) {
 
 	resp := make([]BankAccountResponse, 0, len(accounts))
 	for _, a := range accounts {
-		resp = append(resp, toBankAccountResponse(a))
+		resp = append(resp, toBankAccountResponse(a, sellerID))
 	}
 	response.Success(c, resp)
 }
@@ -199,7 +222,7 @@ func (h *BankAccountHandler) GetBankAccount(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, toBankAccountResponse(account))
+	response.Success(c, toBankAccountResponse(account, sellerID))
 }
 
 // SetDefaultBankAccount handles PATCH /api/v1/bank-accounts/:id/default.

@@ -269,10 +269,7 @@ void main() {
         UserVerificationFetchState.unknown,
         reason: 'same-user new generation must reset prior verification state',
       );
-      expect(
-        container.read(userVerificationNotifierProvider).status,
-        isNull,
-      );
+      expect(container.read(userVerificationNotifierProvider).status, isNull);
     });
 
     test('concurrent loads share one request', () async {
@@ -310,9 +307,9 @@ void main() {
             .loadStatus();
         expect(ds.calls, 1);
 
-        container.read(_mutableBindingProvider.notifier).set(
-          const SessionBinding(userId: 'seller-B', generation: 1),
-        );
+        container
+            .read(_mutableBindingProvider.notifier)
+            .set(const SessionBinding(userId: 'seller-B', generation: 1));
         expect(
           container.read(userVerificationNotifierProvider).fetchState,
           UserVerificationFetchState.unknown,
@@ -424,15 +421,6 @@ void main() {
       expect(result.data!.documents, hasLength(1));
       expect(result.data!.documents.first['id'], 'doc-1');
       expect(result.data!.status, UserVerificationStatus.pendingReview);
-    });
-
-    test('delete document action throws UnsupportedError', () async {
-      final repo = _repository(_FakeVerificationDatasource());
-
-      expect(
-        () => repo.deleteDocument('doc-1'),
-        throwsA(isA<UnsupportedError>()),
-      );
     });
   });
 }

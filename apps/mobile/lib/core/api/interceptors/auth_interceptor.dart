@@ -185,12 +185,13 @@ class AuthInterceptor extends Interceptor {
       );
       return handler.next(options);
     }
-    // R1.2-C1 ownership enforcement at dispatch (creation-time metadata only;
-    // full currency validation at dispatch is R1.3):
+    // R1.2-C1 ownership enforcement at dispatch:
     // - bootstrap: attach live token (startup restore/logout need it; a
     //   bootstrap request never carries an owner, so no owner semantics).
-    // - required/optional WITH a creation-time owner: attach live token (same
-    //   as before; currency is enforced at 401 time by the owned path).
+    // - required/optional WITH a creation-time owner: attach live token only
+    //   while the exact original owner remains current; currency is validated
+    //   before and after the awaited token read, and again at 401 time by the
+    //   owned path.
     // - required/optional WITHOUT an owner: never borrow the current
     //   session's token — send anonymous. A required request will 401 and
     //   fail closed downstream (no legacy refresh, no replay, no signal);
@@ -215,21 +216,22 @@ class AuthInterceptor extends Interceptor {
     // because _getHiShumiToken reads storage at dispatch time.
     final owner = options.extra[RequestOwnershipKeys.owner];
     final validator = ownerValidator;
-    if (owner != null && validator != null) {
-      var ownerCurrent = false;
+    bool isOwnerCurrent() {
+      if (owner == null || validator == null) return true;
       try {
-        ownerCurrent = validator(owner);
+        return validator(owner);
       } catch (_) {
-        ownerCurrent = false;
+        return false;
       }
-      if (!ownerCurrent) {
-        options.headers.remove('Authorization');
-        _logger?.warning(
-          'AuthInterceptor: stale request owner for '
-          '${options.method} ${options.path} — fail closed without Authorization',
-        );
-        return handler.next(options);
-      }
+    }
+
+    if (!isOwnerCurrent()) {
+      options.headers.remove('Authorization');
+      _logger?.warning(
+        'AuthInterceptor: stale request owner for '
+        '${options.method} ${options.path} — fail closed without Authorization',
+      );
+      return handler.next(options);
     }
 
     // CANONICAL VIEWER-IDENTITY RULE: the HiShumi access token is attached to
@@ -238,23 +240,44 @@ class AuthInterceptor extends Interceptor {
     // → anonymous, valid header → authenticated viewer with full context), and
     // viewer-scoped blocks (viewer_capabilities) are only correct when the
     // identity travels. A guest simply has no token, so it stays anonymous.
+    String? token;
     try {
-      final token = await _getHiShumiToken();
-      if (token != null && token.isNotEmpty) {
-        options.headers['Authorization'] = 'Bearer $token';
-        _sessionExpirySignaled = false;
-        _logger?.debug(
-          'AuthInterceptor: HiShumi token attached for ${options.method} ${options.path} (len=${token.length})',
-        );
-      } else {
-        _logger?.debug(
-          'AuthInterceptor: No HiShumi access token for ${options.path} — sending without Authorization (no Firebase fallback)',
-        );
-      }
+      token = await _getHiShumiToken();
     } catch (e, st) {
       _logger?.error(
         'AuthInterceptor: Error reading HiShumi token for ${options.path} - $e',
         stackTrace: st,
+      );
+    }
+
+    // Revalidate the exact original owner after the asynchronous token read,
+    // immediately before attaching the header. The session may switch while
+    // the read is pending; a stale request must not dispatch with the newer
+    // session's token or silently degrade into an owner-less request.
+    if (!isOwnerCurrent()) {
+      options.headers.remove('Authorization');
+      _logger?.warning(
+        'AuthInterceptor: request owner became stale during token read for '
+        '${options.method} ${options.path} — rejecting without dispatch',
+      );
+      return handler.reject(
+        DioException(
+          requestOptions: options,
+          type: DioExceptionType.unknown,
+          message: 'Request owner is no longer current',
+        ),
+      );
+    }
+
+    if (token != null && token.isNotEmpty) {
+      options.headers['Authorization'] = 'Bearer $token';
+      _sessionExpirySignaled = false;
+      _logger?.debug(
+        'AuthInterceptor: HiShumi token attached for ${options.method} ${options.path} (len=${token.length})',
+      );
+    } else {
+      _logger?.debug(
+        'AuthInterceptor: No HiShumi access token for ${options.path} — sending without Authorization (no Firebase fallback)',
       );
     }
     handler.next(options);

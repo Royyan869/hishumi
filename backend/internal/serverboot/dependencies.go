@@ -224,6 +224,8 @@ type Dependencies struct {
 	WithdrawalHandlerUnified *financePayoutHTTP.WithdrawalHandlerUnified
 	// C6.1: seller self-service bank account management.
 	BankAccountHandler *bankaccountHTTP.BankAccountHandler
+	// Admin manual review of payout bank accounts.
+	AdminBankAccountHandler *bankaccountHTTP.AdminBankAccountHandler
 	// Address CRUD endpoints (buyer shipping + seller sender)
 	AddressHandler *addressHTTP.AddressHandler
 	// Canonical Geography read API ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â the ONE geographic reference surface.
@@ -290,7 +292,7 @@ type Dependencies struct {
 	RoleChecker auth.RoleChecker
 
 	// SLICE 1: Capability Storage Foundation
-	ActorResolver     capabilityEntity.ActorResolver // Actor resolution (role + capabilities)
+	ActorResolver capabilityEntity.ActorResolver // Actor resolution (role + capabilities)
 
 	// OrderService is exposed for sibling binaries (e.g. corpus_driver
 	// scenario modes) that need to invoke canonical order flows ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â
@@ -2335,10 +2337,10 @@ func InitServices(
 	// C6.1: bank account service + handler ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â seller self-service CRUD.
 	bankAccountService := bankaccountApp.NewBankAccountService()
 	bankAccountService.SetLogger(log.Logger)
-	// Wire verification checker + outbox so post-approval mutations emit
-	// bank_account.*_after_verification events (Patch E).
-	bankAccountService.SetVerificationOutbox(verificationService, outboxRepository)
+	// Bank-account approval requires approved KYC, admin capability, and audit.
+	bankAccountService.SetReviewDependencies(verificationService, capabilityChecker, adminAuditLogger)
 	bankAccountHandler := bankaccountHTTP.NewBankAccountHandler(bankAccountService, db.Pgx(), log.Logger)
+	adminBankAccountHandler := bankaccountHTTP.NewAdminBankAccountHandler(bankAccountService, db.Pgx(), log.Logger)
 
 	// ===== CANONICAL GEOGRAPHY MASTER =====
 	// ONE master (canonical_geographies) + ONE read API. Address and Shipping
@@ -2365,7 +2367,6 @@ func InitServices(
 	// Initialize withdraw service
 	withdrawService := financeApp.NewWithdrawService(
 		db.Pgx(),
-		ledgerRepo,
 		withdrawRepo,
 		bankAccountRepo,
 		roleChecker,
@@ -2427,10 +2428,13 @@ func InitServices(
 	//   GET  /api/v1/verification/status
 	//
 	// ADMIN endpoints (gated by RequireCapability("seller.verification.review")):
-	//   GET  /api/v1/admin/seller-verifications/pending
-	//   POST /api/v1/admin/seller-verifications/:seller_id/approve
-	//   POST /api/v1/admin/seller-verifications/:seller_id/reject
-	//   POST /api/v1/admin/seller-verifications/:seller_id/request-resubmission
+	//   GET  /api/v1/admin/user-verifications/pending
+	//   POST /api/v1/admin/user-verifications/:user_id/approve
+	//   POST /api/v1/admin/user-verifications/:user_id/reject
+	//   POST /api/v1/admin/user-verifications/:user_id/request-resubmission
+	//   GET  /api/v1/admin/bank-accounts/pending
+	//   POST /api/v1/admin/user-verifications/:user_id/bank-accounts/:bank_account_id/approve
+	//   POST /api/v1/admin/user-verifications/:user_id/bank-accounts/:bank_account_id/reject
 	//
 	// Lifecycle truth lives on user_verifications (one row per user, 8
 	// canonical statuses); verification_documents holds immutable uploaded
@@ -2445,6 +2449,8 @@ func InitServices(
 		userVerificationRepo,
 		outboxRepository,
 	)
+	// Legal-name changes invalidate approved bank accounts in the same tx.
+	verificationDocumentService.SetApprovedBankAccountResetter(bankAccountService)
 	var kycNIKCipher *verificationNIKCrypto.Cipher
 	if cfg.KYC.NIKEncryptionKey != "" || cfg.KYC.NIKFingerprintKey != "" {
 		cipher, err := verificationNIKCrypto.New(
@@ -2472,9 +2478,6 @@ func InitServices(
 		log.Logger,
 	)
 	adminVerificationHandler.SetBankAccountReader(db.Pgx(), bankAccountRepo)
-	// Wire bank account reader into VerificationService so ApproveVerification
-	// can snapshot reviewed_bank_account_ids at KYC approval time (GUARD 5 seed).
-	verificationService.SetBankAccountReader(db.Pgx(), bankAccountRepo)
 	// Approval is fail-closed without evidence + NIK uniqueness guards.
 	verificationService.SetApprovalGuards(verificationDocumentRepo, userVerificationRepo)
 
@@ -3619,17 +3622,18 @@ func InitServices(
 
 	deps := &Dependencies{
 		// Handlers
-		AuthHandler:            authHandler, // Phase 1: Canonical auth entry point
-		ProductShippingHandler: productShippingHandler,
-		ShippingHandler:        shippingHandler,       // Buyer-facing: check delivery availability
-		SellerShippingHandler:  sellerShippingHandler, // Seller-facing: shipping option management
-		PaymentHandler:         paymentHandler,
+		AuthHandler:              authHandler, // Phase 1: Canonical auth entry point
+		ProductShippingHandler:   productShippingHandler,
+		ShippingHandler:          shippingHandler,       // Buyer-facing: check delivery availability
+		SellerShippingHandler:    sellerShippingHandler, // Seller-facing: shipping option management
+		PaymentHandler:           paymentHandler,
 		RoleHandler:              adminHTTP.NewRoleHandler(roleChecker, log),
 		UserProfileHandler:       userHandler,
 		PaymentWebhookHandler:    paymentWebhookHandler,
 		PayoutWebhookHandler:     payoutWebhookHandler,
 		WithdrawalHandlerUnified: withdrawalHandlerUnified,
 		BankAccountHandler:       bankAccountHandler,
+		AdminBankAccountHandler:  adminBankAccountHandler,
 		AddressHandler:           addressHandler,
 		GeographyHandler:         geographyHandler,
 		OrderHandler:             orderHandler,
@@ -3656,19 +3660,19 @@ func InitServices(
 		LikeHandler:                   likeHandler,
 		NotificationHandler:           notificationHandler,
 		FCMTokenHandler:               fcmTokenHandler,
-		PresenceHandler:               presenceHandler,                 // PRESENCE SLICE-4: initial state batch read
-		ReportHandler:                 reportHandler,                   // SLICE 2: canonical Report intake
-		GovernanceAdminHandler:        governanceAdminHandler,          // SLICE 6: admin governance workflow
-		FollowHandler:                 followHandler,                   // SOCIAL domain: follow/block/mute
-		ShippingQuoteHandler:          shippingQuoteHandler,            // Shipping quote feature (chat-based manual quotes)
-		RatingHandler:                 ratingHandler,                   // RATING DOMAIN: buyerÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢seller order ratings
-		PromotionContractService:      canonicalContractService,        // PHASE 4A: canonical contract runtime composition
-		PromotionContractHandler:      canonicalContractHandler,        // PHASE 4A: canonical contract HTTP surface
-		PromotionMonitoringHandler:    promotionMonitoringHandler,      // READ-ONLY Admin promotion monitoring
-		PromotionMeasurementHandler:   promotionMeasurementHandler,     // CANONICAL delivery measurement ack surface (impressions/clicks)
-		PromotionQualificationHandler: promotionQualificationHandler,   // CANONICAL QVI financial command surface (qualifications)
-		SearchHandler:                 searchHandler,                   // FEDERATED SEARCH: content, users, forSales
-		AdminOrderHandler:             adminOrderHandler,               // ADMIN ORDER: read-only order management
+		PresenceHandler:               presenceHandler,               // PRESENCE SLICE-4: initial state batch read
+		ReportHandler:                 reportHandler,                 // SLICE 2: canonical Report intake
+		GovernanceAdminHandler:        governanceAdminHandler,        // SLICE 6: admin governance workflow
+		FollowHandler:                 followHandler,                 // SOCIAL domain: follow/block/mute
+		ShippingQuoteHandler:          shippingQuoteHandler,          // Shipping quote feature (chat-based manual quotes)
+		RatingHandler:                 ratingHandler,                 // RATING DOMAIN: buyerÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢seller order ratings
+		PromotionContractService:      canonicalContractService,      // PHASE 4A: canonical contract runtime composition
+		PromotionContractHandler:      canonicalContractHandler,      // PHASE 4A: canonical contract HTTP surface
+		PromotionMonitoringHandler:    promotionMonitoringHandler,    // READ-ONLY Admin promotion monitoring
+		PromotionMeasurementHandler:   promotionMeasurementHandler,   // CANONICAL delivery measurement ack surface (impressions/clicks)
+		PromotionQualificationHandler: promotionQualificationHandler, // CANONICAL QVI financial command surface (qualifications)
+		SearchHandler:                 searchHandler,                 // FEDERATED SEARCH: content, users, forSales
+		AdminOrderHandler:             adminOrderHandler,             // ADMIN ORDER: read-only order management
 
 		// VERIFICATION (Phase 2 operationalization)
 		VerificationHandler:      verificationHandler,
@@ -3696,7 +3700,7 @@ func InitServices(
 		RoleChecker: roleChecker,
 
 		// SLICE 1: Capability Storage Foundation
-		ActorResolver:     actorResolver,
+		ActorResolver: actorResolver,
 
 		// Canonical order service exposed for corpus_driver scenarios.
 		OrderService: orderService,

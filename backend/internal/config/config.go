@@ -32,9 +32,9 @@ type Config struct {
 	Pricing   PricingConfig // P8: Price Authority configuration
 	Outbox    OutboxConfig  // Outbox archival configuration
 	// CommissionPercent removed - now managed by PlatformConfigService (see platformconfig domain)
-	Payout          PayoutConfig        // Payout gateway configuration for sandbox integration
-	FeatureFlags   FeatureFlagsConfig  // Feature flags for controlled rollout/disable
-	Elasticsearch  ElasticsearchConfig // Search text-matching engine
+	Payout        PayoutConfig        // Payout gateway configuration for sandbox integration
+	FeatureFlags  FeatureFlagsConfig  // Feature flags for controlled rollout/disable
+	Elasticsearch ElasticsearchConfig // Search text-matching engine
 }
 
 // ElasticsearchConfig configures the single Elasticsearch integration
@@ -331,7 +331,7 @@ type PayoutConfig struct {
 type FeatureFlagsConfig struct {
 	// UseUnifiedWithdrawal asserts that the canonical unified withdrawal path is active.
 	// Default TRUE. Setting to false is forbidden in staging/production — startup guard enforces this.
-	// The route already unconditionally calls RequestWithdrawalUnifiedTx; this flag provides an
+	// The route already unconditionally calls WithdrawService.RequestWithdrawal; this flag provides an
 	// explicit config-level signal and a staging fail-fast if someone tries to disable it.
 	UseUnifiedWithdrawal bool
 }

@@ -7,14 +7,18 @@ import (
 	"github.com/google/uuid"
 )
 
-// Status represents the bank account status.
+// Status represents the canonical bank-account lifecycle.
 // Values MUST match database bank_account_status_enum exactly.
 type Status string
 
 const (
-	// StatusActive indicates the bank account is active and can be used
-	StatusActive Status = "active"
-	// StatusDeleted indicates the bank account has been soft deleted
+	// StatusPendingReview is the mandatory initial state for every new account.
+	StatusPendingReview Status = "pending_review"
+	// StatusApproved means an admin manually approved the account for withdrawal.
+	StatusApproved Status = "approved"
+	// StatusRejected means an admin rejected the account for withdrawal.
+	StatusRejected Status = "rejected"
+	// StatusDeleted indicates the account has been soft-deleted by the owner.
 	StatusDeleted Status = "deleted"
 )
 
@@ -33,65 +37,8 @@ type BankAccount struct {
 	UpdatedAt         time.Time
 }
 
-// InvalidTransitionError is returned when attempting an invalid state transition.
-type InvalidTransitionError struct {
-	CurrentStatus Status
-	TargetStatus  Status
-}
-
-func (e *InvalidTransitionError) Error() string {
-	return fmt.Sprintf("invalid bank account status transition: %s -> %s", e.CurrentStatus, e.TargetStatus)
-}
-
-// IsValidStatus returns true if the status is valid.
-func IsValidStatus(s Status) bool {
-	switch s {
-	case StatusActive, StatusDeleted:
-		return true
-	default:
-		return false
-	}
-}
-
-// IsActive returns true if the bank account is active (not deleted).
-func (ba *BankAccount) IsActive() bool {
-	return ba.Status == StatusActive && ba.DeletedAt == nil
-}
-
-// SoftDelete marks the bank account as deleted.
-// This is a soft delete - the record remains but is filtered from queries.
-func (ba *BankAccount) SoftDelete() error {
-	if ba.Status == StatusDeleted {
-		return &InvalidTransitionError{
-			CurrentStatus: ba.Status,
-			TargetStatus:  StatusDeleted,
-		}
-	}
-
-	now := time.Now()
-	ba.Status = StatusDeleted
-	ba.DeletedAt = &now
-	ba.IsDefault = false // Cannot be default when deleted
-	ba.UpdatedAt = now
-	return nil
-}
-
-// SetDefault marks this account as the default.
-// Note: Repository must ensure only one default per user.
-func (ba *BankAccount) SetDefault() {
-	ba.IsDefault = true
-	ba.UpdatedAt = time.Now()
-}
-
-// UnsetDefault removes default status from this account.
-func (ba *BankAccount) UnsetDefault() {
-	ba.IsDefault = false
-	ba.UpdatedAt = time.Now()
-}
-
-// NewBankAccount creates a new bank account.
-// By default, new accounts are NOT set as default.
-// The caller must explicitly call SetDefault() if this should be the default.
+// NewBankAccount creates a new bank account in pending_review state.
+// Admin approval is required before the account may be used for withdrawal.
 func NewBankAccount(
 	userID uuid.UUID,
 	bankName string,
@@ -124,7 +71,7 @@ func NewBankAccount(
 		AccountNumber:     accountNumber,
 		AccountHolderName: accountHolderName,
 		IsDefault:         false,
-		Status:            StatusActive,
+		Status:            StatusPendingReview,
 		DeletedAt:         nil,
 		CreatedAt:         now,
 		UpdatedAt:         now,

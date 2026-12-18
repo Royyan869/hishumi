@@ -10,30 +10,26 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/hishumi/backend/internal/audit"
 	"github.com/hishumi/backend/internal/finance"
+	bankaccountentity "github.com/hishumi/backend/internal/finance/bankaccount/entity"
 	bankaccountrepo "github.com/hishumi/backend/internal/finance/bankaccount/infrastructure/repository"
 	"github.com/hishumi/backend/internal/finance/infrastructure/repository"
 	"github.com/hishumi/backend/internal/identity/auth"
 	"github.com/hishumi/backend/internal/platform/capability"
 	outboxrepo "github.com/hishumi/backend/internal/platform/outbox/infrastructure/repository"
 	"github.com/hishumi/backend/pkg/db"
-	"github.com/hishumi/backend/pkg/money"
 )
 
 // WithdrawVerificationChecker is the minimal interface that WithdrawService
-// requires from the verification domain. Using an interface (instead of the
-// concrete *VerificationService) keeps the finance domain import-clean and
-// makes unit tests trivial to write without a full verification stack.
+// requires from the verification domain.
 type WithdrawVerificationChecker interface {
 	// IsUserVerifiedTx checks whether the user holds payout authority
 	// (verified KYC status) inside an existing transaction.
 	IsUserVerifiedTx(ctx context.Context, tx db.Tx, sellerID uuid.UUID) (bool, error)
-	// IsReviewedBankAccountTx checks whether bankAccountID was captured in
-	// reviewed_bank_account_ids at the most recent KYC approval.
-	IsReviewedBankAccountTx(ctx context.Context, tx db.Tx, sellerID, bankAccountID uuid.UUID) (bool, error)
 }
 
 // Withdrawal limit constants.
@@ -84,7 +80,6 @@ type WithdrawalFeeProvider interface {
 // Emits truthful notification events for withdrawal lifecycle state changes.
 type WithdrawService struct {
 	db                   Transactor
-	ledgerRepo           *repository.LedgerRepository
 	withdrawRepo         *repository.WithdrawRepository
 	bankAccountRepo      *bankaccountrepo.BankAccountRepository
 	roleChecker          auth.RoleChecker
@@ -125,7 +120,6 @@ func (s *WithdrawService) SetWithdrawalFeeProvider(p WithdrawalFeeProvider) {
 // NewWithdrawService creates a new WithdrawService.
 func NewWithdrawService(
 	db Transactor,
-	ledgerRepo *repository.LedgerRepository,
 	withdrawRepo *repository.WithdrawRepository,
 	bankAccountRepo *bankaccountrepo.BankAccountRepository,
 	roleChecker auth.RoleChecker,
@@ -136,7 +130,6 @@ func NewWithdrawService(
 ) *WithdrawService {
 	return &WithdrawService{
 		db:                   db,
-		ledgerRepo:           ledgerRepo,
 		withdrawRepo:         withdrawRepo,
 		bankAccountRepo:      bankAccountRepo,
 		roleChecker:          roleChecker,
@@ -148,96 +141,7 @@ func NewWithdrawService(
 	}
 }
 
-// RequestWithdrawRequest represents a withdrawal request.
-type RequestWithdrawRequest struct {
-	CallerID uuid.UUID // The user requesting the withdrawal
-	Amount   money.Money
-}
-
-// RequestWithdrawResponse is the response after creating a withdrawal request.
-type RequestWithdrawResponse struct {
-	WithdrawalID uuid.UUID
-	Status       repository.WithdrawalStatus
-}
-
 // RequestWithdraw creates a withdrawal request and holds funds.
-// AUTHORIZATION: Only the account owner can request withdrawal from their account.
-//
-// LEDGER-FIRST ATOMICITY (single db.WithTx):
-// 0. VERIFICATION: Check seller is verified (BEFORE any ledger logic)
-// 1. Validate amount > 0
-// 2. Get PER-USER seller payable account (NOT system account)
-// 3. Lock user's SELLER_PAYABLE account with FOR UPDATE
-// 4. Check seller payable balance ≥ amount (AFTER lock)
-// 5. Check for existing withdrawal (idempotency)
-// 6. Fetch default bank account FOR UPDATE (fails if none exists)
-// 7. Snapshot bank details (name, account number, holder name)
-// 8. Create ledger transaction FIRST: DR user's SELLER_PAYABLE, CR WITHDRAWAL_PENDING
-// 9. Insert withdrawal record SECOND with bank snapshots (status = REQUESTED)
-// 10. Commit
-//
-// CRASH SAFETY:
-// - If crash before ledger → no withdrawal record, no funds moved (clean retry)
-// - If crash after ledger → withdrawal insert fails, transaction rolls back (clean retry)
-// - If crash after withdrawal insert → both exist, recovery via RejectWithdraw
-//
-// ⛔ RequestWithdraw is REMOVED as part of PHASE 3.1 HARDENING
-//
-// The old split-transaction withdrawal flow has been completely removed.
-//
-// MIGRATION PATH:
-// ❌ OLD: WithdrawService.RequestWithdraw(ctx, withdrawID, req)
-// ✅ NEW: WithdrawService.RequestWithdrawalUnifiedTx(ctx, input)
-//
-// WHY REMOVED:
-// - Old flow used split transactions (multiple DB calls that could partially commit)
-// - This caused state drift when transactions partially committed
-// - New unified flow ensures atomic mutations in single transaction
-//
-// ALL WITHDRAWAL REQUESTS MUST NOW GO THROUGH:
-// 1. Public API: WithdrawService.RequestWithdrawalUnifiedTx(ctx, input)
-// 2. Internal API: WithdrawService.RequestWithdrawalUnified(ctx, tx, input)
-//
-// This is a HARD BLOCK - calling this method will panic with clear migration guidance.
-func (s *WithdrawService) RequestWithdraw(
-	ctx context.Context,
-	withdrawID uuid.UUID,
-	req RequestWithdrawRequest,
-) (*RequestWithdrawResponse, error) {
-	panic(`
-
-════════════════════════════════════════════════════════════════════════════════
-🔥 HARD BLOCK: WithdrawService.RequestWithdraw() REMOVED (PHASE 3.1)
-════════════════════════════════════════════════════════════════════════════════
-
-The old withdrawal flow has been REMOVED as part of PHASE 3.1 final hardening.
-
-MIGRATION REQUIRED:
-  ❌ OLD: WithdrawService.RequestWithdraw(ctx, withdrawID, req)
-  ✅ NEW: WithdrawService.RequestWithdrawalUnifiedTx(ctx, input)
-
-WHERE TO UPDATE:
-  - Handler: finance/delivery/http/withdrawal_handler_unified.go (canonical)
-  - Tests: Update to use WithdrawService canonical unified flow
-  - Workers: Update to use unified flow
-
-WHY REMOVED:
-  - Old flow used split transactions (multiple DB calls that could partially commit)
-  - This caused state drift when transactions partially committed
-  - New unified flow ensures atomic mutations in single transaction
-
-CRITICAL FINANCIAL GUARANTEE:
-  - All withdrawal mutations MUST happen in single transaction
-  - Finance ledger + Withdrawal record = ONE atomic operation
-  - No split-brain possible with new flow
-
-════════════════════════════════════════════════════════════════════════════════
-`)
-}
-
-// ============================================================================
-// CANONICAL WITHDRAWAL REQUEST PATH (finance-shape)
-// ============================================================================
 //
 // RequestWithdrawal is the canonical entry point for seller-initiated payout
 // requests. It produces a FINANCE-SHAPED withdrawals row (status=REQUESTED,
@@ -323,20 +227,38 @@ func (e *ErrNoDefaultBankAccount) Error() string {
 	return fmt.Sprintf("withdraw: seller %s has no default bank account", e.SellerID)
 }
 
-// ErrBankAccountNotReviewed is returned by GUARD 5 when the seller's default
-// bank account was not present at the time of the most recent KYC approval.
-// Accounts added or changed post-approval are not payout-eligible until a
-// re-approval snapshots them into reviewed_bank_account_ids.
-type ErrBankAccountNotReviewed struct {
+// ErrBankAccountNotApproved is returned when the seller's default bank account
+// has not been approved by an admin. Every new account starts pending_review;
+// rejected accounts are also permanently ineligible.
+type ErrBankAccountNotApproved struct {
 	SellerID      uuid.UUID
 	BankAccountID uuid.UUID
+	Status        bankaccountentity.Status
 }
 
-func (e *ErrBankAccountNotReviewed) Error() string {
+func (e *ErrBankAccountNotApproved) Error() string {
 	return fmt.Sprintf(
-		"withdraw: bank account %s for seller %s has not been reviewed for payout; "+
-			"please use a reviewed account or request re-verification",
-		e.BankAccountID, e.SellerID,
+		"withdraw: bank account %s for seller %s is not approved for payout (status=%s)",
+		e.BankAccountID, e.SellerID, e.Status,
+	)
+}
+
+// ErrWithdrawalBankAccountNotApproved blocks approval of a REQUESTED
+// withdrawal when its linked bank account is missing, owned by another user,
+// soft-deleted, or no longer approved (for example after a KYC name change
+// reset the account to pending_review).
+type ErrWithdrawalBankAccountNotApproved struct {
+	WithdrawalID  uuid.UUID
+	BankAccountID uuid.UUID
+	SellerID      uuid.UUID
+	Status        bankaccountentity.Status
+	Reason        string
+}
+
+func (e *ErrWithdrawalBankAccountNotApproved) Error() string {
+	return fmt.Sprintf(
+		"withdraw: cannot approve withdrawal %s: bank account %s for seller %s is not eligible (%s, status=%s)",
+		e.WithdrawalID, e.BankAccountID, e.SellerID, e.Reason, e.Status,
 	)
 }
 
@@ -485,18 +407,13 @@ func (s *WithdrawService) RequestWithdrawal(
 			return &ErrNoDefaultBankAccount{SellerID: input.SellerID}
 		}
 
-		// GUARD 6 - Reviewed bank account check (BANK_ACCOUNT_REVIEWED_FOR_PAYOUT_POLICY).
-		// The seller's default bank account must appear in the reviewed_bank_account_ids
-		// snapshot captured at the most recent KYC approval. Accounts added or changed
-		// after KYC approval are not payout-eligible until a re-approval includes them.
-		reviewed, err := s.verificationService.IsReviewedBankAccountTx(ctx, tx, input.SellerID, bank.ID)
-		if err != nil {
-			return fmt.Errorf("check reviewed bank account: %w", err)
-		}
-		if !reviewed {
-			return &ErrBankAccountNotReviewed{
+		// GUARD 6 - Bank-account review authority lives on bank_accounts.
+		// Only an admin-approved default account may fund a payout.
+		if bank.Status != bankaccountentity.StatusApproved {
+			return &ErrBankAccountNotApproved{
 				SellerID:      input.SellerID,
 				BankAccountID: bank.ID,
+				Status:        bank.Status,
 			}
 		}
 
@@ -507,6 +424,7 @@ func (s *WithdrawService) RequestWithdrawal(
 			ctx, tx,
 			withdrawalID,
 			input.SellerID,
+			bank.ID,
 			input.Amount,
 			feeAmount,
 			repository.WithdrawalStatusRequested,
@@ -625,6 +543,59 @@ func (s *WithdrawService) ApproveWithdraw(
 		}
 		if !reVerified {
 			return &ErrSellerNotVerified{SellerID: w.SellerID}
+		}
+
+		// GUARD 7 - Revalidate the exact bank account selected when this
+		// withdrawal was requested. A KYC name change may have reset the
+		// account to pending_review; rejected/deleted or other-owner rows must
+		// never fund this withdrawal. Lock order is withdrawals -> bank_accounts
+		// (matching KYC reset's user_verifications -> bank_accounts; no cycle).
+		if w.BankAccountID == uuid.Nil {
+			return &ErrWithdrawalBankAccountNotApproved{
+				WithdrawalID:  withdrawID,
+				BankAccountID: w.BankAccountID,
+				SellerID:      w.SellerID,
+				Reason:        "linked bank_account_id is missing",
+			}
+		}
+		bank, err := s.bankAccountRepo.GetByIDForUpdate(ctx, tx, w.BankAccountID)
+		if err != nil {
+			if strings.Contains(err.Error(), "not found") {
+				return &ErrWithdrawalBankAccountNotApproved{
+					WithdrawalID:  withdrawID,
+					BankAccountID: w.BankAccountID,
+					SellerID:      w.SellerID,
+					Reason:        "linked bank account not found",
+				}
+			}
+			return fmt.Errorf("lock linked bank account for withdrawal approval: %w", err)
+		}
+		if bank.UserID != w.SellerID {
+			return &ErrWithdrawalBankAccountNotApproved{
+				WithdrawalID:  withdrawID,
+				BankAccountID: w.BankAccountID,
+				SellerID:      w.SellerID,
+				Status:        bank.Status,
+				Reason:        "linked bank account is not owned by withdrawal seller",
+			}
+		}
+		if bank.DeletedAt != nil {
+			return &ErrWithdrawalBankAccountNotApproved{
+				WithdrawalID:  withdrawID,
+				BankAccountID: w.BankAccountID,
+				SellerID:      w.SellerID,
+				Status:        bank.Status,
+				Reason:        "linked bank account is deleted",
+			}
+		}
+		if bank.Status != bankaccountentity.StatusApproved {
+			return &ErrWithdrawalBankAccountNotApproved{
+				WithdrawalID:  withdrawID,
+				BankAccountID: w.BankAccountID,
+				SellerID:      w.SellerID,
+				Status:        bank.Status,
+				Reason:        "linked bank account is not approved",
+			}
 		}
 
 		// LEDGER CONSISTENCY: Move funds from WITHDRAWAL_PENDING to WITHDRAWAL_COMMITTED.

@@ -209,9 +209,6 @@ var knownProducedEvents = []string{
 	"user.deleted",
 
 	// Bank account post-approval events (BANK_ACCOUNT_REVIEWED_FOR_PAYOUT_POLICY)
-	"bank_account.added_after_verification",
-	"bank_account.default_changed_after_verification",
-	"bank_account.deleted_after_verification",
 }
 
 // =============================================================================

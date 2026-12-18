@@ -111,7 +111,7 @@ WithdrawError _errorFromCode(String? code) {
     WithdrawFailure.insufficientBalance =>
       WithdrawErrorCode.insufficientBalance,
     WithdrawFailure.notVerified => WithdrawErrorCode.notVerified,
-    WithdrawFailure.bankNotReviewed => WithdrawErrorCode.bankNotReviewed,
+    WithdrawFailure.bankNotApproved => WithdrawErrorCode.bankNotApproved,
     WithdrawFailure.bankMissing => WithdrawErrorCode.bankMissing,
     WithdrawFailure.historyLoadFailed => WithdrawErrorCode.historyLoadFailed,
     WithdrawFailure.loadFailed ||

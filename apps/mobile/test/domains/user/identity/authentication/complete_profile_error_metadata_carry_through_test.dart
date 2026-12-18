@@ -134,21 +134,44 @@ class _ScriptedApiClient implements ApiClient {
 class _NoopFirebaseAuth extends Fake implements FirebaseAuth {}
 
 class _StubLocalStorage extends Fake implements ILocalStorageService {
+  String? accessToken = 'platform-access-token';
+  String? refreshToken = 'platform-refresh-token';
+  String? restrictedToken = 'restricted-token';
+
   @override
   Future<Result<String?>> getRestrictedToken() async =>
-      Result.success('restricted-token');
+      Result.success(restrictedToken);
+
+  @override
+  Future<Result<String?>> readHiShumiAccessToken() async =>
+      Result.success(accessToken);
+
+  @override
+  Future<Result<String?>> readHiShumiRefreshToken() async =>
+      Result.success(refreshToken);
 
   @override
   Future<Result<void>> saveHiShumiCredential(
     String accessToken,
     String refreshToken,
-  ) async => Result.success(null);
+  ) async {
+    this.accessToken = accessToken;
+    this.refreshToken = refreshToken;
+    return Result.success(null);
+  }
 
   @override
-  Future<Result<void>> clearRestrictedToken() async => Result.success(null);
+  Future<Result<void>> clearRestrictedToken() async {
+    restrictedToken = null;
+    return Result.success(null);
+  }
 
   @override
-  Future<Result<void>> clearHiShumiCredential() async => Result.success(null);
+  Future<Result<void>> clearHiShumiCredential() async {
+    accessToken = null;
+    refreshToken = null;
+    return Result.success(null);
+  }
 }
 
 Response<dynamic> _response({

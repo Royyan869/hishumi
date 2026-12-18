@@ -82,31 +82,56 @@ class UserApiDatasource extends BaseApiRepository {
 
   /// Get current authenticated user
   Future<Result<UserApiResponse>> getCurrentUser() async {
-    return _fetchCurrentUser(bootstrap: false);
+    return _fetchCurrentUser();
   }
 
-  /// Boot-hydration variant of [getCurrentUser] for startup restore.
+  /// Bootstrap self-read for authenticated verification during startup restore
+  /// and login/signup exchange transitions.
   ///
   /// Identical parsing; the request carries the bootstrap marker so the R1.2
   /// ownership stamper treats it as AUTH_BOOTSTRAP and never stamps a
-  /// SessionBinding onto it (no fabricated binding for boot hydration).
+  /// SessionBinding onto it (no fabricated binding while the transition
+  /// binding is withheld).
   Future<Result<UserApiResponse>> getCurrentUserForBoot() async {
     return _fetchCurrentUser(bootstrap: true);
   }
 
+  /// Transition-verification self-read using an explicit access-token snapshot.
+  ///
+  /// [accessToken] is captured by the caller under its transition ticket via
+  /// [CredentialGate.readAccessToken]. `skipAuth` preserves this explicit
+  /// Authorization header and prevents AuthInterceptor from re-reading the
+  /// latest stored token, so a newer transition cannot replace the snapshot.
+  Future<Result<UserApiResponse>> getCurrentUserWithAccessToken(
+    String accessToken,
+  ) async {
+    final token = accessToken.trim();
+    if (token.isEmpty) {
+      return Result.error(
+        'Access credential missing',
+        code: 'MATERIAL_MISSING',
+      );
+    }
+    return _fetchCurrentUser(explicitAccessToken: token);
+  }
+
   Future<Result<UserApiResponse>> _fetchCurrentUser({
-    required bool bootstrap,
+    bool bootstrap = false,
+    String? explicitAccessToken,
   }) async {
+    final options =
+        explicitAccessToken != null
+            ? Options(
+              extra: {'skipAuth': true},
+              headers: {'Authorization': 'Bearer $explicitAccessToken'},
+            )
+            : bootstrap
+            ? Options(
+              extra: {RequestOwnershipKeys.bootstrap: true},
+            )
+            : null;
     final result = await executeRequest(
-      () => apiClient.get(
-        '/users/me',
-        options:
-            bootstrap
-                ? Options(
-                  extra: {RequestOwnershipKeys.bootstrap: true},
-                )
-                : null,
-      ),
+      () => apiClient.get('/users/me', options: options),
       parser: (data) {
         final json = data as Map<String, dynamic>;
         // /users/me returns {user: UserDTO, profile: ProfileDTO} envelope

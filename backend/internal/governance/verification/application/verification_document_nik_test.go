@@ -24,12 +24,21 @@ func TestSubmitKYCDocuments_EncryptsNIKAndStoresLast4(t *testing.T) {
 		t.Fatalf("SubmitKYCDocuments: %v", err)
 	}
 
-	var nikExec *docLifecycleExec
+	var nikExec, lifecycleExec *docLifecycleExec
 	for i := range tx.execs {
-		if strings.Contains(tx.execs[i].sql, "national_id_ciphertext") {
+		sql := tx.execs[i].sql
+		if strings.Contains(sql, "national_id_ciphertext") {
 			nikExec = &tx.execs[i]
-			break
 		}
+		if strings.Contains(sql, "SET status = $1") && strings.Contains(sql, "full_name") {
+			lifecycleExec = &tx.execs[i]
+		}
+	}
+	if lifecycleExec == nil {
+		t.Fatal("missing lifecycle persistence write with full_name")
+	}
+	if got, ok := lifecycleExec.args[1].(string); !ok || got != "Test Name" {
+		t.Fatalf("canonical full_name arg = %#v, want Test Name", lifecycleExec.args[1])
 	}
 	if nikExec == nil {
 		t.Fatal("missing NIK persistence write")

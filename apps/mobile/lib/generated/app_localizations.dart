@@ -12822,11 +12822,23 @@ abstract class AppLocalizations {
   /// **'Rekening Utama'**
   String get bankPrimaryAccount;
 
-  /// No description provided for @bankActive.
+  /// No description provided for @bankStatusPendingReview.
   ///
   /// In id, this message translates to:
-  /// **'Aktif'**
-  String get bankActive;
+  /// **'Menunggu Pemeriksaan Admin'**
+  String get bankStatusPendingReview;
+
+  /// No description provided for @bankStatusApproved.
+  ///
+  /// In id, this message translates to:
+  /// **'Disetujui'**
+  String get bankStatusApproved;
+
+  /// No description provided for @bankStatusRejected.
+  ///
+  /// In id, this message translates to:
+  /// **'Ditolak'**
+  String get bankStatusRejected;
 
   /// No description provided for @bankDeleted.
   ///
@@ -12851,12 +12863,6 @@ abstract class AppLocalizations {
   /// In id, this message translates to:
   /// **'Jadikan Utama'**
   String get bankSetPrimary;
-
-  /// No description provided for @bankEdit.
-  ///
-  /// In id, this message translates to:
-  /// **'Ubah'**
-  String get bankEdit;
 
   /// No description provided for @bankDelete.
   ///
@@ -12960,12 +12966,6 @@ abstract class AppLocalizations {
   /// **'Gagal menetapkan rekening utama'**
   String get bankPrimaryFailed;
 
-  /// No description provided for @bankEditTitle.
-  ///
-  /// In id, this message translates to:
-  /// **'Ubah Rekening Bank'**
-  String get bankEditTitle;
-
   /// No description provided for @bankAccountNumberHint.
   ///
   /// In id, this message translates to:
@@ -13008,12 +13008,6 @@ abstract class AppLocalizations {
   /// **'Nama minimal 3 karakter'**
   String get bankAccountHolderMin;
 
-  /// No description provided for @bankUpdateAction.
-  ///
-  /// In id, this message translates to:
-  /// **'Perbarui'**
-  String get bankUpdateAction;
-
   /// No description provided for @bankAddConfirm.
   ///
   /// In id, this message translates to:
@@ -13041,14 +13035,8 @@ abstract class AppLocalizations {
   /// No description provided for @bankAddedSuccess.
   ///
   /// In id, this message translates to:
-  /// **'Rekening bank berhasil ditambahkan'**
+  /// **'Rekening bank berhasil ditambahkan. Menunggu pemeriksaan admin.'**
   String get bankAddedSuccess;
-
-  /// No description provided for @bankUpdatedSuccess.
-  ///
-  /// In id, this message translates to:
-  /// **'Rekening bank berhasil diperbarui'**
-  String get bankUpdatedSuccess;
 
   /// No description provided for @bankSaveFailed.
   ///
@@ -19530,11 +19518,11 @@ abstract class AppLocalizations {
   /// **'Anda harus terverifikasi untuk menarik dana.'**
   String get sellerWithdrawNotVerified;
 
-  /// No description provided for @sellerWithdrawBankNotReviewed.
+  /// No description provided for @sellerWithdrawBankNotApproved.
   ///
   /// In id, this message translates to:
-  /// **'Rekening bank Anda belum ditinjau admin. Hubungi admin atau gunakan rekening yang sudah terdaftar.'**
-  String get sellerWithdrawBankNotReviewed;
+  /// **'Rekening bank utama Anda belum disetujui admin. Pilih rekening yang sudah disetujui atau tunggu hasil pemeriksaan.'**
+  String get sellerWithdrawBankNotApproved;
 
   /// No description provided for @sellerWithdrawBankMissing.
   ///

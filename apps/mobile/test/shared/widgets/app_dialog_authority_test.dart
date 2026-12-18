@@ -804,7 +804,7 @@ void main() {
   group('AppDialog.form — the ONE editable-form shell', () {
     const consumers = <String>[
       'lib/domains/user/profile/presentation/widgets/'
-          'add_edit_bank_account_dialog.dart',
+          'add_bank_account_dialog.dart',
       'lib/domains/user/profile/presentation/widgets/'
           'phone_verification_dialog.dart',
       'lib/domains/social/comment/presentation/screens/discussion_screen.dart',
@@ -814,9 +814,9 @@ void main() {
       // The canonical route lives in `AppDialog.showForm`.
       const showFormHosts = <String, String>{
         'lib/domains/user/profile/presentation/widgets/'
-                'add_edit_bank_account_dialog.dart':
+                'add_bank_account_dialog.dart':
             'lib/domains/user/profile/'
-            'presentation/widgets/add_edit_bank_account_dialog.dart',
+            'presentation/widgets/add_bank_account_dialog.dart',
         'lib/domains/user/profile/presentation/widgets/'
                 'phone_verification_dialog.dart':
             'lib/domains/user/profile/'
@@ -873,7 +873,7 @@ void main() {
       }
       expect(
         File(hosts[0]).readAsStringSync(),
-        contains('AddEditBankAccountDialog.show'),
+        contains('AddBankAccountDialog.show'),
       );
     });
 

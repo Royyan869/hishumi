@@ -11,7 +11,6 @@
 //   - POST /api/v1/admin/user-verifications/:user_id/revoke
 //   - POST /api/v1/admin/user-verifications/:user_id/investigate
 //   - POST /api/v1/admin/user-verifications/:user_id/restore
-//   - POST /api/v1/admin/user-verifications/:user_id/bank-accounts/:bank_account_id/mark-reviewed
 //   - GET  /api/v1/admin/user-verifications/:user_id/documents/:document_id/view-url
 package http
 
@@ -30,6 +29,7 @@ import (
 	verificationApp "github.com/hishumi/backend/internal/governance/verification/application"
 	verificationEntity "github.com/hishumi/backend/internal/governance/verification/entity"
 	"github.com/hishumi/backend/internal/middleware"
+	"github.com/hishumi/backend/internal/platform/masking"
 	"github.com/hishumi/backend/internal/platform/response"
 	"github.com/hishumi/backend/pkg/db"
 )
@@ -211,7 +211,7 @@ func (h *AdminVerificationHandler) GetDetail(c *gin.Context) {
 		return
 	}
 	if identity == nil {
-		response.NotFound(c, "User verification record not found")
+		response.NotFound(c, "User not found")
 		return
 	}
 
@@ -234,13 +234,13 @@ func (h *AdminVerificationHandler) GetDetail(c *gin.Context) {
 			}
 			for _, ba := range accounts {
 				bankAccounts = append(bankAccounts, AdminBankAccountInfo{
-					ID:                  ba.ID.String(),
-					BankName:            ba.BankName,
-					BankCode:            ba.BankCode,
-					AccountNumber:       ba.AccountNumber,
-					AccountHolderName:   ba.AccountHolderName,
-					IsDefault:           ba.IsDefault,
-					IsReviewedForPayout: identity.HasReviewedBankAccount(ba.ID),
+					ID:                ba.ID.String(),
+					BankName:          ba.BankName,
+					BankCode:          ba.BankCode,
+					AccountNumber:     masking.MaskAccountNumber(ba.AccountNumber),
+					AccountHolderName: ba.AccountHolderName,
+					IsDefault:         ba.IsDefault,
+					Status:            string(ba.Status),
 				})
 			}
 			return nil
@@ -275,11 +275,15 @@ func (h *AdminVerificationHandler) GetDetail(c *gin.Context) {
 		docItems = []AdminVerificationDocumentItem{}
 	}
 
+	var lifecycle *verificationEntity.UserVerification
+	if identity.HasVerification {
+		lifecycle = &identity.UserVerification
+	}
 	resp := buildAdminVerificationDetailResponseWithDocs(
 		userID,
 		identity.Username,
 		identity.StoreName,
-		&identity.UserVerification,
+		lifecycle,
 		docItems,
 		bankAccounts,
 	)
@@ -580,70 +584,6 @@ func (h *AdminVerificationHandler) Restore(c *gin.Context) {
 	response.SuccessWithMessage(c, "User verification restored", gin.H{
 		"user_id": userID,
 		"status":  verificationEntity.StatusApproved,
-	})
-}
-
-// MarkBankAccountReviewed handles
-// POST /api/v1/admin/user-verifications/:user_id/bank-accounts/:bank_account_id/mark-reviewed.
-//
-// Appends bank_account_id to the user's reviewed_bank_account_ids, allowing
-// payout to that account without a full re-KYC cycle. Use this when a user
-// adds a new bank account post-approval and an admin has verified that the
-// account belongs to the same KYC-approved identity.
-//
-// Gate: user must be in approved status; account must be active + owned by user.
-// Idempotent: marking an already-reviewed account returns 200 (no-op, no duplicate audit).
-func (h *AdminVerificationHandler) MarkBankAccountReviewed(c *gin.Context) {
-	ctx := c.Request.Context()
-	adminID, ok := middleware.MustGetUserIDFromContext(c)
-	if !ok {
-		return
-	}
-	userID, err := h.parseUserID(c)
-	if err != nil {
-		return
-	}
-
-	bankAccountIDStr := c.Param("bank_account_id")
-	bankAccountID, err := uuid.Parse(bankAccountIDStr)
-	if err != nil {
-		response.BadRequest(c, "Invalid bank_account_id")
-		return
-	}
-
-	if err := h.verificationService.MarkBankAccountReviewed(ctx, userID, bankAccountID, adminID); err != nil {
-		var authErr *verificationApp.ErrVerificationAuthorityRequired
-		if errors.As(err, &authErr) {
-			response.Forbidden(c, "Missing seller.verification.review capability")
-			return
-		}
-		var notApproved *verificationApp.ErrMarkReviewedNotApproved
-		if errors.As(err, &notApproved) {
-			response.Error(c, 409, "USER_NOT_APPROVED",
-				"User must have an approved KYC status to mark bank accounts as reviewed for payout")
-			return
-		}
-		var notFound *verificationApp.ErrBankAccountNotFoundForUser
-		if errors.As(err, &notFound) {
-			response.NotFound(c, "Bank account not found or not active for this user")
-			return
-		}
-		if msg := err.Error(); containsAny(msg, "no record found") {
-			response.NotFound(c, "User verification record not found")
-			return
-		}
-		h.log.Error("verification admin: mark bank account reviewed failed",
-			zap.String("user_id", userID.String()),
-			zap.String("bank_account_id", bankAccountID.String()),
-			zap.String("admin_id", adminID.String()),
-			zap.Error(err))
-		response.InternalServerError(c, "Failed to mark bank account as reviewed for payout")
-		return
-	}
-
-	response.SuccessWithMessage(c, "Bank account marked as reviewed for payout", gin.H{
-		"user_id":         userID,
-		"bank_account_id": bankAccountID,
 	})
 }
 

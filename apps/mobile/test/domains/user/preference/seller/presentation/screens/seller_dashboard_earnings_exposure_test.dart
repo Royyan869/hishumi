@@ -214,7 +214,8 @@ BankAccountEntity _defaultBankAccount() {
     accountNumber: '1234567890',
     accountHolderName: 'Seller One',
     isDefault: true,
-    status: BankAccountStatus.active,
+    status: BankAccountStatus.approved,
+    canSetPrimary: false,
     createdAt: now,
     updatedAt: now,
   );

@@ -4,6 +4,8 @@
 **Business truth (Owner):** satu identitas terverifikasi ↔ satu akun; non-KYC bebas tanpa multi-account detection; KYC wajib di ambang Rp1.000.000+ (per-transaksi vs akumulasi belum diputus — tidak diubah di sini) dan sebelum seller withdrawal (seller-only); binding tetap dikenali pasca-hapus; riwayat sanksi relevan tetap terkoneksi; aturan internal tidak diumumkan di UI; UI hanya menjelaskan KYC saat relevan.
 **Parallel work:** checkout/order files (`order_creation_service*.go`, `order_handler.go`, checkout provider/repo, `api_error_codes.dart`) were already modified by others — untouched. New mobile test file `backend/tests/checkout_idempotency_token_refresh_integration_test.go` — untouched.
 
+> **Catatan rekonsiliasi dokumen (Stage 4B–4F):** Dokumen ini adalah rekaman historis convergence slice lama, bukan spesifikasi perilaku canonical saat ini. Temuan dan klaim historis dipertahankan sebagai bukti; bagian yang sudah digantikan implementasi canonical ditandai **SUPERSEDED** dan tidak boleh dibaca sebagai aturan aktif. Kondisi canonical saat ini: KYC identity name disimpan di `user_verifications.full_name`; review rekening adalah authority terpisah pada `bank_accounts.status` (`pending_review` / `approved` / `rejected` / `deleted`) — setiap rekening baru mulai `pending_review`, approve mensyaratkan KYC `approved`, dan perubahan nama KYC mereset rekening approved menjadi `pending_review`; withdrawal terikat `bank_account_id` dengan composite FK ownership dan approval memvalidasi rekening terikat; read API nomor rekening dimasking Stage 4C sedangkan snapshot payout internal tetap lengkap; capability `can_set_primary` berasal dari backend.
+
 ---
 
 ## 1. Canonical Authority
@@ -25,7 +27,7 @@ Tidak ada identity registry kedua: grep `verified_nik_bindings|identity_registry
 1. Kumpul: form + kamera KTP/selfie → presign PUT (`POST /verification/documents/upload-url`) → `POST /verification/submit {full_name,national_id,ktp_storage_key,selfie_storage_key}`.
 2. Validasi format-only 16 digit (`canonical_nik_validator.go:19-40`, `nikcrypto.go:127-141`); tanpa cek Dukcapil.
 3. Pending: enkripsi AES-256-GCM + nonce, fingerprint HMAC-SHA256 + last4 (`verification_document_service.go:103-189`); guard `pending_review AND nik_verified_at IS NULL` (`SetPendingNIKTx:487-516`).
-4. Review admin (kapabilitas `seller.verification.review`, larang self-approve): bukti lengkap → `BindNIKTx` (atomik) → `MarkNIKVerifiedTx` + snapshot bank → approve (`verification_service.go:289-404`).
+4. Review admin (kapabilitas `seller.verification.review`, larang self-approve): bukti lengkap → `BindNIKTx` (atomik) → `MarkNIKVerifiedTx` + snapshot bank → approve (`verification_service.go:289-404`). **SUPERSEDED (Stage 4B–4D):** `snapshot bank` bukan bagian dari approval KYC; review rekening adalah authority terpisah pada `bank_accounts.status` (`pending_review` / `approved` / `rejected` / `deleted`) dan tidak di-snapshot oleh KYC approval.
 5. Pasca-approve: NIK immutable; suspend/revoke/investigate tidak menyentuh kolom NIK (`000001:2324` "Never cleared").
 6. Konflik: NIK yang sudah terikat → `409 NIK_ALREADY_VERIFIED` (`verification_handler.go:266-278`); tidak ada relink ke akun baru.
 
@@ -114,4 +116,4 @@ Tidak menyentuh: commerce/order/checkout, ledger/payment/subscription, threshold
 - Penegakan ambang Rp1jt hidup di domain commerce (paralel) — sengaja tidak diverifikasi/diubah; mobile mendelegasikan ke backend (`kyc_required_presenter.dart:26-31`).
 - Deaktivasi akun (`POST /users/:id/deactivate`) adalah dead path (tanpa rute backend) — di luar scope lifecycle ini; gefährdet copy/discovery terpisah.
 - `reply_to_message_id` pada chat (kolom ada, API/entity abai, contract test bertentangan) — residue domain chat, tidak disentuh.
-- Bank account plaintext + ledger `RESTRICT` — fakta dari audit sebelumnya; enkripsi/purge butuh keputusan tersendiri.
+- Bank account plaintext + ledger `RESTRICT` — fakta dari audit sebelumnya; enkripsi/purge butuh keputusan tersendiri. **Catatan canonical Stage 4C:** penyimpanan DB/snapshot tetap plaintext dan lengkap untuk payout internal, tetapi read API menampilkan masking nomor rekening.

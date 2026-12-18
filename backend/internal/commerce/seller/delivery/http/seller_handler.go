@@ -463,21 +463,9 @@ func (h *SellerHandler) Onboarding(c *gin.Context) {
 					return err
 				}
 
-				// Step 4: Seed the user_verifications lifecycle row at
-				// status=not_submitted. Become Seller opens selling authority
-				// (subscription gate); payout authority requires a separate
-				// verification approval. Seeding here guarantees the
-				// canonical lifecycle row exists exactly once per user and
-				// keeps the WithdrawService gate well-defined (it reads
-				// status=approved). ON CONFLICT DO NOTHING makes the seed
-				// idempotent against any future path that may also seed.
-				if _, err := tx.Exec(ctx, `
-					INSERT INTO user_verifications (user_id, status)
-					VALUES ($1, 'not_submitted')
-					ON CONFLICT (user_id) DO NOTHING
-				`, userID); err != nil {
-					return err
-				}
+				// KYC lifecycle is independent: no user_verifications row is
+				// created during seller onboarding. Absence of the row is the
+				// canonical not_submitted state until the user submits KYC.
 
 				existingProfile = profile
 			}

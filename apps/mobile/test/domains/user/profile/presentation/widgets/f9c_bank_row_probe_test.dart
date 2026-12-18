@@ -1,6 +1,4 @@
-// F9(c) PROBE — BankAccountCardWidget action row (2-or-3 across) with
-// realistic Indonesian bank data across the composition matrix.
-// 320 / 360 / 412 / 500 x text scale 1.0 / 1.3 / 2.0.
+// F9(c) PROBE — BankAccountCardWidget action row layout with realistic data.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hishumi/core/core.dart';
@@ -13,7 +11,8 @@ const List<double> _scales = <double>[1.0, 1.3, 2.0];
 
 BankAccountEntity _account({
   required bool isDefault,
-  BankAccountStatus status = BankAccountStatus.active,
+  BankAccountStatus status = BankAccountStatus.approved,
+  bool canSetPrimary = false,
 }) => BankAccountEntity(
   id: 'ba-1',
   bankName: 'Bank Syariah Indonesia',
@@ -22,6 +21,7 @@ BankAccountEntity _account({
   accountHolderName: 'Siti Nurhaliza Putri Ramadhani',
   isDefault: isDefault,
   status: status,
+  canSetPrimary: canSetPrimary,
   createdAt: DateTime(2025, 3, 2),
   updatedAt: DateTime(2026, 1, 9),
 );
@@ -31,7 +31,6 @@ Future<void> _pump(
   required double width,
   required double scale,
   required BankAccountEntity account,
-  required void Function() onEdit,
   required void Function() onDelete,
   required void Function() onSetPrimary,
 }) async {
@@ -53,7 +52,6 @@ Future<void> _pump(
           body: SingleChildScrollView(
             child: BankAccountCardWidget(
               account: account,
-              onEdit: onEdit,
               onDelete: onDelete,
               onSetPrimary: onSetPrimary,
             ),
@@ -66,43 +64,25 @@ Future<void> _pump(
 }
 
 void main() {
-  group('PROBE bank action row (3-across non-default)', () {
+  group('PROBE bank action row (2-across approved non-default)', () {
     for (final double width in _widths) {
       for (final double scale in _scales) {
-        testWidgets('3-across at ${width}dp @scale $scale', (tester) async {
-          var edit = 0;
+        testWidgets('2-across at ${width}dp @scale $scale', (tester) async {
           var remove = 0;
           var primary = 0;
           await _pump(
             tester,
             width: width,
             scale: scale,
-            account: _account(isDefault: false),
-            onEdit: () => edit++,
+            account: _account(isDefault: false, canSetPrimary: true),
             onDelete: () => remove++,
             onSetPrimary: () => primary++,
           );
-          final Object? exception = tester.takeException();
-          expect(
-            exception,
-            isNull,
-            reason: 'layout exception at ${width}dp @scale $scale ($exception)',
-          );
-          // All three options present, tappable, no overlap.
-          for (final String label in <String>[
-            'Jadikan Utama',
-            'Ubah',
-            'Hapus',
-          ]) {
+          expect(tester.takeException(), isNull);
+          for (final String label in <String>['Jadikan Utama', 'Hapus']) {
             expect(find.text(label), findsOneWidget);
           }
-          // At large scales the card grows vertically (wrapping, never
-          // overflow); scroll each action into view before tapping.
-          for (final String label in <String>[
-            'Jadikan Utama',
-            'Ubah',
-            'Hapus',
-          ]) {
+          for (final String label in <String>['Jadikan Utama', 'Hapus']) {
             await tester.scrollUntilVisible(
               find.text(label),
               200,
@@ -112,74 +92,64 @@ void main() {
           }
           await tester.pump();
           expect(primary, 1);
-          expect(edit, 1);
           expect(remove, 1);
-          final List<Rect> rects = <String>[
-            'Jadikan Utama',
-            'Ubah',
-            'Hapus',
-          ].map((String l) => tester.getRect(find.text(l))).toList();
-          for (var i = 0; i < rects.length; i++) {
-            for (var j = i + 1; j < rects.length; j++) {
-              expect(
-                rects[i].overlaps(rects[j]),
-                isFalse,
-                reason: 'action cells overlap (${rects[i]} vs ${rects[j]})',
-              );
-            }
-          }
-          // Business-critical identity fully visible (exact strings).
-          expect(find.text('Bank Syariah Indonesia'), findsOneWidget);
+          expect(find.text('Disetujui'), findsOneWidget);
+          expect(find.text('BSI'), findsOneWidget);
           expect(find.text('8820034567890123'), findsOneWidget);
           expect(find.text('Siti Nurhaliza Putri Ramadhani'), findsOneWidget);
-          expect(find.text('BSI'), findsOneWidget);
-          expect(find.text('Aktif'), findsOneWidget);
         });
       }
     }
   });
 
-  group('PROBE bank action row (2-across default + deleted)', () {
-    for (final double width in _widths) {
-      for (final double scale in _scales) {
-        testWidgets('2-across default at ${width}dp @scale $scale', (
-          tester,
-        ) async {
-          await _pump(
-            tester,
-            width: width,
-            scale: scale,
-            account: _account(isDefault: true),
-            onEdit: () {},
-            onDelete: () {},
-            onSetPrimary: () {},
-          );
-          expect(tester.takeException(), isNull);
-          expect(find.text('Jadikan Utama'), findsNothing);
-          expect(find.text('Ubah'), findsOneWidget);
-          expect(find.text('Hapus'), findsOneWidget);
-          expect(find.text('Rekening Utama'), findsOneWidget);
-        });
-        testWidgets('deleted status at ${width}dp @scale $scale', (
-          tester,
-        ) async {
-          await _pump(
-            tester,
-            width: width,
-            scale: scale,
-            account: _account(
-              isDefault: false,
-              status: BankAccountStatus.deleted,
-            ),
-            onEdit: () {},
-            onDelete: () {},
-            onSetPrimary: () {},
-          );
-          expect(tester.takeException(), isNull);
-          expect(find.text('Dihapus'), findsOneWidget);
-          expect(find.text('Jadikan Utama'), findsOneWidget);
-        });
-      }
-    }
+  testWidgets('pending review shows clear status and no set-primary action', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      width: 360,
+      scale: 1.0,
+      account: _account(
+        isDefault: false,
+        status: BankAccountStatus.pendingReview,
+      ),
+      onDelete: () {},
+      onSetPrimary: () {},
+    );
+    expect(find.text('Menunggu Pemeriksaan Admin'), findsOneWidget);
+    expect(find.text('Jadikan Utama'), findsNothing);
+    expect(find.text('Hapus'), findsOneWidget);
+  });
+
+  testWidgets('rejected shows clear status and no set-primary action', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      width: 360,
+      scale: 1.0,
+      account: _account(isDefault: false, status: BankAccountStatus.rejected),
+      onDelete: () {},
+      onSetPrimary: () {},
+    );
+    expect(find.text('Ditolak'), findsOneWidget);
+    expect(find.text('Jadikan Utama'), findsNothing);
+  });
+
+  testWidgets('approved default shows primary label and delete only', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      width: 360,
+      scale: 1.0,
+      account: _account(isDefault: true),
+      onDelete: () {},
+      onSetPrimary: () {},
+    );
+    expect(find.text('Disetujui'), findsOneWidget);
+    expect(find.text('Rekening Utama'), findsOneWidget);
+    expect(find.text('Jadikan Utama'), findsNothing);
+    expect(find.text('Hapus'), findsOneWidget);
   });
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/hishumi/backend/internal/finance"
 	financeApp "github.com/hishumi/backend/internal/finance/application"
+	"github.com/hishumi/backend/internal/platform/masking"
 	"github.com/hishumi/backend/internal/platform/response"
 	"github.com/hishumi/backend/pkg/db"
 	"go.uber.org/zap"
@@ -147,14 +148,15 @@ func (h *WithdrawalHandlerUnified) RequestWithdraw(c *gin.Context) {
 			response.BadRequest(c, "No default bank account configured. Please add a bank account before requesting a withdrawal.")
 			return
 
-		case *financeApp.ErrBankAccountNotReviewed:
-			h.logger.Warn("withdrawal_bank_account_not_reviewed",
+		case *financeApp.ErrBankAccountNotApproved:
+			h.logger.Warn("withdrawal_bank_account_not_approved",
 				zap.String("seller_id", sellerID.String()),
 				zap.String("bank_account_id", e.BankAccountID.String()),
+				zap.String("bank_account_status", string(e.Status)),
 			)
-			response.Error(c, 422, "BANK_ACCOUNT_NOT_REVIEWED",
-				"Rekening bank Anda belum ditinjau oleh admin untuk pencairan dana. "+
-					"Silakan hubungi admin atau gunakan rekening yang sudah terdaftar sebelum perubahan terakhir.")
+			response.Error(c, 422, "BANK_ACCOUNT_NOT_APPROVED",
+				"Rekening bank Anda belum disetujui admin untuk pencairan dana. "+
+					"Gunakan rekening yang sudah disetujui atau tunggu hasil pemeriksaan admin.")
 			return
 
 		case *financeApp.ErrWithdrawalAmountOutOfRange:
@@ -305,7 +307,7 @@ func (h *WithdrawalHandlerUnified) ListWithdrawals(c *gin.Context) {
 			item["bank_code_snapshot"] = w.BankCodeSnapshot
 		}
 		if w.AccountNumberSnapshot != "" {
-			item["account_number_snapshot"] = w.AccountNumberSnapshot
+			item["account_number_snapshot"] = masking.MaskAccountNumber(w.AccountNumberSnapshot)
 		}
 		if w.AccountHolderSnapshot != "" {
 			item["account_holder_snapshot"] = w.AccountHolderSnapshot

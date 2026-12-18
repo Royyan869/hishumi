@@ -51,10 +51,26 @@ func TestGetEarnings_CanonicalContract(t *testing.T) {
 		)
 	}))
 	require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO users (id, firebase_uid, email)
+			VALUES ($1, $2, $3)
+			ON CONFLICT (id) DO NOTHING
+		`, sellerID, "fb-"+sellerID.String(), sellerID.String()+"@earnings.test"); err != nil {
+			return err
+		}
+		bankAccountID := uuid.New()
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO bank_accounts (
+				id, user_id, bank_name, bank_code, account_number, account_holder_name,
+				is_default, status
+			) VALUES ($1, $2, 'Bank Central Asia', 'BCA', '1234567890', 'Test Seller', false, 'approved')
+		`, bankAccountID, sellerID); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `
-			INSERT INTO withdrawals (id, seller_id, amount, fee_amount, status, created_at, updated_at)
-			VALUES ($1, $2, 50000, 5000, 'SETTLED', NOW(), NOW())
-		`, uuid.New(), sellerID)
+			INSERT INTO withdrawals (id, seller_id, bank_account_id, amount, fee_amount, status, created_at, updated_at)
+			VALUES ($1, $2, $3, 50000, 5000, 'SETTLED', NOW(), NOW())
+		`, uuid.New(), sellerID, bankAccountID)
 		return err
 	}))
 

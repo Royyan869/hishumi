@@ -148,8 +148,12 @@ func (s WithdrawalStatus) CanTransitionTo(newStatus WithdrawalStatus) bool {
 
 // Withdrawal represents a withdrawal request.
 type Withdrawal struct {
-	ID             uuid.UUID
-	SellerID       uuid.UUID
+	ID       uuid.UUID
+	SellerID uuid.UUID
+	// BankAccountID is the canonical bank_accounts row selected at request
+	// time. It is loaded by LockForUpdate for approval-time revalidation;
+	// the snapshot fields below remain the immutable payout/history payload.
+	BankAccountID  uuid.UUID
 	SellerUsername string
 	SellerFarmName string
 	// SellerAvatar is the seller's personal avatar
@@ -203,15 +207,16 @@ func (r *WithdrawRepository) Create(
 	tx db.Tx,
 	id uuid.UUID,
 	sellerID uuid.UUID,
+	bankAccountID uuid.UUID,
 	amount int64,
 	feeAmount int64,
 	status WithdrawalStatus,
 ) error {
 	now := time.Now()
 	_, err := tx.Exec(ctx, `
-		INSERT INTO withdrawals (id, seller_id, amount, fee_amount, status, idempotency_key, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-	`, id, sellerID, amount, feeAmount, status, "", now, now)
+		INSERT INTO withdrawals (id, seller_id, bank_account_id, amount, fee_amount, status, idempotency_key, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+	`, id, sellerID, bankAccountID, amount, feeAmount, status, "", now, now)
 
 	if err != nil {
 		return fmt.Errorf("withdraw: create failed: %w", err)
@@ -228,6 +233,7 @@ func (r *WithdrawRepository) CreateWithIdempotency(
 	tx db.Tx,
 	id uuid.UUID,
 	sellerID uuid.UUID,
+	bankAccountID uuid.UUID,
 	amount int64,
 	feeAmount int64,
 	status WithdrawalStatus,
@@ -239,11 +245,11 @@ func (r *WithdrawRepository) CreateWithIdempotency(
 ) error {
 	now := time.Now()
 	_, err := tx.Exec(ctx, `
-		INSERT INTO withdrawals (id, seller_id, amount, fee_amount, status, idempotency_key,
+		INSERT INTO withdrawals (id, seller_id, bank_account_id, amount, fee_amount, status, idempotency_key,
 		                        bank_name_snapshot, bank_code_snapshot, account_number_snapshot, account_holder_snapshot,
 		                        created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-	`, id, sellerID, amount, feeAmount, status, idempotencyKey,
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+	`, id, sellerID, bankAccountID, amount, feeAmount, status, idempotencyKey,
 		bankNameSnapshot, bankCodeSnapshot, accountNumberSnapshot, accountHolderSnapshot,
 		now, now)
 
@@ -306,14 +312,14 @@ func (r *WithdrawRepository) LockForUpdate(
 		SELECT id, seller_id, amount, fee_amount, status, idempotency_key,
 		       bank_name_snapshot, bank_code_snapshot, account_number_snapshot, account_holder_snapshot,       external_reference_id, gateway_reference_no, gateway_response, failure_reason,
        submitted_at, settled_at, retry_count,
-       created_at, updated_at
+       created_at, updated_at, bank_account_id
 		FROM withdrawals WHERE id = $1
 		FOR UPDATE
 	`, id).Scan(&w.ID, &w.SellerID, &w.Amount, &w.FeeAmount, &w.Status, &w.IdempotencyKey,
 		&w.BankNameSnapshot, &w.BankCodeSnapshot, &w.AccountNumberSnapshot, &w.AccountHolderSnapshot,
 		&w.ExternalReferenceID, &w.GatewayReferenceNo, &w.GatewayResponse, &w.FailureReason,
 		&w.SubmittedAt, &w.SettledAt, &w.RetryCount,
-		&createdAt, &updatedAt)
+		&createdAt, &updatedAt, &w.BankAccountID)
 
 	if err != nil {
 		if err.Error() == "no rows in result set" {

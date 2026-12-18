@@ -60,7 +60,7 @@ enum WithdrawErrorCode {
   invalidAmount,
   insufficientBalance,
   notVerified,
-  bankNotReviewed,
+  bankNotApproved,
   bankMissing,
   requestFailed,
   historyLoadFailed,

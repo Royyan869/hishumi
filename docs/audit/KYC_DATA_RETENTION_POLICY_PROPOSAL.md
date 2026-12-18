@@ -5,6 +5,8 @@
 **Sumber audit:** `docs/audit/SENSITIVE_DATA_RETENTION_LIFECYCLE_AUDIT.md` + investigasi implementasi aktual pada revisi kerja ini.
 **Catatan worktree:** file di bawah `backend/internal/commerce`, `apps/mobile/lib/domains/commerce`, dan sebagian checkout/order sedang dimodifikasi pekerjaan paralel. Temuan ambang (§2, §5, §6) dibaca dari worktree kotor — dikutip apa adanya dan ditandai.
 
+> **Catatan rekonsiliasi dokumen (Stage 4B–4F):** Dokumen ini adalah proposal retensi historis yang belum diimplementasikan; angka dan rekomendasi lama dipertahankan dan tidak diubah menjadi keputusan. Referensi desain yang sudah usang ditandai **SUPERSEDED** dan tidak boleh dibaca sebagai aturan aktif. Kondisi canonical saat ini: KYC identity name disimpan di `user_verifications.full_name`; review rekening adalah authority terpisah pada `bank_accounts.status` (`pending_review` / `approved` / `rejected` / `deleted`) — setiap rekening baru mulai `pending_review`, approve mensyaratkan KYC `approved`, dan perubahan nama KYC mereset rekening approved menjadi `pending_review`; withdrawal terikat `bank_account_id` dengan composite FK ownership dan approval memvalidasi rekening terikat; read API nomor rekening dimasking Stage 4C sedangkan snapshot payout internal tetap lengkap; capability `can_set_primary` berasal dari backend. Desain lama “snapshot bank pada approval KYC” dan “bank reviewed pada withdrawal” di bawah sudah tidak berlaku.
+
 **Keputusan bisnis Owner (tidak diubah/ditafsir ulang):**
 1. KYC tidak wajib saat registrasi.
 2. KYC wajib ketika pengguna bertransaksi Rp1.000.000 atau lebih — **CONFIRMED BY OWNER: dihitung dari akumulasi seluruh transaksi pembelian yang berhasil diselesaikan (prior completed + kandidat ≥ Rp1.000.000), bukan nilai satu transaksi.** Bukti implementasi: `order_kyc_gate.go:60-64`, `order_repository_extensions.go:304-333`, `app_id.arb:2191-2192`. Berlaku sama untuk bid lelang.
@@ -67,7 +69,7 @@ Worker purge KYC; kolom `legal_hold_*` (grep nihil); versioning/lifecycle/replik
 | NIK (teks + ciphertext) | Nomor identitas 16 digit; tersimpan terenkripsi, tak-pernah-didekripsi di produksi | **Tinggi** | Identifier tunggal terkuat; UU PDP Psl 4(3)f (kombinasi pengidentifikasi; penjelasan: phone+IP sebagai contoh) — status "spesifik vs umum" untuk NIK tidak eksplisit di Pasal 4 → LEGAL REVIEW |
 | Foto KTP | Dokumen identitas berfoto | **Sangat tinggi** | Memuat NIK + foto + data kependudukan lain; satu kebocoran = identitas penuh |
 | Selfie/verifikasi wajah | Foto wajah (+ pegang KTP) | **Sangat tinggi — data spesifik** | Gambar wajah = data biometrik (penjelasan Psl 4(2)b UU PDP); pemrosesannya memicu kewajiban DPIA (Psl 34(2)b) |
-| Hasil & status verifikasi | Status, alasan, reviewed_by/at, snapshot bank | **Sedang** | Operasional; terkait akun tetapi bukan identitas biometrik |
+| Hasil & status verifikasi | Status, alasan, reviewed_by/at, snapshot bank (hanya desain historis; **SUPERSEDED Stage 4B–4D** — review rekening kini authority terpisah pada `bank_accounts.status`) | **Sedang** | Operasional; terkait akun tetapi bukan identitas biometrik |
 | Fingerprint HMAC | Hash 64-hex tak-terbalikkan (tanpa last4) | **Rendah-Sedang (tetap data pribadi)** | Bukan NIK dan tak-dapat dibalik, tetapi melekat pada subjek → tetap PDP; jangan anggap anonim. Fungsi BERBEDA dari last4: fingerprint = kunci uniqueness/anti-evasion; last4 = label bantu-tampil admin saat review — last4 tidak punya fungsi anti-evasion dan tidak ikut retensi panjang (§4.1-4.2) |
 | Riwayat pelanggaran & sanksi | Warnings, violations, restrictions, account_status | **Sedang-Tinggi** | Bukan "catatan kejahatan" Psl 4(2)d (itu catatan kepolisian/pidana) — jangan samakan; tetapi sensitif reputasi |
 | Relasi identitas–akun | Baris binding `{fingerprint→user_id, verified_at}` | **Sedang** | Kunci anti-evasion; akses ops saja |
@@ -152,10 +154,10 @@ Tidak ada tier ringan/berat di kode - proposal tidak mengarangnya. Pembedaan ope
 | Pengguna baru mendaftar | Tanpa data KYC; hanya Firebase + username | - | Non-KYC bebas tanpa profiling (keputusan #1, #5) |
 | Pengguna belum wajib KYC | Tanpa data KYC; transaksi di bawah ambang short-circuit tanpa baca otoritas | - | `order_kyc_gate.go:117-119`; tes `BelowThresholdDoesNotConsultAuthority` |
 | Mencapai syarat wajib KYC | Submit: ciphertext+nonce+fingerprint+last4 + 2 dokumen; status pending | - | `verification_document_service.go:103-189`; presign TTL 15 mnt |
-| KYC berhasil | Binding atomik + `nik_verified_at` + snapshot bank + audit + outbox; retensi G (rekomendasi, belum berjalan) mulai jalan pasca-persetujuan | - | `verification_service.go:289-404` |
+| KYC berhasil | Binding atomik + `nik_verified_at` + snapshot bank + audit + outbox; retensi G (rekomendasi, belum berjalan) mulai jalan pasca-persetujuan (**snapshot bank di sini SUPERSEDED Stage 4B–4D:** review rekening terpisah dari approval KYC) | - | `verification_service.go:289-404` |
 | KYC gagal | Status rejected/needs_resubmission + alasan wajib; data tetap; resubmit menimpa NIK pending; tanpa batas percobaan | - | `entity/user_verification.go:26-35,117-174`; `SetPendingNIKTx:490-516` |
 | Transaksi | Gate baca status boolean; snapshot order/ledger tak-terkait retensi KYC | - | GUARD payout; `order_kyc_gate.go:99-191` |
-| Seller withdrawal | Cek `approved` + bank reviewed; snapshot payout immutable | - | `withdraw_service.go:419-469` |
+| Seller withdrawal | Cek `approved` + bank reviewed; snapshot payout immutable (**“bank reviewed” SUPERSEDED Stage 4B–4D:** withdrawal mengikat `bank_account_id`; approval memvalidasi rekening terikat milik seller, aktif, dan `approved`; snapshot payout internal tetap immutable) | - | `withdraw_service.go:419-469` |
 | Terkena sanksi | Hold otomatis pada paket identitas + sanksi terkait (rekomendasi — belum ada di kode) | - | Rekomendasi §4.5 + §7 |
 | Hapus akun | Tidak ada yang terhapus (semua §2.2 bertahan); blokir daftar ulang aktif | - | `user_profile_service.go:278-327` |
 | Daftar ulang | NIK lama → 409; UID/email lama → 403; username lama → 409 | - | §5 lapis 2-3 |

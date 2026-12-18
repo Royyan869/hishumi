@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/hishumi/backend/internal/finance"
+	bankaccountentity "github.com/hishumi/backend/internal/finance/bankaccount/entity"
 	ledgerepo "github.com/hishumi/backend/internal/finance/repository"
 	"github.com/hishumi/backend/pkg/db"
 	"github.com/hishumi/backend/pkg/money"
@@ -119,7 +120,7 @@ func (p fixedWithdrawalFeeProvider) GetSellerWithdrawalFee(context.Context, db.T
 // TestRequestWithdrawal_ConfiguredFee5000_Applied proves the runtime applies
 // the configured fee (Rp 5.000) at withdrawal request time.
 func TestRequestWithdrawal_ConfiguredFee5000_Applied(t *testing.T) {
-	svc, sellerID := buildBankReviewService(t, true)
+	svc, sellerID := buildBankReviewService(t, bankaccountentity.StatusApproved)
 	svc.SetWithdrawalFeeProvider(fixedWithdrawalFeeProvider{fee: 5_000})
 
 	out, err := svc.RequestWithdrawal(context.Background(), CanonicalRequestWithdrawalInput{
@@ -137,7 +138,7 @@ func TestRequestWithdrawal_ConfiguredFee5000_Applied(t *testing.T) {
 // TestRequestWithdrawal_ConfiguredFee0_Applied proves Rp0 is applied as-is:
 // fee = 0, total debit still the full requested amount.
 func TestRequestWithdrawal_ConfiguredFee0_Applied(t *testing.T) {
-	svc, sellerID := buildBankReviewService(t, true)
+	svc, sellerID := buildBankReviewService(t, bankaccountentity.StatusApproved)
 	svc.SetWithdrawalFeeProvider(fixedWithdrawalFeeProvider{fee: 0})
 
 	out, err := svc.RequestWithdrawal(context.Background(), CanonicalRequestWithdrawalInput{
@@ -153,7 +154,7 @@ func TestRequestWithdrawal_ConfiguredFee0_Applied(t *testing.T) {
 // TestRequestWithdrawal_FeeProviderMissing_FailClosed proves there is no
 // hardcoded fee fallback when the config authority is not wired at boot.
 func TestRequestWithdrawal_FeeProviderMissing_FailClosed(t *testing.T) {
-	svc, sellerID := buildBankReviewService(t, true)
+	svc, sellerID := buildBankReviewService(t, bankaccountentity.StatusApproved)
 	svc.withdrawalFeeProvider = nil
 
 	_, err := svc.RequestWithdrawal(context.Background(), CanonicalRequestWithdrawalInput{

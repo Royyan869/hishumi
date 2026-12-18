@@ -34,8 +34,8 @@ func approvalPendingUser(t *testing.T, tdb *testdb.TestDB, repo *repository.User
 	ctx := context.Background()
 	userID := approvalTestUser(t, tdb)
 	if _, err := tdb.Pool().Exec(ctx, `
-		INSERT INTO user_verifications (id, user_id, status)
-		VALUES ($1, $2, 'pending_review')
+		INSERT INTO user_verifications (id, user_id, status, full_name)
+		VALUES ($1, $2, 'pending_review', 'Budi Santoso')
 	`, uuid.New(), userID); err != nil {
 		t.Fatalf("insert pending verification: %v", err)
 	}

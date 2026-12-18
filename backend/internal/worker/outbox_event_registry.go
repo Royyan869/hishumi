@@ -249,25 +249,4 @@ var AcknowledgedNoHandlerEvents = map[string]NoHandlerEntry{
 		Class: NoHandlerFutureHook,
 		Note:  "account self-deletion; in-flight orders follow normal lifecycle via auto-complete/expiry workers; a ban carries no transaction authority",
 	},
-
-	// =========================================================================
-	// BANK ACCOUNT POST-APPROVAL EVENTS (BANK_ACCOUNT_REVIEWED_FOR_PAYOUT_POLICY)
-	// Emitted by BankAccountService when the seller is currently KYC-approved
-	// and their bank account set changes. Signals that reviewed_bank_account_ids
-	// snapshot captured at approval time may be stale. No automatic side-effect;
-	// an admin must re-approve to refresh the snapshot and re-enable withdrawal.
-	// Future hook: trigger an admin alert / re-review workflow.
-	// =========================================================================
-	"bank_account.added_after_verification": {
-		Class: NoHandlerFutureHook,
-		Note:  "Patch E: seller added a new bank account while KYC-approved; new account blocked at GUARD 5 until admin calls POST /admin/seller-verifications/:id/bank-accounts/:ba_id/mark-reviewed",
-	},
-	"bank_account.default_changed_after_verification": {
-		Class: NoHandlerFutureHook,
-		Note:  "Patch E: seller changed default payout account while KYC-approved; new default blocked at GUARD 5 until admin calls mark-reviewed for the new account",
-	},
-	"bank_account.deleted_after_verification": {
-		Class: NoHandlerFutureHook,
-		Note:  "Patch E: seller deleted a bank account while KYC-approved; reviewed_bank_account_ids may still reference the deleted ID (harmless — GUARD 5 validates active accounts only)",
-	},
 }

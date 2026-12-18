@@ -109,7 +109,7 @@ enum WithdrawFailure {
   invalidAmount,
   insufficientBalance,
   notVerified,
-  bankNotReviewed,
+  bankNotApproved,
   bankMissing,
   loadFailed,
   requestFailed,

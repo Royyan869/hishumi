@@ -39,6 +39,8 @@ export interface AdminVerificationDocument {
   submitted_at: string
 }
 
+export type BankAccountStatus = 'pending_review' | 'approved' | 'rejected' | 'deleted'
+
 export interface BankAccountInfo {
   id: string
   bank_name: string
@@ -46,9 +48,22 @@ export interface BankAccountInfo {
   account_number: string
   account_holder_name: string
   is_default: boolean
-  /** True when this account was captured in reviewed_bank_account_ids at KYC approval time.
-   *  False = post-approval addition; GUARD 5 blocks withdrawal until admin marks it reviewed. */
-  is_reviewed_for_payout: boolean
+  status: BankAccountStatus
+}
+
+export interface PendingBankAccountItem {
+  id: string
+  user_id: string
+  username: string
+  full_name: string
+  kyc_status: string
+  bank_name: string
+  bank_code: string
+  account_number: string
+  account_holder_name: string
+  is_default: boolean
+  status: BankAccountStatus
+  created_at: string
 }
 
 export interface UserVerificationDetail {
@@ -56,6 +71,7 @@ export interface UserVerificationDetail {
   username?: string | null
   store_name?: string | null
   status: UserVerificationStatus
+  full_name?: string
   submitted_at?: string
   reviewed_at?: string
   reason?: string
@@ -86,6 +102,23 @@ export const verificationStatusVariants: Record<
   suspended: 'error',
   revoked: 'error',
   under_investigation: 'info',
+}
+
+export const bankAccountStatusLabels: Record<BankAccountStatus, string> = {
+  pending_review: 'Pending Review',
+  approved: 'Approved',
+  rejected: 'Rejected',
+  deleted: 'Deleted',
+}
+
+export const bankAccountStatusVariants: Record<
+  BankAccountStatus,
+  'success' | 'warning' | 'error' | 'default'
+> = {
+  pending_review: 'warning',
+  approved: 'success',
+  rejected: 'error',
+  deleted: 'default',
 }
 
 export const documentTypeLabels: Record<DocumentType, string> = {

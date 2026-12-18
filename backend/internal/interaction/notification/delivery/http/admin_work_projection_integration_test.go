@@ -178,7 +178,7 @@ func seedSixDomains(t *testing.T, f *projectionFixture) map[string]uuid.UUID {
 
 	// KYC: verification row for a user; projection reads CURRENT status.
 	kycUser := f.insertUser(t)
-	_, err := pool.Exec(ctx, `INSERT INTO user_verifications (user_id, status) VALUES ($1, 'approved')`, kycUser)
+	_, err := pool.Exec(ctx, `INSERT INTO user_verifications (user_id, status, full_name) VALUES ($1, 'approved', 'Test KYC User')`, kycUser)
 	require.NoError(t, err)
 	ids["kycUser"] = kycUser
 
@@ -237,6 +237,14 @@ func seedSixDomains(t *testing.T, f *projectionFixture) map[string]uuid.UUID {
 	// Resolution: open refund case (failed settlement) + closed case.
 	buyer := f.insertUser(t)
 	seller := f.insertUser(t)
+	bankAccountID := uuid.New()
+	_, err = pool.Exec(ctx, `
+		INSERT INTO bank_accounts (
+			id, user_id, bank_name, bank_code, account_number, account_holder_name,
+			is_default, status
+		) VALUES ($1, $2, 'Bank Central Asia', 'BCA', '1234567890', 'Test Seller', false, 'approved')
+	`, bankAccountID, seller)
+	require.NoError(t, err)
 	orderID := uuid.New()
 	_, err = pool.Exec(ctx, `
 		INSERT INTO orders (
@@ -300,13 +308,13 @@ func seedSixDomains(t *testing.T, f *projectionFixture) map[string]uuid.UUID {
 	// Withdrawals: SETTLED and COMPLETED stay distinct, both terminal.
 	settledID := uuid.New()
 	_, err = pool.Exec(ctx,
-		`INSERT INTO withdrawals (id, seller_id, amount, fee_amount, status, created_at, updated_at)
-		 VALUES ($1, $2, 100000, 4000, 'SETTLED', NOW(), NOW())`, settledID, seller)
+		`INSERT INTO withdrawals (id, seller_id, bank_account_id, amount, fee_amount, status, created_at, updated_at)
+		 VALUES ($1, $2, $3, 100000, 4000, 'SETTLED', NOW(), NOW())`, settledID, seller, bankAccountID)
 	require.NoError(t, err)
 	completedID := uuid.New()
 	_, err = pool.Exec(ctx,
-		`INSERT INTO withdrawals (id, seller_id, amount, fee_amount, status, created_at, updated_at)
-		 VALUES ($1, $2, 50000, 2000, 'COMPLETED', NOW(), NOW())`, completedID, seller)
+		`INSERT INTO withdrawals (id, seller_id, bank_account_id, amount, fee_amount, status, created_at, updated_at)
+		 VALUES ($1, $2, $3, 50000, 2000, 'COMPLETED', NOW(), NOW())`, completedID, seller, bankAccountID)
 	require.NoError(t, err)
 	ids["withdrawalSettled"] = settledID
 	ids["withdrawalCompleted"] = completedID

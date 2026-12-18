@@ -1,25 +1,54 @@
 import 'package:equatable/equatable.dart';
 
-/// Bank Account Status — mirrors the backend entity (active / deleted).
+/// Bank Account Status — mirrors backend bank_account_status_enum.
 enum BankAccountStatus {
-  /// Account is active and usable for payout.
-  active,
+  /// Newly added; admin review required before withdrawal.
+  pendingReview,
 
-  /// Account has been soft-deleted.
+  /// Admin approved; eligible for withdrawal when selected as default.
+  approved,
+
+  /// Admin rejected; never eligible for withdrawal.
+  rejected,
+
+  /// Soft-deleted by the seller.
   deleted,
 }
 
 extension BankAccountStatusExtension on BankAccountStatus {
-  String toApiString() => name; // 'active' | 'deleted'
+  String get toApiString {
+    switch (this) {
+      case BankAccountStatus.pendingReview:
+        return 'pending_review';
+      case BankAccountStatus.approved:
+        return 'approved';
+      case BankAccountStatus.rejected:
+        return 'rejected';
+      case BankAccountStatus.deleted:
+        return 'deleted';
+    }
+  }
 
+  /// Parses the canonical backend `status` field.
+  ///
+  /// The wire contract sends one of the four canonical status strings and
+  /// never null/empty. Contract drift is surfaced as [FormatException] at the
+  /// DTO boundary instead of being disguised as a valid business status.
   static BankAccountStatus parse(String? raw) {
+    if (raw == null || raw.trim().isEmpty) {
+      throw FormatException('BankAccountStatus is missing or empty', raw);
+    }
     switch (raw) {
-      case 'active':
-        return BankAccountStatus.active;
+      case 'pending_review':
+        return BankAccountStatus.pendingReview;
+      case 'approved':
+        return BankAccountStatus.approved;
+      case 'rejected':
+        return BankAccountStatus.rejected;
       case 'deleted':
         return BankAccountStatus.deleted;
       default:
-        return BankAccountStatus.active; // fail-safe
+        throw FormatException('Unknown BankAccountStatus: $raw', raw);
     }
   }
 }
@@ -28,10 +57,11 @@ extension BankAccountStatusExtension on BankAccountStatus {
 ///
 /// Wire shape (backend snake_case JSON):
 ///   id, bank_name, bank_code, account_number, account_holder_name,
-///   is_default, status, created_at, updated_at
+///   is_default, status, can_set_primary, created_at, updated_at
 ///
-/// Note: This is NOT connected to any wallet functionality.
-///       It is purely for storing payout bank account information.
+/// This is not wallet balance; it stores payout destination data and its
+/// backend-owned review state. `can_set_primary` is the backend authority for
+/// whether the authenticated actor may set this account as primary.
 class BankAccountEntity extends Equatable {
   final String id;
   final String bankName;
@@ -40,6 +70,7 @@ class BankAccountEntity extends Equatable {
   final String accountHolderName;
   final bool isDefault;
   final BankAccountStatus status;
+  final bool canSetPrimary;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -51,6 +82,7 @@ class BankAccountEntity extends Equatable {
     required this.accountHolderName,
     required this.isDefault,
     required this.status,
+    required this.canSetPrimary,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -64,13 +96,13 @@ class BankAccountEntity extends Equatable {
       accountHolderName: map['account_holder_name'] as String? ?? '',
       isDefault: map['is_default'] as bool? ?? false,
       status: BankAccountStatusExtension.parse(map['status'] as String?),
+      canSetPrimary: map['can_set_primary'] as bool? ?? false,
       createdAt: DateTime.parse(map['created_at'] as String),
       updatedAt: DateTime.parse(map['updated_at'] as String),
     );
   }
 
   /// toMap is used for the POST /api/v1/bank-accounts request body.
-  /// Uses snake_case to match backend binding tags.
   Map<String, dynamic> toMap() {
     return {
       'bank_name': bankName,
@@ -79,30 +111,6 @@ class BankAccountEntity extends Equatable {
       'account_holder_name': accountHolderName,
       'is_default': isDefault,
     };
-  }
-
-  BankAccountEntity copyWith({
-    String? id,
-    String? bankName,
-    String? bankCode,
-    String? accountNumber,
-    String? accountHolderName,
-    bool? isDefault,
-    BankAccountStatus? status,
-    DateTime? createdAt,
-    DateTime? updatedAt,
-  }) {
-    return BankAccountEntity(
-      id: id ?? this.id,
-      bankName: bankName ?? this.bankName,
-      bankCode: bankCode ?? this.bankCode,
-      accountNumber: accountNumber ?? this.accountNumber,
-      accountHolderName: accountHolderName ?? this.accountHolderName,
-      isDefault: isDefault ?? this.isDefault,
-      status: status ?? this.status,
-      createdAt: createdAt ?? this.createdAt,
-      updatedAt: updatedAt ?? this.updatedAt,
-    );
   }
 
   @override
@@ -114,6 +122,7 @@ class BankAccountEntity extends Equatable {
     accountHolderName,
     isDefault,
     status,
+    canSetPrimary,
     createdAt,
     updatedAt,
   ];

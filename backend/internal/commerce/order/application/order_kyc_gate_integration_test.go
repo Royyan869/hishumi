@@ -101,8 +101,8 @@ func seedSucceededRefund(
 func seedVerificationStatus(t *testing.T, ctx context.Context, tdb *testdb.TestDB, userID uuid.UUID, status string) {
 	t.Helper()
 	_, err := tdb.Pool().Exec(ctx, `
-		INSERT INTO user_verifications (user_id, status)
-		VALUES ($1, $2)
+		INSERT INTO user_verifications (user_id, status, full_name)
+		VALUES ($1, $2, 'Test KYC User')
 		ON CONFLICT (user_id) DO UPDATE SET status = EXCLUDED.status, updated_at = NOW()
 	`, userID, status)
 	require.NoError(t, err)

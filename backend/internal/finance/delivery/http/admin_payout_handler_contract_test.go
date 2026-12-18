@@ -11,6 +11,45 @@ import (
 	"github.com/hishumi/backend/internal/platform/mediaresolve"
 )
 
+// Admin payout list and detail both project through withdrawalToDetail, so the
+// destination account number must be masked at this single DTO boundary.
+func TestWithdrawalToDetail_MasksAccountNumberSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "long account", raw: "1234567890", want: "******7890"},
+		{name: "four digits fully masked", raw: "1234", want: "****"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &withdrawrepo.Withdrawal{
+				ID:                    uuid.New(),
+				SellerID:              uuid.New(),
+				Amount:                125000,
+				FeeAmount:             5000,
+				Status:                withdrawrepo.WithdrawalStatusRequested,
+				AccountNumberSnapshot: tc.raw,
+				CreatedAt:             time.Unix(1710000000, 0).Unix(),
+				UpdatedAt:             time.Unix(1710003600, 0).Unix(),
+			}
+
+			detail := (&AdminPayoutHandler{}).withdrawalToDetail(w)
+			wire, err := json.Marshal(detail)
+			if err != nil {
+				t.Fatalf("marshal detail: %v", err)
+			}
+			payload := string(wire)
+			if !strings.Contains(payload, `"account_number_snapshot":"`+tc.want+`"`) {
+				t.Fatalf("payload missing masked snapshot %q: %s", tc.want, payload)
+			}
+			if strings.Contains(payload, tc.raw) {
+				t.Fatalf("admin withdrawal JSON leaked full account number %q: %s", tc.raw, payload)
+			}
+		})
+	}
+}
+
 func TestWithdrawalToDetail_MapsSellerIdentity(t *testing.T) {
 	w := &withdrawrepo.Withdrawal{
 		ID:             uuid.New(),

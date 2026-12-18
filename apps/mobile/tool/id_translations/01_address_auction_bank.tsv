@@ -32,12 +32,10 @@ bankAccountNumber	Nomor Rekening
 bankAccountsTitle	Rekening Bank
 bankAdd	Tambah Rekening Bank
 bankAddAnother	Tambah Rekening Lain
-bankAddedSuccess	Rekening bank berhasil ditambahkan
+bankAddedSuccess	Rekening bank berhasil ditambahkan. Menunggu pemeriksaan admin.
 bankDelete	Hapus
 bankDeleteMessage	Apakah Anda yakin ingin menghapus rekening bank ini?\n\n{bankName} - {accountNumber}
 bankDeleteTitle	Hapus Rekening Bank
-bankEdit	Ubah
-bankEditTitle	Ubah Rekening Bank
 bankEmptyBody	Tambahkan rekening bank Anda untuk menerima pembayaran dari penjualan.
 bankEmptyTitle	Belum Ada Rekening Bank
 bankLoadFailed	Gagal memuat rekening bank
@@ -45,7 +43,9 @@ bankLoginRequired	Silakan masuk untuk melanjutkan
 bankSectionTitle	Rekening Bank Anda
 bankSecureNote	Informasi rekening bank Anda terenkripsi dan aman.
 bankSetPrimary	Jadikan Utama
-bankUpdatedSuccess	Rekening bank berhasil diperbarui
+bankStatusApproved	Disetujui
+bankStatusPendingReview	Menunggu Pemeriksaan Admin
+bankStatusRejected	Ditolak
 blockedEmptyBody	Pengguna yang Anda blokir akan muncul di sini.\nAnda tidak akan melihat postingan atau pesan mereka.
 blockedEmptyTitle	Belum Ada Pengguna Diblokir
 blockedLoadFailed	Gagal memuat pengguna yang diblokir

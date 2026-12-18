@@ -6,6 +6,8 @@
 **Sumber dokumen lama:** `apps/mobile/lib/l10n/app_id.arb:5561-5589`, `app_en.arb:3109-3137`, dirender oleh `apps/mobile/lib/domains/user/profile/presentation/screens/privacy_policy_screen.dart:10-167`.
 **Dokumen acuan:** `PENGEMBANGAN_WEB.MD`, `cara-kerja.md`, `HISHUMI_CLEANUP_FIRST.md`.
 
+> **Catatan revisi dokumen (Stage 4B–4F):** Dokumen ini adalah audit historis; temuan dan konteks audit dipertahankan. Referensi dialog lama `add_edit_bank_account_dialog.dart` sudah tidak berlaku karena dialog tersebut telah dihapus dan diganti dialog add-only `add_bank_account_dialog.dart`. Perilaku canonical saat ini: nomor rekening pada read API dimasking (Stage 4C), sedangkan snapshot payout internal tetap lengkap; review rekening adalah authority terpisah pada `bank_accounts.status` (`pending_review` / `approved` / `rejected` / `deleted`), bukan bagian dari KYC approval.
+
 ---
 
 ## 1. Executive Summary
@@ -65,7 +67,7 @@ Aturan: DTO saja bukan bukti. Status VERIFIED hanya bila ada jalur kirim/terima/
 |---|---|
 | Bio, avatar/cover, gender, bahasa, sosmed | `edit_profile_personal_section.dart` → `edit_profile_save_handler.dart:257,286,463` → `UpdateProfileApiRequest{bio,avatarUrl,coverPhotoUrl,gender,preferredLang,social handles}` (`user_api_models.dart:219-282`) → `PATCH /users/me/profile` (`routes_core.go:267`); avatar `avatar_upload_service.dart:31-69` (key `images/avatars/{userId}/{millis}.jpg:48`), cover `cover_photo_upload_service.dart:43+`, orkestrasi `s3_service.dart:153-219` (`POST /media/upload-url` → `read_url`); backend `UserProfileApiResponse:707-734,789-828`; domain `auth_user.dart`, `profile_entity.dart:268` (tanpa farm bio terpisah) |
 | Alamat (tanpa nama/telepon penerima) + lat/lng + peta | `address_form_dialog.dart:17+`, `address_api_models.dart:14-52` → `address_api_datasource.dart:10-66` (`POST/GET/PUT/DELETE /addresses`, `POST /{id}/primary`) → `address_repository_api.dart:57`; entity `address_entity.dart:21-68` eksplisit tanpa nama/telepon (`:12-15`); publik hanya `publicOriginLine/publicMapLocation` bila opt-in (`profile_entity.dart:82-89`, `user_api_models.dart:604-619`); GPS `location_service.dart:122-193` (izin + HIGH accuracy), simpan terakhir `SharedPreferences last_known_latitude/longitude:14-35,39-61`; places `places_autocomplete_service.dart`, `geography_api_service.dart` |
-| Bank payout (tidak disebut dokumen) | `add_edit_bank_account_dialog.dart` → `bank_account_entity.dart:35-56` → `bank_account_repository_impl.dart:53-76` (`POST/GET/DELETE/PATCH /bank-accounts`); dipakai `seller_earnings_screen.dart:872,1030`, `withdraw_dialog.dart:564`, `withdraw_dto.dart:106-132` |
+| Bank payout (tidak disebut dokumen) | `add_bank_account_dialog.dart` (dialog add-only; dialog historis `add_edit_bank_account_dialog.dart` sudah dihapus) → `bank_account_entity.dart:35-56` → `bank_account_repository_impl.dart:53-76` (`POST/GET/DELETE/PATCH /bank-accounts`); dipakai `seller_earnings_screen.dart:872,1030`, `withdraw_dialog.dart:564`, `withdraw_dto.dart:106-132`; read API `account_number` dimasking Stage 4C, snapshot payout internal tetap lengkap |
 
 ### 3.3 Transaksi, komunikasi, media — VERIFIED
 

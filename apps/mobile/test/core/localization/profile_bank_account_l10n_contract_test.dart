@@ -1,4 +1,4 @@
-// PROFILE BATCH 3B-4 (BANK ACCOUNT SCREEN + ADD/EDIT DIALOG) — NEGATIVE CONTRACT.
+// BANK ACCOUNT SCREEN + ADD DIALOG — NEGATIVE CONTRACT.
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -6,8 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 const _screen =
     'lib/domains/user/profile/presentation/screens/bank_account_screen.dart';
 const _dialog =
-    'lib/domains/user/profile/presentation/widgets/'
-    'add_edit_bank_account_dialog.dart';
+    'lib/domains/user/profile/presentation/widgets/add_bank_account_dialog.dart';
 const _card =
     'lib/domains/user/profile/presentation/widgets/bank_account_card_widget.dart';
 const _empty =
@@ -33,7 +32,6 @@ const _files = <String, List<String>>{
     "'Gagal menetapkan rekening utama'",
   ],
   _dialog: [
-    "'Edit Bank Account'",
     "'Add Bank Account'",
     "'Nomor Rekening'",
     "'Masukkan nomor rekening'",
@@ -44,23 +42,21 @@ const _files = <String, List<String>>{
     "'Nama pemilik rekening wajib diisi'",
     "'Nama minimal 3 karakter'",
     "'Batal'",
-    "'Perbarui'",
     "'Tambah Rekening'",
     "'Bank'",
     "'Pilih bank'",
     "'Bank wajib dipilih'",
-    "'Bank account added successfully'",
-    "'Bank account updated successfully'",
     "'Gagal menyimpan rekening'",
   ],
   _card: [
     "'Rekening Utama'",
-    "'Aktif'",
+    "'Disetujui'",
+    "'Ditolak'",
+    "'Menunggu Pemeriksaan Admin'",
     "'Dihapus'",
     "'Account Number'",
     "'Account Holder'",
     "'Set as Primary'",
-    "'Edit'",
     "'Delete'",
   ],
   _empty: [
@@ -73,12 +69,13 @@ const _files = <String, List<String>>{
 
 const _keys = <String>[
   'bankPrimaryAccount',
-  'bankActive',
+  'bankStatusPendingReview',
+  'bankStatusApproved',
+  'bankStatusRejected',
   'bankDeleted',
   'bankAccountNumber',
   'bankAccountHolder',
   'bankSetPrimary',
-  'bankEdit',
   'bankEmptyTitle',
   'bankEmptyBody',
   'bankSecureNote',
@@ -94,7 +91,6 @@ const _keys = <String>[
   'bankAlreadyPrimary',
   'bankPrimaryUpdated',
   'bankPrimaryFailed',
-  'bankEditTitle',
   'bankAccountNumberHint',
   'bankAccountNumberRequired',
   'bankAccountNumberMin',
@@ -102,13 +98,11 @@ const _keys = <String>[
   'bankAccountHolderHint',
   'bankAccountHolderRequired',
   'bankAccountHolderMin',
-  'bankUpdateAction',
   'bankAddConfirm',
   'bankLabel',
   'bankSelectHint',
   'bankRequired',
   'bankAddedSuccess',
-  'bankUpdatedSuccess',
   'bankSaveFailed',
 ];
 

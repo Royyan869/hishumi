@@ -178,10 +178,27 @@ func (f *sellerEarningsFixture) withdrawalFailureReturn(t *testing.T, sellerID u
 func (f *sellerEarningsFixture) insertWithdrawal(t *testing.T, sellerID uuid.UUID, amount, fee int64, status string) {
 	t.Helper()
 	f.withTx(t, func(tx db.Tx) error {
-		_, err := tx.Exec(context.Background(), `
-			INSERT INTO withdrawals (id, seller_id, amount, fee_amount, status, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, NOW(), NOW())
-		`, uuid.New(), sellerID, amount, fee, status)
+		ctx := context.Background()
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO users (id, firebase_uid, email)
+			VALUES ($1, $2, $3)
+			ON CONFLICT (id) DO NOTHING
+		`, sellerID, "fb-"+sellerID.String(), sellerID.String()+"@snapshot.test"); err != nil {
+			return err
+		}
+		bankAccountID := uuid.New()
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO bank_accounts (
+				id, user_id, bank_name, bank_code, account_number, account_holder_name,
+				is_default, status
+			) VALUES ($1, $2, 'Bank Central Asia', 'BCA', '1234567890', 'Test Seller', false, 'approved')
+		`, bankAccountID, sellerID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO withdrawals (id, seller_id, bank_account_id, amount, fee_amount, status, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())
+		`, uuid.New(), sellerID, bankAccountID, amount, fee, status)
 		return err
 	})
 }

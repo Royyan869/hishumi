@@ -4,14 +4,12 @@ import 'package:hishumi/domains/user/profile/domain/entities/bank_account_entity
 
 class BankAccountCardWidget extends StatelessWidget {
   final BankAccountEntity account;
-  final VoidCallback onEdit;
   final VoidCallback onDelete;
   final VoidCallback onSetPrimary;
 
   const BankAccountCardWidget({
     super.key,
     required this.account,
-    required this.onEdit,
     required this.onDelete,
     required this.onSetPrimary,
   });
@@ -42,10 +40,8 @@ class BankAccountCardWidget extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Header dengan bank info dan status
           Row(
             children: [
-              // Bank icon
               Container(
                 padding: const EdgeInsets.all(AppMetrics.p8),
                 decoration: BoxDecoration(
@@ -82,16 +78,13 @@ class BankAccountCardWidget extends StatelessWidget {
                   ],
                 ),
               ),
-              _buildStatusBadge(context),
             ],
           ),
+          const SizedBox(height: 12),
+          _buildStatusBadge(context),
           const SizedBox(height: 16),
-
-          // Account details
           _buildAccountDetails(context),
           const SizedBox(height: 16),
-
-          // Action buttons
           _buildActionButtons(context),
         ],
       ),
@@ -100,27 +93,31 @@ class BankAccountCardWidget extends StatelessWidget {
 
   Widget _buildStatusBadge(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    Color badgeColor;
-    Color textColor;
-    String statusText;
-    IconData icon;
+    late final Color badgeColor;
+    late final String statusText;
+    late final IconData icon;
 
     switch (account.status) {
-      case BankAccountStatus.active:
+      case BankAccountStatus.pendingReview:
+        badgeColor = context.statusColors.warning;
+        statusText = context.l10n.bankStatusPendingReview;
+        icon = Icons.hourglass_top;
+      case BankAccountStatus.approved:
         badgeColor = context.statusColors.success;
-        textColor = scheme.onPrimary;
-        statusText = context.l10n.bankActive;
+        statusText = context.l10n.bankStatusApproved;
         icon = Icons.check_circle_outline;
-        break;
-      case BankAccountStatus.deleted:
+      case BankAccountStatus.rejected:
         badgeColor = context.statusColors.error;
-        textColor = scheme.onPrimary;
+        statusText = context.l10n.bankStatusRejected;
+        icon = Icons.cancel_outlined;
+      case BankAccountStatus.deleted:
+        badgeColor = scheme.outline;
         statusText = context.l10n.bankDeleted;
         icon = Icons.remove_circle_outline;
-        break;
     }
 
     return Container(
+      width: double.infinity,
       padding: const EdgeInsets.symmetric(
         horizontal: AppMetrics.p8,
         vertical: AppMetrics.p4,
@@ -130,15 +127,16 @@ class BankAccountCardWidget extends StatelessWidget {
         borderRadius: BorderRadius.circular(AppShape.r8),
       ),
       child: Row(
-        mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: AppIconSize.inlineGlyph, color: textColor),
-          const SizedBox(width: 4),
-          Text(
-            statusText,
-            style: context.typeRoles.labelMicro.copyWith(
-              color: textColor,
-              fontWeight: FontWeight.w600,
+          Icon(icon, size: AppIconSize.inlineGlyph, color: scheme.onPrimary),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              statusText,
+              style: context.typeRoles.labelMicro.copyWith(
+                color: scheme.onPrimary,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
         ],
@@ -165,7 +163,6 @@ class BankAccountCardWidget extends StatelessWidget {
   }
 
   Widget _buildDetailRow(BuildContext context, String label, String value) {
-    final scheme = Theme.of(context).colorScheme;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -174,7 +171,7 @@ class BankAccountCardWidget extends StatelessWidget {
           child: Text(
             label,
             style: context.typeRoles.labelMicro.copyWith(
-              color: scheme.onSurfaceVariant,
+              color: context.colorScheme.onSurfaceVariant,
               fontWeight: FontWeight.w500,
             ),
           ),
@@ -184,7 +181,7 @@ class BankAccountCardWidget extends StatelessWidget {
           child: Text(
             value,
             style: context.typeRoles.labelMicro.copyWith(
-              color: scheme.onSurface,
+              color: context.colorScheme.onSurface,
               fontWeight: FontWeight.w500,
             ),
           ),
@@ -194,24 +191,20 @@ class BankAccountCardWidget extends StatelessWidget {
   }
 
   Widget _buildActionButtons(BuildContext context) {
-    return Row(
+    return Column(
       children: [
-        if (!account.isDefault)
-          Expanded(
+        if (account.canSetPrimary) ...[
+          SizedBox(
+            width: double.infinity,
             child: OutlinedButton(
               onPressed: onSetPrimary,
               child: Text(context.l10n.bankSetPrimary),
             ),
           ),
-        if (!account.isDefault) const SizedBox(width: 8),
-        Expanded(
-          child: OutlinedButton(
-            onPressed: onEdit,
-            child: Text(context.l10n.bankEdit),
-          ),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
+          const SizedBox(height: 8),
+        ],
+        SizedBox(
+          width: double.infinity,
           child: OutlinedButton(
             onPressed: onDelete,
             child: Text(context.l10n.bankDelete),

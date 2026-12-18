@@ -9,38 +9,28 @@ import 'package:hishumi/domains/user/profile/presentation/providers/bank_account
     show bankAccountRepositoryProvider;
 import 'package:hishumi/domains/user/profile/presentation/utils/bank_account_error_labels.dart';
 
-/// Add/Edit Bank Account Dialog
-/// Modal dialog for adding or editing bank account
-class AddEditBankAccountDialog extends ConsumerStatefulWidget {
-  final BankAccountEntity? account;
+/// Add Bank Account Dialog.
+///
+/// Bank accounts are add-only: replacing an account means adding a new one
+/// (which starts pending_review) and optionally deleting the old one.
+class AddBankAccountDialog extends ConsumerStatefulWidget {
   final String userId;
 
-  const AddEditBankAccountDialog({
-    super.key,
-    this.account,
-    required this.userId,
-  });
+  const AddBankAccountDialog({super.key, required this.userId});
 
-  /// Show the canonical form dialog. Route semantics belong to `AppDialog`.
-  static Future<bool?> show(
-    BuildContext context, {
-    required String userId,
-    BankAccountEntity? account,
-  }) {
+  static Future<bool?> show(BuildContext context, {required String userId}) {
     return AppDialog.showForm<bool>(
       context: context,
-      builder: (_) =>
-          AddEditBankAccountDialog(userId: userId, account: account),
+      builder: (_) => AddBankAccountDialog(userId: userId),
     );
   }
 
   @override
-  ConsumerState<AddEditBankAccountDialog> createState() =>
-      _AddEditBankAccountDialogState();
+  ConsumerState<AddBankAccountDialog> createState() =>
+      _AddBankAccountDialogState();
 }
 
-class _AddEditBankAccountDialogState
-    extends ConsumerState<AddEditBankAccountDialog> {
+class _AddBankAccountDialogState extends ConsumerState<AddBankAccountDialog> {
   final _formKey = GlobalKey<FormState>();
   final _accountNumberController = TextEditingController();
   final _accountHolderController = TextEditingController();
@@ -49,7 +39,6 @@ class _AddEditBankAccountDialogState
   String? _selectedBankName;
   bool _isLoading = false;
 
-  // List of Indonesian banks (simplified - can be moved to constants or fetched from API)
   final List<BankInfo> _indonesianBanks = const [
     BankInfo(code: 'BCA', name: 'Bank Central Asia (BCA)', icon: '🏦'),
     BankInfo(code: 'MANDIRI', name: 'Bank Mandiri', icon: '🏦'),
@@ -70,18 +59,6 @@ class _AddEditBankAccountDialogState
   ];
 
   @override
-  void initState() {
-    super.initState();
-    if (widget.account != null) {
-      // Edit mode - populate fields
-      _accountNumberController.text = widget.account!.accountNumber;
-      _accountHolderController.text = widget.account!.accountHolderName;
-      _selectedBankCode = widget.account!.bankCode;
-      _selectedBankName = widget.account!.bankName;
-    }
-  }
-
-  @override
   void dispose() {
     _accountNumberController.dispose();
     _accountHolderController.dispose();
@@ -91,11 +68,10 @@ class _AddEditBankAccountDialogState
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final isEdit = widget.account != null;
     final scheme = Theme.of(context).colorScheme;
 
     return AppDialog.form(
-      title: isEdit ? l10n.bankEditTitle : l10n.bankAdd,
+      title: l10n.bankAdd,
       leading: Container(
         padding: const EdgeInsets.all(AppMetrics.p8),
         decoration: BoxDecoration(
@@ -108,19 +84,13 @@ class _AddEditBankAccountDialogState
           size: AppIconSize.header,
         ),
       ),
-      // STATE + CONTENT belong to this consumer; the shell, surface tone,
-      // width, header, scroll region and action placement belong to
-      // `AppDialog.form`.
       body: Form(
         key: _formKey,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Bank selection
             _buildBankDropdown(context),
             const SizedBox(height: AppMetrics.p16),
-
-            // Account Number
             AppTextField(
               controller: _accountNumberController,
               labelText: l10n.accountNumber,
@@ -143,8 +113,6 @@ class _AddEditBankAccountDialogState
               },
             ),
             const SizedBox(height: AppMetrics.p16),
-
-            // Account Holder Name
             AppTextField(
               controller: _accountHolderController,
               labelText: l10n.bankAccountHolderLabel,
@@ -187,7 +155,7 @@ class _AddEditBankAccountDialogState
                         valueColor: AlwaysStoppedAnimation(scheme.onPrimary),
                       ),
                     )
-                  : Text(isEdit ? l10n.bankUpdateAction : l10n.bankAddConfirm),
+                  : Text(l10n.bankAddConfirm),
             ),
           ),
         ],
@@ -246,22 +214,19 @@ class _AddEditBankAccountDialogState
 
     final repository = ref.read(bankAccountRepositoryProvider);
     final now = DateTime.now();
-
-    // Backend has no update endpoint for bank accounts — add-only.
-    // The entity holds only fields the backend accepts: no userId/branch/alias.
     final bankAccount = BankAccountEntity(
-      id: widget.account?.id ?? '',
+      id: '',
       bankName: _selectedBankName!,
       bankCode: _selectedBankCode!,
       accountNumber: _accountNumberController.text.trim(),
       accountHolderName: _accountHolderController.text.trim(),
-      isDefault: widget.account?.isDefault ?? false,
-      status: BankAccountStatus.active,
-      createdAt: widget.account?.createdAt ?? now,
+      isDefault: false,
+      status: BankAccountStatus.pendingReview,
+      canSetPrimary: false,
+      createdAt: now,
       updatedAt: now,
     );
 
-    // No backend update route exists — always use addBankAccount.
     final result = await repository.addBankAccount(bankAccount);
 
     if (!mounted) {
@@ -271,12 +236,7 @@ class _AddEditBankAccountDialogState
 
     if (result.isSuccess) {
       Navigator.pop(context, true);
-      AppSnackBar.showSuccess(
-        context,
-        widget.account == null
-            ? l10n.bankAddedSuccess
-            : l10n.bankUpdatedSuccess,
-      );
+      AppSnackBar.showSuccess(context, l10n.bankAddedSuccess);
     } else {
       final failure =
           bankAccountFailureFromCode(result.errorCode) ??

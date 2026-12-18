@@ -2,13 +2,13 @@ package application
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/hishumi/backend/internal/audit"
 	"github.com/hishumi/backend/internal/finance/bankaccount/entity"
 	bankAccountRepo "github.com/hishumi/backend/internal/finance/bankaccount/infrastructure/repository"
-	outboxrepo "github.com/hishumi/backend/internal/platform/outbox/infrastructure/repository"
+	"github.com/hishumi/backend/internal/platform/capability"
 	"github.com/hishumi/backend/pkg/db"
 	"go.uber.org/zap"
 )
@@ -19,16 +19,19 @@ type VerificationChecker interface {
 	IsUserVerifiedTx(ctx context.Context, tx db.Tx, sellerID uuid.UUID) (bool, error)
 }
 
+// ReviewAuthorizer checks the admin capability required to review bank accounts.
+type ReviewAuthorizer interface {
+	HasCapability(ctx context.Context, userID uuid.UUID, cap capability.Capability) (bool, error)
+}
+
 // BankAccountService handles bank account business logic.
 type BankAccountService struct {
 	repo *bankAccountRepo.BankAccountRepository
 	log  *zap.Logger
 
-	// Optional — wired via SetVerificationOutbox after construction.
-	// When wired, mutations emit structured outbox events when the seller is
-	// currently approved, so admins can be alerted to re-review (Patch E).
 	verifChecker VerificationChecker
-	outboxRepo   *outboxrepo.OutboxRepository
+	authorizer   ReviewAuthorizer
+	auditLogger  audit.AdminAuditLogger
 }
 
 // NewBankAccountService creates a new BankAccountService.
@@ -44,32 +47,56 @@ func (s *BankAccountService) SetLogger(log *zap.Logger) {
 	s.log = log
 }
 
-// SetVerificationOutbox wires the optional verification checker and outbox repo.
-// When wired, Create/SetDefault/Delete emit bank_account.*_after_verification
-// events when the seller is currently KYC-approved, signalling that the
-// reviewed_bank_account_ids snapshot may be stale.
-func (s *BankAccountService) SetVerificationOutbox(checker VerificationChecker, outbox *outboxrepo.OutboxRepository) {
+// SetReviewDependencies wires the KYC status checker, admin capability
+// authorizer, and audit logger required for manual bank-account review.
+func (s *BankAccountService) SetReviewDependencies(
+	checker VerificationChecker,
+	authorizer ReviewAuthorizer,
+	auditLogger audit.AdminAuditLogger,
+) {
 	s.verifChecker = checker
-	s.outboxRepo = outbox
+	s.authorizer = authorizer
+	s.auditLogger = auditLogger
 }
 
-// emitIfApproved emits an outbox event (eventType) in tx when the seller is
-// currently KYC-approved. Fail-open: errors are logged, never returned.
-func (s *BankAccountService) emitIfApproved(ctx context.Context, tx db.Tx, sellerID uuid.UUID, bankAccountID uuid.UUID, eventType string) {
-	if s.verifChecker == nil || s.outboxRepo == nil {
-		return
-	}
-	approved, err := s.verifChecker.IsUserVerifiedTx(ctx, tx, sellerID)
-	if err != nil || !approved {
-		return
-	}
-	payload, _ := json.Marshal(map[string]interface{}{
-		"seller_id":       sellerID.String(),
-		"bank_account_id": bankAccountID.String(),
-	})
-	if err := s.outboxRepo.InsertEvent(ctx, tx, eventType, sellerID, payload); err != nil {
-		s.log.Error("bank_account event emit failed", zap.String("event", eventType), zap.Error(err))
-	}
+// ErrBankAccountNotFound is returned when the target account does not exist.
+type ErrBankAccountNotFound struct{ ID uuid.UUID }
+
+func (e *ErrBankAccountNotFound) Error() string {
+	return fmt.Sprintf("bank account %s not found", e.ID)
+}
+
+// ErrBankAccountAlreadyReviewed is returned when a review decision targets an
+// account that is no longer pending_review.
+type ErrBankAccountAlreadyReviewed struct {
+	ID     uuid.UUID
+	Status entity.Status
+}
+
+func (e *ErrBankAccountAlreadyReviewed) Error() string {
+	return fmt.Sprintf("bank account %s is not pending review (status=%s)", e.ID, e.Status)
+}
+
+// ErrSelfBankAccountReviewForbidden prevents an admin from reviewing their own account.
+type ErrSelfBankAccountReviewForbidden struct{ ActorID uuid.UUID }
+
+func (e *ErrSelfBankAccountReviewForbidden) Error() string {
+	return fmt.Sprintf("bank account review: admin %s cannot review their own bank account", e.ActorID)
+}
+
+// ErrBankAccountReviewForbidden is returned when the caller lacks the review capability.
+type ErrBankAccountReviewForbidden struct{ ActorID uuid.UUID }
+
+func (e *ErrBankAccountReviewForbidden) Error() string {
+	return fmt.Sprintf("bank account review: actor %s lacks capability %s",
+		e.ActorID, capability.CapUserVerificationReview.String())
+}
+
+// ErrBankKYCNotApproved blocks bank-account approval until KYC is approved.
+type ErrBankKYCNotApproved struct{ UserID uuid.UUID }
+
+func (e *ErrBankKYCNotApproved) Error() string {
+	return fmt.Sprintf("bank account review: user %s does not have approved KYC", e.UserID)
 }
 
 // ============================================================================
@@ -91,16 +118,13 @@ type CreateBankAccountInput struct {
 // ============================================================================
 
 // CreateBankAccount creates a new bank account for a seller.
-//
-// Validation:
-// - All required fields are present
-// - If is_default is true, unsets existing default bank account
+// Every new account starts pending_review; admin approval is required before
+// it can be used for withdrawal.
 func (s *BankAccountService) CreateBankAccount(
 	ctx context.Context,
 	tx db.Tx,
 	input CreateBankAccountInput,
 ) (*entity.BankAccount, error) {
-	// Create the bank account entity
 	bankAccount, err := entity.NewBankAccount(
 		input.UserID,
 		input.BankName,
@@ -112,17 +136,14 @@ func (s *BankAccountService) CreateBankAccount(
 		return nil, fmt.Errorf("failed to create bank account entity: %w", err)
 	}
 
-	// Persist the bank account
 	if err := s.repo.Create(ctx, tx, bankAccount); err != nil {
 		return nil, fmt.Errorf("failed to persist bank account: %w", err)
 	}
 
-	// If setting as default, set it as default
 	if input.IsDefault {
 		if err := s.repo.SetDefaultBankAccount(ctx, tx, bankAccount.ID, input.UserID); err != nil {
 			return nil, fmt.Errorf("failed to set default bank account: %w", err)
 		}
-		// Refresh to get updated IsDefault status
 		bankAccount, err = s.repo.GetActiveByID(ctx, tx, bankAccount.ID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to retrieve updated bank account: %w", err)
@@ -136,18 +157,14 @@ func (s *BankAccountService) CreateBankAccount(
 		zap.Bool("is_default", input.IsDefault),
 	)
 
-	// Patch E: emit event if seller is currently KYC-approved, so reviewed snapshot may be stale.
-	s.emitIfApproved(ctx, tx, input.UserID, bankAccount.ID, "bank_account.added_after_verification")
-
 	return bankAccount, nil
 }
 
 // ============================================================================
-// GET BANK ACCOUNT
+// GET / LIST BANK ACCOUNTS
 // ============================================================================
 
-// GetBankAccount retrieves a bank account by ID.
-// Validates that the seller owns the bank account.
+// GetBankAccount retrieves a bank account by ID and validates ownership.
 func (s *BankAccountService) GetBankAccount(
 	ctx context.Context,
 	tx db.Tx,
@@ -158,20 +175,13 @@ func (s *BankAccountService) GetBankAccount(
 	if err != nil {
 		return nil, fmt.Errorf("bank account not found: %w", err)
 	}
-
-	// Verify ownership
 	if bankAccount.UserID != sellerID {
 		return nil, fmt.Errorf("bank account does not belong to seller %s", sellerID)
 	}
-
 	return bankAccount, nil
 }
 
-// ============================================================================
-// LIST SELLER BANK ACCOUNTS
-// ============================================================================
-
-// ListSellerBankAccounts retrieves all active bank accounts for a seller.
+// ListSellerBankAccounts retrieves all non-deleted bank accounts for a seller.
 func (s *BankAccountService) ListSellerBankAccounts(
 	ctx context.Context,
 	tx db.Tx,
@@ -181,8 +191,49 @@ func (s *BankAccountService) ListSellerBankAccounts(
 	if err != nil {
 		return nil, fmt.Errorf("failed to list seller bank accounts: %w", err)
 	}
-
 	return bankAccounts, nil
+}
+
+// ListPendingReview returns the admin review queue with KYC identity context.
+func (s *BankAccountService) ListPendingReview(
+	ctx context.Context,
+	tx db.Tx,
+	limit, offset int,
+) ([]*bankAccountRepo.PendingReviewItem, int, error) {
+	items, err := s.repo.ListPendingReview(ctx, tx, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	total, err := s.repo.CountPendingReview(ctx, tx)
+	if err != nil {
+		return nil, 0, err
+	}
+	return items, total, nil
+}
+
+// ResetApprovedBankAccountsForUserTx returns all approved bank accounts of a
+// user to pending_review. Called inside the same transaction as a KYC legal
+// name change so old holder-name approvals cannot outlive the identity used to
+// approve them.
+func (s *BankAccountService) ResetApprovedBankAccountsForUserTx(
+	ctx context.Context,
+	tx db.Tx,
+	userID uuid.UUID,
+) (int64, error) {
+	if userID == uuid.Nil {
+		return 0, fmt.Errorf("bank account: user_id required for approved-account reset")
+	}
+	count, err := s.repo.ResetApprovedBankAccountsForUserTx(ctx, tx, userID)
+	if err != nil {
+		return 0, err
+	}
+	if count > 0 {
+		s.log.Info("Approved bank accounts reset to pending_review after KYC name change",
+			zap.String("user_id", userID.String()),
+			zap.Int64("count", count),
+		)
+	}
+	return count, nil
 }
 
 // ============================================================================
@@ -190,27 +241,22 @@ func (s *BankAccountService) ListSellerBankAccounts(
 // ============================================================================
 
 // SetDefaultBankAccount sets a bank account as the default for a seller.
-//
-// Validation:
-// - Bank account exists and is owned by the seller
-// - Unsets any existing default bank account
+// Default selection is independent of review status; withdrawal still requires
+// the default account to be approved.
 func (s *BankAccountService) SetDefaultBankAccount(
 	ctx context.Context,
 	tx db.Tx,
 	bankAccountID uuid.UUID,
 	sellerID uuid.UUID,
 ) error {
-	// Verify ownership first
 	bankAccount, err := s.repo.GetActiveByID(ctx, tx, bankAccountID)
 	if err != nil {
 		return fmt.Errorf("bank account not found: %w", err)
 	}
-
 	if bankAccount.UserID != sellerID {
 		return fmt.Errorf("bank account does not belong to seller %s", sellerID)
 	}
 
-	// Set as default (also unsets other default accounts)
 	if err := s.repo.SetDefaultBankAccount(ctx, tx, bankAccountID, sellerID); err != nil {
 		return fmt.Errorf("failed to set default bank account: %w", err)
 	}
@@ -219,10 +265,6 @@ func (s *BankAccountService) SetDefaultBankAccount(
 		zap.String("bank_account_id", bankAccountID.String()),
 		zap.String("seller_id", sellerID.String()),
 	)
-
-	// Patch E: default payout destination changed post-approval — snapshot may be stale.
-	s.emitIfApproved(ctx, tx, sellerID, bankAccountID, "bank_account.default_changed_after_verification")
-
 	return nil
 }
 
@@ -231,29 +273,163 @@ func (s *BankAccountService) SetDefaultBankAccount(
 // ============================================================================
 
 // DeleteBankAccount soft-deletes a bank account.
-//
-// Validation:
-// - Bank account exists and is owned by the seller
-// - No active withdrawals exist for the seller
 func (s *BankAccountService) DeleteBankAccount(
 	ctx context.Context,
 	tx db.Tx,
 	bankAccountID uuid.UUID,
 	sellerID uuid.UUID,
 ) error {
-	// Soft delete (repository handles validation)
 	if err := s.repo.SoftDeleteBankAccount(ctx, tx, bankAccountID, sellerID); err != nil {
 		return fmt.Errorf("failed to delete bank account: %w", err)
 	}
-
 	s.log.Info("Bank account deleted",
 		zap.String("bank_account_id", bankAccountID.String()),
 		zap.String("seller_id", sellerID.String()),
 	)
+	return nil
+}
 
-	// Patch E: bank account removed post-approval — reviewed snapshot may now reference
-	// a deleted account, blocking future withdrawals until re-approved.
-	s.emitIfApproved(ctx, tx, sellerID, bankAccountID, "bank_account.deleted_after_verification")
+// ============================================================================
+// ADMIN REVIEW
+// ============================================================================
 
+func (s *BankAccountService) requireReviewAuthority(
+	ctx context.Context,
+	actorID uuid.UUID,
+) error {
+	if actorID == uuid.Nil || s.authorizer == nil {
+		return &ErrBankAccountReviewForbidden{ActorID: actorID}
+	}
+	allowed, err := s.authorizer.HasCapability(ctx, actorID, capability.CapUserVerificationReview)
+	if err != nil {
+		return fmt.Errorf("bank account review: capability check failed: %w", err)
+	}
+	if !allowed {
+		return &ErrBankAccountReviewForbidden{ActorID: actorID}
+	}
+	return nil
+}
+
+// ApproveBankAccount approves a pending bank account after manual admin review.
+// The owner must have approved KYC; self-review is forbidden.
+func (s *BankAccountService) ApproveBankAccount(
+	ctx context.Context,
+	tx db.Tx,
+	actorID uuid.UUID,
+	userID uuid.UUID,
+	bankAccountID uuid.UUID,
+) error {
+	if err := s.requireReviewAuthority(ctx, actorID); err != nil {
+		return err
+	}
+	account, err := s.repo.GetByIDForUpdate(ctx, tx, bankAccountID)
+	if err != nil {
+		if err.Error() == "bank account: not found" {
+			return &ErrBankAccountNotFound{ID: bankAccountID}
+		}
+		return err
+	}
+	if account.UserID != userID {
+		return &ErrBankAccountNotFound{ID: bankAccountID}
+	}
+	if account.UserID == actorID {
+		return &ErrSelfBankAccountReviewForbidden{ActorID: actorID}
+	}
+	if account.Status != entity.StatusPendingReview {
+		return &ErrBankAccountAlreadyReviewed{ID: account.ID, Status: account.Status}
+	}
+	if s.verifChecker == nil {
+		return fmt.Errorf("bank account review: verification checker not configured")
+	}
+	kycApproved, err := s.verifChecker.IsUserVerifiedTx(ctx, tx, account.UserID)
+	if err != nil {
+		return fmt.Errorf("bank account review: check KYC: %w", err)
+	}
+	if !kycApproved {
+		return &ErrBankKYCNotApproved{UserID: account.UserID}
+	}
+	rows, err := s.repo.UpdateStatusWithCheck(
+		ctx, tx, account.ID, entity.StatusPendingReview, entity.StatusApproved,
+	)
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return &ErrBankAccountAlreadyReviewed{ID: account.ID, Status: account.Status}
+	}
+	return s.auditReviewTx(ctx, tx, actorID, account, audit.ActionBankAccountApproved, "")
+}
+
+// RejectBankAccount rejects a pending bank account after manual admin review.
+// Self-review is forbidden. Reason is optional and recorded in the audit log.
+func (s *BankAccountService) RejectBankAccount(
+	ctx context.Context,
+	tx db.Tx,
+	actorID uuid.UUID,
+	userID uuid.UUID,
+	bankAccountID uuid.UUID,
+	reason string,
+) error {
+	if err := s.requireReviewAuthority(ctx, actorID); err != nil {
+		return err
+	}
+	account, err := s.repo.GetByIDForUpdate(ctx, tx, bankAccountID)
+	if err != nil {
+		if err.Error() == "bank account: not found" {
+			return &ErrBankAccountNotFound{ID: bankAccountID}
+		}
+		return err
+	}
+	if account.UserID != userID {
+		return &ErrBankAccountNotFound{ID: bankAccountID}
+	}
+	if account.UserID == actorID {
+		return &ErrSelfBankAccountReviewForbidden{ActorID: actorID}
+	}
+	if account.Status != entity.StatusPendingReview {
+		return &ErrBankAccountAlreadyReviewed{ID: account.ID, Status: account.Status}
+	}
+	rows, err := s.repo.UpdateStatusWithCheck(
+		ctx, tx, account.ID, entity.StatusPendingReview, entity.StatusRejected,
+	)
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return &ErrBankAccountAlreadyReviewed{ID: account.ID, Status: account.Status}
+	}
+	return s.auditReviewTx(ctx, tx, actorID, account, audit.ActionBankAccountRejected, reason)
+}
+
+func (s *BankAccountService) auditReviewTx(
+	ctx context.Context,
+	tx db.Tx,
+	actorID uuid.UUID,
+	account *entity.BankAccount,
+	action string,
+	reason string,
+) error {
+	if s.auditLogger == nil {
+		return nil
+	}
+	metadata := map[string]interface{}{
+		"user_id":             account.UserID.String(),
+		"bank_account_id":     account.ID.String(),
+		"bank_name":           account.BankName,
+		"bank_code":           account.BankCode,
+		"account_holder_name": account.AccountHolderName,
+		"status_before":       string(entity.StatusPendingReview),
+	}
+	if action == audit.ActionBankAccountApproved {
+		metadata["status_after"] = string(entity.StatusApproved)
+	} else {
+		metadata["status_after"] = string(entity.StatusRejected)
+		if reason != "" {
+			metadata["reason"] = reason
+		}
+	}
+	if err := s.auditLogger.LogTx(ctx, tx, actorID, action, audit.TargetTypeBankAccount, account.ID, metadata); err != nil {
+		return fmt.Errorf("bank account review: audit log failed: %w", err)
+	}
 	return nil
 }

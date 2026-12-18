@@ -28,6 +28,37 @@ func setupWithdrawTest(t *testing.T) (*testdb.TestDB, *financerepo.WithdrawRepos
 	return tdb, financerepo.NewWithdrawRepository(), cleanup
 }
 
+func createWithdrawTestRow(
+	t *testing.T,
+	ctx context.Context,
+	tx db.Tx,
+	repo *financerepo.WithdrawRepository,
+	id uuid.UUID,
+	sellerID uuid.UUID,
+	amount int64,
+	feeAmount int64,
+	status financerepo.WithdrawalStatus,
+) error {
+	t.Helper()
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO users (id, firebase_uid, email)
+		VALUES ($1, $2, $3)
+		ON CONFLICT (id) DO NOTHING
+	`, sellerID, "fb-"+sellerID.String(), sellerID.String()+"@withdraw.test"); err != nil {
+		t.Fatalf("seed withdrawal seller: %v", err)
+	}
+	bankAccountID := uuid.New()
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO bank_accounts (
+			id, user_id, bank_name, bank_code, account_number, account_holder_name,
+			is_default, status
+		) VALUES ($1, $2, 'Bank Central Asia', 'BCA', '1234567890', 'Test Seller', false, 'approved')
+	`, bankAccountID, sellerID); err != nil {
+		t.Fatalf("seed withdrawal bank account: %v", err)
+	}
+	return repo.Create(ctx, tx, id, sellerID, bankAccountID, amount, feeAmount, status)
+}
+
 // TestWithdrawRepository_GetEligibleForSubmission_NoAmbiguousColumn is the
 // direct regression test for the payout worker break: previously this query
 // failed with "column reference \"created_at\" is ambiguous" on every poll
@@ -40,7 +71,7 @@ func TestWithdrawRepository_GetEligibleForSubmission_NoAmbiguousColumn(t *testin
 	id := uuid.New()
 	sellerID := uuid.New()
 	if err := tdb.WithTx(ctx, func(tx db.Tx) error {
-		return repo.Create(ctx, tx, id, sellerID, 100000, 5000, financerepo.WithdrawalStatusProcessing)
+		return createWithdrawTestRow(t, ctx, tx, repo, id, sellerID, 100000, 5000, financerepo.WithdrawalStatusProcessing)
 	}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -89,7 +120,7 @@ func TestWithdrawRepository_SubmissionUncertain_ExcludedFromSubmitAndRetry(t *te
 		retryableID:  financerepo.WithdrawalStatusFailedRetryable,
 	} {
 		if err := tdb.WithTx(ctx, func(tx db.Tx) error {
-			return repo.Create(ctx, tx, id, sellerID, 100000, 5000, status)
+			return createWithdrawTestRow(t, ctx, tx, repo, id, sellerID, 100000, 5000, status)
 		}); err != nil {
 			t.Fatalf("Create(%s): %v", status, err)
 		}
@@ -128,7 +159,7 @@ func TestWithdrawRepository_MarkSubmissionUncertain_RefusesKnownOutcome(t *testi
 	id := uuid.New()
 	sellerID := uuid.New()
 	if err := tdb.WithTx(ctx, func(tx db.Tx) error {
-		return repo.Create(ctx, tx, id, sellerID, 100000, 5000, financerepo.WithdrawalStatusProcessing)
+		return createWithdrawTestRow(t, ctx, tx, repo, id, sellerID, 100000, 5000, financerepo.WithdrawalStatusProcessing)
 	}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -178,7 +209,7 @@ func TestWithdrawRepository_MarkSubmissionUncertain_RefusesKnownOutcome(t *testi
 	// A row with a known outcome (SUBMITTED) must never be downgraded.
 	submittedID := uuid.New()
 	if err := tdb.WithTx(ctx, func(tx db.Tx) error {
-		return repo.Create(ctx, tx, submittedID, sellerID, 100000, 5000, financerepo.WithdrawalStatusSubmitted)
+		return createWithdrawTestRow(t, ctx, tx, repo, submittedID, sellerID, 100000, 5000, financerepo.WithdrawalStatusSubmitted)
 	}); err != nil {
 		t.Fatalf("Create(SUBMITTED): %v", err)
 	}
@@ -207,12 +238,12 @@ func TestWithdrawRepository_ClaimSubmission_AtMostOnce(t *testing.T) {
 	retryableID := uuid.New()
 
 	if err := tdb.WithTx(ctx, func(tx db.Tx) error {
-		return repo.Create(ctx, tx, processingID, sellerID, 100000, 5000, financerepo.WithdrawalStatusProcessing)
+		return createWithdrawTestRow(t, ctx, tx, repo, processingID, sellerID, 100000, 5000, financerepo.WithdrawalStatusProcessing)
 	}); err != nil {
 		t.Fatalf("Create(PROCESSING): %v", err)
 	}
 	if err := tdb.WithTx(ctx, func(tx db.Tx) error {
-		return repo.Create(ctx, tx, retryableID, sellerID, 100000, 5000, financerepo.WithdrawalStatusFailedRetryable)
+		return createWithdrawTestRow(t, ctx, tx, repo, retryableID, sellerID, 100000, 5000, financerepo.WithdrawalStatusFailedRetryable)
 	}); err != nil {
 		t.Fatalf("Create(FAILED_RETRYABLE): %v", err)
 	}
@@ -274,7 +305,7 @@ func TestWithdrawRepository_GetByID_NoAmbiguousColumn(t *testing.T) {
 	id := uuid.New()
 	sellerID := uuid.New()
 	if err := tdb.WithTx(ctx, func(tx db.Tx) error {
-		return repo.Create(ctx, tx, id, sellerID, 50000, 1000, financerepo.WithdrawalStatusRequested)
+		return createWithdrawTestRow(t, ctx, tx, repo, id, sellerID, 50000, 1000, financerepo.WithdrawalStatusRequested)
 	}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -303,7 +334,7 @@ func TestWithdrawRepository_GetBySellerID_NoAmbiguousColumn(t *testing.T) {
 	sellerID := uuid.New()
 	id := uuid.New()
 	if err := tdb.WithTx(ctx, func(tx db.Tx) error {
-		return repo.Create(ctx, tx, id, sellerID, 75000, 2000, financerepo.WithdrawalStatusSettled)
+		return createWithdrawTestRow(t, ctx, tx, repo, id, sellerID, 75000, 2000, financerepo.WithdrawalStatusSettled)
 	}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -332,7 +363,7 @@ func TestWithdrawRepository_GetPendingSettlement_NoAmbiguousColumn(t *testing.T)
 	id := uuid.New()
 	sellerID := uuid.New()
 	if err := tdb.WithTx(ctx, func(tx db.Tx) error {
-		return repo.Create(ctx, tx, id, sellerID, 20000, 500, financerepo.WithdrawalStatusSubmitted)
+		return createWithdrawTestRow(t, ctx, tx, repo, id, sellerID, 20000, 500, financerepo.WithdrawalStatusSubmitted)
 	}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -415,7 +446,7 @@ func TestWithdrawRepository_ListWithFilters_WithDataNoAmbiguousColumn(t *testing
 	id := uuid.New()
 	sellerID := uuid.New()
 	if err := tdb.WithTx(ctx, func(tx db.Tx) error {
-		return repo.Create(ctx, tx, id, sellerID, 30000, 1500, financerepo.WithdrawalStatusRequested)
+		return createWithdrawTestRow(t, ctx, tx, repo, id, sellerID, 30000, 1500, financerepo.WithdrawalStatusRequested)
 	}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -477,7 +508,7 @@ func TestWithdrawRepository_ListWithFilters_StatusFilterNoAmbiguousColumn(t *tes
 	id := uuid.New()
 	sellerID := uuid.New()
 	if err := tdb.WithTx(ctx, func(tx db.Tx) error {
-		return repo.Create(ctx, tx, id, sellerID, 30000, 1500, financerepo.WithdrawalStatusRequested)
+		return createWithdrawTestRow(t, ctx, tx, repo, id, sellerID, 30000, 1500, financerepo.WithdrawalStatusRequested)
 	}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}

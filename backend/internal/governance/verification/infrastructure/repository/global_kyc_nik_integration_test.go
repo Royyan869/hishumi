@@ -31,8 +31,8 @@ func newKYCUser(t *testing.T, tdb *testdb.TestDB) uuid.UUID {
 func insertPendingVerification(t *testing.T, tdb *testdb.TestDB, userID uuid.UUID) {
 	t.Helper()
 	_, err := tdb.Pool().Exec(context.Background(), `
-		INSERT INTO user_verifications (id, user_id, status)
-		VALUES ($1, $2, 'pending_review')
+		INSERT INTO user_verifications (id, user_id, status, full_name)
+		VALUES ($1, $2, 'pending_review', 'Budi Santoso')
 	`, uuid.New(), userID)
 	if err != nil {
 		t.Fatalf("insert pending verification: %v", err)
@@ -89,6 +89,142 @@ func TestGlobalKYC_MigrationSchema(t *testing.T) {
 	}
 	if !hasPK {
 		t.Fatal("verified_nik_bindings must have a primary key on fingerprint")
+	}
+}
+
+func TestCanonicalKYCSchema_FreshDatabaseFinal(t *testing.T) {
+	tdb, cleanup := testdb.SetupDB(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	// bank_account_status_enum must contain only the final lifecycle.
+	rows, err := tdb.Pool().Query(ctx, `
+		SELECT e.enumlabel
+		FROM pg_enum e
+		JOIN pg_type t ON t.oid = e.enumtypid
+		WHERE t.typname = 'bank_account_status_enum'
+		ORDER BY e.enumsortorder
+	`)
+	if err != nil {
+		t.Fatalf("query bank_account_status_enum: %v", err)
+	}
+	var enumValues []string
+	for rows.Next() {
+		var label string
+		if err := rows.Scan(&label); err != nil {
+			rows.Close()
+			t.Fatalf("scan enum: %v", err)
+		}
+		enumValues = append(enumValues, label)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatalf("enum rows: %v", err)
+	}
+	wantEnum := []string{"pending_review", "approved", "rejected", "deleted"}
+	if len(enumValues) != len(wantEnum) {
+		t.Fatalf("bank_account_status_enum = %v, want %v", enumValues, wantEnum)
+	}
+	for i := range wantEnum {
+		if enumValues[i] != wantEnum[i] {
+			t.Fatalf("bank_account_status_enum = %v, want %v", enumValues, wantEnum)
+		}
+	}
+
+	// user_verifications.full_name: NOT NULL, no default, no legacy array.
+	var nullable, columnDefault string
+	if err := tdb.Pool().QueryRow(ctx, `
+		SELECT is_nullable, COALESCE(column_default, '')
+		FROM information_schema.columns
+		WHERE table_schema='public' AND table_name='user_verifications' AND column_name='full_name'
+	`).Scan(&nullable, &columnDefault); err != nil {
+		t.Fatalf("full_name column metadata: %v", err)
+	}
+	if nullable != "NO" {
+		t.Fatalf("full_name nullable = %s, want NO", nullable)
+	}
+	if columnDefault != "" {
+		t.Fatalf("full_name default = %q, want none", columnDefault)
+	}
+
+	var hasLegacyArray bool
+	if err := tdb.Pool().QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM information_schema.columns
+			WHERE table_schema='public' AND table_name='user_verifications'
+			  AND column_name='reviewed_bank_account_ids'
+		)
+	`).Scan(&hasLegacyArray); err != nil {
+		t.Fatalf("legacy array check: %v", err)
+	}
+	if hasLegacyArray {
+		t.Fatal("reviewed_bank_account_ids must not exist")
+	}
+
+	// bank_accounts.status default must be pending_review.
+	var bankDefault string
+	if err := tdb.Pool().QueryRow(ctx, `
+		SELECT COALESCE(column_default, '')
+		FROM information_schema.columns
+		WHERE table_schema='public' AND table_name='bank_accounts' AND column_name='status'
+	`).Scan(&bankDefault); err != nil {
+		t.Fatalf("bank status default metadata: %v", err)
+	}
+	if !strings.Contains(bankDefault, "pending_review") {
+		t.Fatalf("bank_accounts.status default = %q, want pending_review", bankDefault)
+	}
+
+	// Database default creates a new bank account as pending_review.
+	bankUser := newKYCUser(t, tdb)
+	var createdBankStatus string
+	if err := tdb.Pool().QueryRow(ctx, `
+		INSERT INTO bank_accounts (user_id, bank_name, bank_code, account_number, account_holder_name)
+		VALUES ($1, 'Bank Central Asia', 'BCA', '1234567890', 'Budi Santoso')
+		RETURNING status::text
+	`, bankUser).Scan(&createdBankStatus); err != nil {
+		t.Fatalf("insert bank account with default status: %v", err)
+	}
+	if createdBankStatus != "pending_review" {
+		t.Fatalf("bank status default = %s, want pending_review", createdBankStatus)
+	}
+}
+
+func TestCanonicalKYC_FullNameDatabaseConstraints(t *testing.T) {
+	tdb, cleanup := testdb.SetupDB(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	// Valid legal name is accepted.
+	validUser := newKYCUser(t, tdb)
+	if _, err := tdb.Pool().Exec(ctx, `
+		INSERT INTO user_verifications (user_id, status, full_name)
+		VALUES ($1, 'pending_review', 'Budi Santoso')
+	`, validUser); err != nil {
+		t.Fatalf("valid full_name rejected: %v", err)
+	}
+
+	invalid := []struct {
+		name  string
+		value any
+	}{
+		{"empty", ""},
+		{"whitespace only", "   \t\n"},
+		{"over 100 chars", strings.Repeat("A", 101)},
+		{"null", nil},
+		{"leading whitespace", " Budi Santoso"},
+		{"trailing whitespace", "Budi Santoso "},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			userID := newKYCUser(t, tdb)
+			_, err := tdb.Pool().Exec(ctx, `
+				INSERT INTO user_verifications (user_id, status, full_name)
+				VALUES ($1, 'pending_review', $2)
+			`, userID, tc.value)
+			if err == nil {
+				t.Fatalf("full_name %q must be rejected by database constraint", tc.name)
+			}
+		})
 	}
 }
 

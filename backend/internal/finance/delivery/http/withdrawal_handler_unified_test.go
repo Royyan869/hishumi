@@ -148,9 +148,9 @@ func (r *htWithdrawalRows) Conn() *pgx.Conn                              { retur
 func buildHandlerWithTransactor(tr financeApp.Transactor) *WithdrawalHandlerUnified {
 	svc := financeApp.NewWithdrawService(
 		tr,
-		financeRepo.NewLedgerRepository(),
 		financeRepo.NewWithdrawRepository(),
-		nil, nil, nil, nil, nil, nil,
+		nil, // bankAccountRepo
+		nil, nil, nil, nil, nil,
 	)
 	return NewWithdrawalHandlerUnified(svc, nil, zap.NewNop())
 }
@@ -281,8 +281,11 @@ func TestListWithdrawals_JSONCompatibility(t *testing.T) {
 	if item["bank_name_snapshot"] != "BCA" {
 		t.Errorf("bank_name_snapshot: want BCA, got %v", item["bank_name_snapshot"])
 	}
-	if item["account_number_snapshot"] != "1234567890" {
-		t.Errorf("account_number_snapshot: want 1234567890, got %v", item["account_number_snapshot"])
+	if item["account_number_snapshot"] != "******7890" {
+		t.Errorf("account_number_snapshot: want ******7890, got %v", item["account_number_snapshot"])
+	}
+	if strings.Contains(w.Body.String(), "1234567890") {
+		t.Errorf("withdrawal history JSON leaked the full account number: %s", w.Body.String())
 	}
 	// pagination envelope
 	if envelope.Data.Total != 1 {
@@ -450,14 +453,13 @@ func TestRequestWithdraw_SellerNotVerified_Returns403(t *testing.T) {
 	// Instead wire an active account checker.
 	svc := financeApp.NewWithdrawService(
 		tr,
-		financeRepo.NewLedgerRepository(),
 		financeRepo.NewWithdrawRepository(),
-		nil,                            // bankAccountRepo: not reached (fails at GUARD 2)
+		nil,                              // bankAccountRepo: not reached (fails at GUARD 2)
 		&htSellerChecker{isSeller: true}, // GUARD 1: seller identity passes
-		&htActiveAccountChecker{},      // GUARD 0: always active
-		nil,                            // adminAuditLogger
-		&htUnverifiedChecker{},         // GUARD 2: always not verified
-		nil,                            // outboxRepo
+		&htActiveAccountChecker{},        // GUARD 0: always active
+		nil,                              // adminAuditLogger
+		&htUnverifiedChecker{},           // GUARD 2: always not verified
+		nil,                              // outboxRepo
 	)
 	// canonicalAuthority nil would short-circuit before GUARD 0; set it to a
 	// non-nil zero value — GUARD 1 fires before any authority method is called.
@@ -501,14 +503,13 @@ func TestRequestWithdraw_NonSeller_Returns403(t *testing.T) {
 	}
 	svc := financeApp.NewWithdrawService(
 		tr,
-		financeRepo.NewLedgerRepository(),
 		financeRepo.NewWithdrawRepository(),
-		nil,                             // bankAccountRepo: not reached (fails at GUARD 1)
+		nil,                               // bankAccountRepo: not reached (fails at GUARD 1)
 		&htSellerChecker{isSeller: false}, // GUARD 1: never-seller
-		&htActiveAccountChecker{},       // GUARD 0: always active
-		nil,                             // adminAuditLogger
-		&htUnverifiedChecker{},          // GUARD 2: not reached
-		nil,                             // outboxRepo
+		&htActiveAccountChecker{},         // GUARD 0: always active
+		nil,                               // adminAuditLogger
+		&htUnverifiedChecker{},            // GUARD 2: not reached
+		nil,                               // outboxRepo
 	)
 	svc.SetCanonicalAuthority(&financeApp.FinanceService{})
 	svc.SetWithdrawalFeeProvider(&htFixedFee{})
@@ -540,9 +541,6 @@ func (h *htActiveAccountChecker) GetStatus(ctx context.Context, userID uuid.UUID
 type htUnverifiedChecker struct{}
 
 func (h *htUnverifiedChecker) IsUserVerifiedTx(ctx context.Context, tx db.Tx, sellerID uuid.UUID) (bool, error) {
-	return false, nil
-}
-func (h *htUnverifiedChecker) IsReviewedBankAccountTx(ctx context.Context, tx db.Tx, sellerID, bankAccountID uuid.UUID) (bool, error) {
 	return false, nil
 }
 

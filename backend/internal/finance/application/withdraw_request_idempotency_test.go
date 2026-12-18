@@ -48,7 +48,7 @@ func (t *requestWithdrawalIdempotencyTx) QueryRow(ctx context.Context, sql strin
 			t.accountNumber,
 			t.accountHolderName,
 			true,
-			"active",
+			"approved",
 			(*time.Time)(nil),
 			now,
 			now,
@@ -69,16 +69,17 @@ func (t *requestWithdrawalIdempotencyTx) Exec(ctx context.Context, sql string, a
 		t.createdWithdrawal = &repository.Withdrawal{
 			ID:                    args[0].(uuid.UUID),
 			SellerID:              args[1].(uuid.UUID),
+			BankAccountID:         args[2].(uuid.UUID),
 			SellerUsername:        "seller",
 			SellerFarmName:        "farm",
-			Amount:                args[2].(int64),
-			FeeAmount:             args[3].(int64),
-			Status:                args[4].(repository.WithdrawalStatus),
-			IdempotencyKey:        args[5].(string),
-			BankNameSnapshot:      args[6].(string),
-			BankCodeSnapshot:      args[7].(string),
-			AccountNumberSnapshot: args[8].(string),
-			AccountHolderSnapshot: args[9].(string),
+			Amount:                args[3].(int64),
+			FeeAmount:             args[4].(int64),
+			Status:                args[5].(repository.WithdrawalStatus),
+			IdempotencyKey:        args[6].(string),
+			BankNameSnapshot:      args[7].(string),
+			BankCodeSnapshot:      args[8].(string),
+			AccountNumberSnapshot: args[9].(string),
+			AccountHolderSnapshot: args[10].(string),
 			CreatedAt:             now.Unix(),
 			UpdatedAt:             now.Unix(),
 		}
@@ -171,7 +172,6 @@ func buildIdempotencyService(tx *requestWithdrawalIdempotencyTx) *WithdrawServic
 	}
 	svc := &WithdrawService{
 		db:                   mockedDB,
-		ledgerRepo:           repository.NewLedgerRepository(),
 		withdrawRepo:         repository.NewWithdrawRepository(),
 		bankAccountRepo:      bankaccountrepo.NewBankAccountRepository(),
 		roleChecker:          &mockRoleChecker{},
@@ -180,7 +180,6 @@ func buildIdempotencyService(tx *requestWithdrawalIdempotencyTx) *WithdrawServic
 		adminAuditLogger:     &mockAdminAuditLogger{},
 		verificationService: bankReviewChecker{
 			verified: true,
-			reviewed: true,
 		},
 		outboxRepo: nil,
 	}

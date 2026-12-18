@@ -171,7 +171,7 @@ func (w *wrappedHandler) CreateBankAccount(c *gin.Context) {
 		writeJSON(c, http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	writeJSON(c, http.StatusCreated, toBankAccountResponse(created))
+	writeJSON(c, http.StatusCreated, toBankAccountResponse(created, sellerID))
 }
 
 func (w *wrappedHandler) ListBankAccounts(c *gin.Context) {
@@ -191,7 +191,7 @@ func (w *wrappedHandler) ListBankAccounts(c *gin.Context) {
 	}
 	resp := make([]BankAccountResponse, 0, len(accounts))
 	for _, a := range accounts {
-		r := toBankAccountResponse(a)
+		r := toBankAccountResponse(a, sellerID)
 		resp = append(resp, r)
 	}
 	writeJSON(c, http.StatusOK, resp)
@@ -216,7 +216,7 @@ func (w *wrappedHandler) GetBankAccount(c *gin.Context) {
 		writeJSON(c, http.StatusNotFound, gin.H{"error": "Bank account not found"})
 		return
 	}
-	writeJSON(c, http.StatusOK, toBankAccountResponse(account))
+	writeJSON(c, http.StatusOK, toBankAccountResponse(account, sellerID))
 }
 
 func (w *wrappedHandler) SetDefaultBankAccount(c *gin.Context) {
@@ -276,7 +276,7 @@ func newFixture() (sellerID uuid.UUID, accountID uuid.UUID, ba *bankaccountEntit
 		AccountNumber:     "1234567890",
 		AccountHolderName: "Budi Santoso",
 		IsDefault:         true,
-		Status:            bankaccountEntity.StatusActive,
+		Status:            bankaccountEntity.StatusPendingReview,
 	}
 	return
 }
@@ -537,4 +537,83 @@ func TestCreateBankAccount_MissingRequiredFields(t *testing.T) {
 	r.ServeHTTP(w, req)
 
 	assert.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+// ============================================================================
+// Tests: can_set_primary capability projection
+// ============================================================================
+
+func TestToBankAccountResponse_CanSetPrimaryCapability(t *testing.T) {
+	ownerID := uuid.New()
+	otherUserID := uuid.New()
+
+	account := func(isDefault bool, status bankaccountEntity.Status, userID uuid.UUID) *bankaccountEntity.BankAccount {
+		return &bankaccountEntity.BankAccount{
+			ID:                uuid.New(),
+			UserID:            userID,
+			BankName:          "BCA",
+			BankCode:          "BCA",
+			AccountNumber:     "1234567890",
+			AccountHolderName: "Budi",
+			IsDefault:         isDefault,
+			Status:            status,
+		}
+	}
+
+	cases := []struct {
+		name    string
+		account *bankaccountEntity.BankAccount
+		actorID uuid.UUID
+		want    bool
+	}{
+		{
+			name:    "owned pending non-default can set primary",
+			account: account(false, bankaccountEntity.StatusPendingReview, ownerID),
+			actorID: ownerID,
+			want:    true,
+		},
+		{
+			name:    "owned approved non-default can set primary",
+			account: account(false, bankaccountEntity.StatusApproved, ownerID),
+			actorID: ownerID,
+			want:    true,
+		},
+		{
+			name:    "owned rejected non-default can set primary",
+			account: account(false, bankaccountEntity.StatusRejected, ownerID),
+			actorID: ownerID,
+			want:    true,
+		},
+		{
+			name:    "already default cannot set primary",
+			account: account(true, bankaccountEntity.StatusApproved, ownerID),
+			actorID: ownerID,
+			want:    false,
+		},
+		{
+			name:    "deleted cannot set primary",
+			account: account(false, bankaccountEntity.StatusDeleted, ownerID),
+			actorID: ownerID,
+			want:    false,
+		},
+		{
+			name:    "other user's account cannot set primary",
+			account: account(false, bankaccountEntity.StatusApproved, otherUserID),
+			actorID: ownerID,
+			want:    false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := toBankAccountResponse(tc.account, tc.actorID)
+			assert.Equal(t, tc.want, resp.CanSetPrimary)
+		})
+	}
+
+	// The wire key is the explicit contract consumed by mobile.
+	resp := toBankAccountResponse(account(false, bankaccountEntity.StatusPendingReview, ownerID), ownerID)
+	wire, err := json.Marshal(resp)
+	assert.NoError(t, err)
+	assert.Contains(t, string(wire), `"can_set_primary":true`)
 }

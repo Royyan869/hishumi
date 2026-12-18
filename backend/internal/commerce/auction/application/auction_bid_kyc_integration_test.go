@@ -65,8 +65,8 @@ func seedBidKYCVerificationStatus(
 ) {
 	t.Helper()
 	_, err := database.Pool().Exec(ctx, `
-		INSERT INTO user_verifications (user_id, status)
-		VALUES ($1, $2)
+		INSERT INTO user_verifications (user_id, status, full_name)
+		VALUES ($1, $2, 'Test KYC User')
 		ON CONFLICT (user_id) DO UPDATE SET status = EXCLUDED.status, updated_at = NOW()
 	`, userID, status)
 	require.NoError(t, err)
@@ -151,10 +151,10 @@ func TestBidKYCGate_RealDB_SharedAccumulationAcrossForSaleAndAuction(t *testing.
 	sellerID := seedBidKYCUser(t, ctx, database)
 
 	type seededRefund struct {
-		decision         string
-		gateway          string
-		final, product  int64
-		shipping        int64
+		decision       string
+		gateway        string
+		final, product int64
+		shipping       int64
 	}
 	type seededOrder struct {
 		sourceType string

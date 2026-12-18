@@ -4,7 +4,7 @@ import 'package:hishumi/core/core.dart';
 import 'package:hishumi/shared/shared.dart';
 import 'package:hishumi/domains/user/profile/presentation/widgets/bank_account_card_widget.dart';
 import 'package:hishumi/domains/user/profile/presentation/widgets/bank_account_empty_state_widget.dart';
-import 'package:hishumi/domains/user/profile/presentation/widgets/add_edit_bank_account_dialog.dart';
+import 'package:hishumi/domains/user/profile/presentation/widgets/add_bank_account_dialog.dart';
 import 'package:hishumi/domains/user/profile/domain/entities/bank_account_entity.dart';
 import 'package:hishumi/domains/user/profile/domain/repositories/i_bank_account_repository.dart';
 import 'package:hishumi/domains/user/profile/presentation/providers/bank_account_provider.dart';
@@ -100,9 +100,7 @@ class _BankAccountScreenState extends ConsumerState<BankAccountScreen> {
                   ...bankAccounts.map(
                     (account) => BankAccountCardWidget(
                       account: account,
-                      onEdit: () => _editAccount(account, userId),
-                      onDelete: () =>
-                          _deleteAccount(account, bankAccounts.length),
+                      onDelete: () => _deleteAccount(account),
                       onSetPrimary: () => _setPrimaryAccount(account, userId),
                     ),
                   ),
@@ -147,22 +145,14 @@ class _BankAccountScreenState extends ConsumerState<BankAccountScreen> {
     );
   }
 
-  void _showAddAccountDialog(
-    String userId, [
-    BankAccountEntity? account,
-  ]) async {
-    await AddEditBankAccountDialog.show(
-      context,
-      userId: userId,
-      account: account,
-    );
+  Future<void> _showAddAccountDialog(String userId) async {
+    final added = await AddBankAccountDialog.show(context, userId: userId);
+    if (added == true && mounted) {
+      ref.invalidate(bankAccountsStreamProvider(userId));
+    }
   }
 
-  void _editAccount(BankAccountEntity account, String userId) {
-    _showAddAccountDialog(userId, account);
-  }
-
-  void _deleteAccount(BankAccountEntity account, int totalAccounts) async {
+  void _deleteAccount(BankAccountEntity account) async {
     final l10n = context.l10n;
     // Show confirmation dialog
     final confirmed = await AppDialog.confirm(
@@ -184,6 +174,10 @@ class _BankAccountScreenState extends ConsumerState<BankAccountScreen> {
 
     if (result.isSuccess) {
       AppSnackBar.showSuccess(context, l10n.bankDeletedSuccess);
+      final authState = ref.read(authControllerProvider);
+      if (authState is AuthStateAuthenticated) {
+        ref.invalidate(bankAccountsStreamProvider(authState.user.id));
+      }
     } else {
       final failure =
           bankAccountFailureFromCode(result.errorCode) ??
@@ -206,6 +200,7 @@ class _BankAccountScreenState extends ConsumerState<BankAccountScreen> {
 
     if (result.isSuccess) {
       AppSnackBar.showSuccess(context, l10n.bankPrimaryUpdated);
+      ref.invalidate(bankAccountsStreamProvider(userId));
     } else {
       final failure =
           bankAccountFailureFromCode(result.errorCode) ??

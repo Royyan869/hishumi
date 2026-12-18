@@ -21,6 +21,9 @@ vi.mock('@/hooks/useUserVerifications', () => ({
   useUserVerifications: useUserVerificationsMock,
   useVerificationDetail: useVerificationDetailMock,
   useVerificationActions: useVerificationActionsMock,
+  usePendingBankAccounts: () => ({
+    items: [], loading: false, error: null, total: 0, totalPages: 0, refetch: vi.fn(),
+  }),
 }))
 
 vi.mock('@/hooks/useAppeals', () => ({
@@ -77,7 +80,8 @@ beforeEach(() => {
   useVerificationActionsMock.mockReturnValue({
     approve: vi.fn(), reject: vi.fn(), requestResubmission: vi.fn(),
     suspend: vi.fn(), revoke: vi.fn(), investigate: vi.fn(), restore: vi.fn(),
-    markBankReviewed: vi.fn(), loading: false, error: null, clearError: vi.fn(),
+    approveBank: vi.fn(), rejectBank: vi.fn(),
+    loading: false, error: null, clearError: vi.fn(),
   })
   useAppealsListMock.mockReturnValue({
     appeals: [], loading: false, error: null, page: 1, setPage: vi.fn(),

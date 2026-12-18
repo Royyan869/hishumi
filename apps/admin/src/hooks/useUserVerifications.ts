@@ -9,9 +9,15 @@ import {
   revokeVerification,
   investigateVerification,
   restoreVerification,
-  markBankAccountReviewed,
+  listPendingBankAccounts,
+  approveBankAccount,
+  rejectBankAccount,
 } from '@/lib/api'
-import type { UserVerificationListItem, UserVerificationDetail } from '@/types'
+import type {
+  UserVerificationListItem,
+  UserVerificationDetail,
+  PendingBankAccountItem,
+} from '@/types'
 
 export function useUserVerifications(status?: string) {
   const [items, setItems] = useState<UserVerificationListItem[]>([])
@@ -79,6 +85,45 @@ export function useVerificationDetail(userId: string | null) {
   }, [userId, fetchDetail])
 
   return { detail, loading, error }
+}
+
+export function usePendingBankAccounts(initialPage = 1, pageSize = 20) {
+  const [items, setItems] = useState<PendingBankAccountItem[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<Error | null>(null)
+  const [page, setPage] = useState(Math.max(1, initialPage))
+  const [total, setTotal] = useState(0)
+  const [totalPages, setTotalPages] = useState(0)
+
+  const fetchList = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const resp = await listPendingBankAccounts(page, pageSize)
+      setItems(resp.items)
+      setTotal(resp.count)
+      setTotalPages(resp.total_pages)
+      // A mutation may remove the last row on the active page. Move back to
+      // the nearest non-empty page from the backend response; page 1 is the
+      // terminal fallback so this can never loop.
+      if (resp.items.length === 0 && page > 1) {
+        const targetPage = Math.max(1, Math.min(page - 1, resp.total_pages))
+        if (targetPage !== page) {
+          setPage(targetPage)
+        }
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err : new Error('Failed to load pending bank accounts'))
+    } finally {
+      setLoading(false)
+    }
+  }, [page, pageSize])
+
+  useEffect(() => {
+    fetchList()
+  }, [fetchList])
+
+  return { items, loading, error, page, setPage, pageSize, total, totalPages, refetch: fetchList }
 }
 
 export function useVerificationActions() {
@@ -185,19 +230,46 @@ export function useVerificationActions() {
     }
   }
 
-  const markBankReviewed = async (userId: string, bankAccountId: string): Promise<boolean> => {
+  const approveBank = async (userId: string, bankAccountId: string): Promise<boolean> => {
     setLoading(true)
     setError(null)
     try {
-      await markBankAccountReviewed(userId, bankAccountId)
+      await approveBankAccount(userId, bankAccountId)
       return true
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to mark bank account as reviewed')
+      setError(err instanceof Error ? err.message : 'Failed to approve bank account')
       return false
     } finally {
       setLoading(false)
     }
   }
 
-  return { approve, reject, requestResubmission, suspend, revoke, investigate, restore, markBankReviewed, loading, error, clearError }
+  const rejectBank = async (userId: string, bankAccountId: string, reason?: string): Promise<boolean> => {
+    setLoading(true)
+    setError(null)
+    try {
+      await rejectBankAccount(userId, bankAccountId, reason)
+      return true
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to reject bank account')
+      return false
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  return {
+    approve,
+    reject,
+    requestResubmission,
+    suspend,
+    revoke,
+    investigate,
+    restore,
+    approveBank,
+    rejectBank,
+    loading,
+    error,
+    clearError,
+  }
 }

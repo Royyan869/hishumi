@@ -42,7 +42,7 @@ const _mixedMoneyConsumers = <String>[
 
 /// Non-monetary numeric inputs that must keep their primitive digit filter.
 const _nonMoneyDigitFields = <String>[
-  'lib/domains/user/profile/presentation/widgets/add_edit_bank_account_dialog.dart',
+  'lib/domains/user/profile/presentation/widgets/add_bank_account_dialog.dart',
   'lib/domains/user/profile/presentation/widgets/phone_verification/otp_input_field.dart',
 ];
 

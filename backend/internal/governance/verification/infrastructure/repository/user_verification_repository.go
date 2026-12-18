@@ -21,44 +21,6 @@ func NewUserVerificationRepository() *UserVerificationRepository {
 	return &UserVerificationRepository{}
 }
 
-// scanReviewedBankAccountIDs extracts a []uuid.UUID from a raw interface value
-// returned by pgx when scanning a UUID[] column. pgx/v5 returns UUID[] columns
-// as []interface{} where each element is a [16]byte. We normalise that here so
-// the rest of the codebase always works with []uuid.UUID.
-func scanReviewedBankAccountIDs(raw interface{}) []uuid.UUID {
-	if raw == nil {
-		return []uuid.UUID{}
-	}
-	switch v := raw.(type) {
-	case []uuid.UUID:
-		return v
-	case []interface{}:
-		ids := make([]uuid.UUID, 0, len(v))
-		for _, elem := range v {
-			switch e := elem.(type) {
-			case uuid.UUID:
-				ids = append(ids, e)
-			case [16]byte:
-				ids = append(ids, uuid.UUID(e))
-			case string:
-				if id, err := uuid.Parse(e); err == nil {
-					ids = append(ids, id)
-				}
-			}
-		}
-		return ids
-	case []string:
-		ids := make([]uuid.UUID, 0, len(v))
-		for _, s := range v {
-			if id, err := uuid.Parse(s); err == nil {
-				ids = append(ids, id)
-			}
-		}
-		return ids
-	}
-	return []uuid.UUID{}
-}
-
 // GetByUserID retrieves a verification record by user ID.
 // Returns nil if not found (treat as not_submitted).
 func (r *UserVerificationRepository) GetByUserID(
@@ -70,16 +32,15 @@ func (r *UserVerificationRepository) GetByUserID(
 	var submittedAt, reviewedAt *time.Time
 	var reason *string
 	var reviewedBy *uuid.UUID
-	var reviewedBankRaw interface{}
 
 	err := tx.QueryRow(ctx, `
-		SELECT id, user_id, status, submitted_at, reviewed_at, reviewed_by,
-		       reason, reviewed_bank_account_ids, created_at, updated_at
+		SELECT id, user_id, status, full_name, submitted_at, reviewed_at, reviewed_by,
+		       reason, created_at, updated_at
 		FROM user_verifications
 		WHERE user_id = $1
 	`, UserID).Scan(
-		&v.ID, &v.UserID, &v.Status, &submittedAt, &reviewedAt, &reviewedBy,
-		&reason, &reviewedBankRaw, &v.CreatedAt, &v.UpdatedAt,
+		&v.ID, &v.UserID, &v.Status, &v.FullName, &submittedAt, &reviewedAt, &reviewedBy,
+		&reason, &v.CreatedAt, &v.UpdatedAt,
 	)
 
 	if err != nil {
@@ -93,7 +54,6 @@ func (r *UserVerificationRepository) GetByUserID(
 	v.ReviewedAt = reviewedAt
 	v.ReviewedBy = reviewedBy
 	v.Reason = reason
-	v.ReviewedBankAccountIDs = scanReviewedBankAccountIDs(reviewedBankRaw)
 
 	return &v, nil
 }
@@ -109,17 +69,16 @@ func (r *UserVerificationRepository) GetForUpdate(
 	var submittedAt, reviewedAt *time.Time
 	var reason *string
 	var reviewedBy *uuid.UUID
-	var reviewedBankRaw interface{}
 
 	err := tx.QueryRow(ctx, `
-		SELECT id, user_id, status, submitted_at, reviewed_at, reviewed_by,
-		       reason, reviewed_bank_account_ids, created_at, updated_at
+		SELECT id, user_id, status, full_name, submitted_at, reviewed_at, reviewed_by,
+		       reason, created_at, updated_at
 		FROM user_verifications
 		WHERE user_id = $1
 		FOR UPDATE
 	`, UserID).Scan(
-		&v.ID, &v.UserID, &v.Status, &submittedAt, &reviewedAt, &reviewedBy,
-		&reason, &reviewedBankRaw, &v.CreatedAt, &v.UpdatedAt,
+		&v.ID, &v.UserID, &v.Status, &v.FullName, &submittedAt, &reviewedAt, &reviewedBy,
+		&reason, &v.CreatedAt, &v.UpdatedAt,
 	)
 
 	if err != nil {
@@ -133,7 +92,6 @@ func (r *UserVerificationRepository) GetForUpdate(
 	v.ReviewedAt = reviewedAt
 	v.ReviewedBy = reviewedBy
 	v.Reason = reason
-	v.ReviewedBankAccountIDs = scanReviewedBankAccountIDs(reviewedBankRaw)
 
 	return &v, nil
 }
@@ -145,18 +103,14 @@ func (r *UserVerificationRepository) Create(
 	tx db.Tx,
 	v *entity.UserVerification,
 ) error {
-	ids := v.ReviewedBankAccountIDs
-	if ids == nil {
-		ids = []uuid.UUID{}
-	}
 	_, err := tx.Exec(ctx, `
 		INSERT INTO user_verifications (
-			id, user_id, status, submitted_at, reviewed_at, reviewed_by,
-			reason, reviewed_bank_account_ids, created_at, updated_at
+			id, user_id, status, full_name, submitted_at, reviewed_at, reviewed_by,
+			reason, created_at, updated_at
 		)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-	`, v.ID, v.UserID, v.Status, v.SubmittedAt, v.ReviewedAt, v.ReviewedBy,
-		v.Reason, ids, v.CreatedAt, v.UpdatedAt)
+	`, v.ID, v.UserID, v.Status, v.FullName, v.SubmittedAt, v.ReviewedAt, v.ReviewedBy,
+		v.Reason, v.CreatedAt, v.UpdatedAt)
 
 	if err != nil {
 		return fmt.Errorf("verification: create failed: %w", err)
@@ -164,29 +118,25 @@ func (r *UserVerificationRepository) Create(
 	return nil
 }
 
-// Update updates an existing verification record including reviewed_bank_account_ids.
+// Update updates an existing verification record.
 // Use GetForUpdate before calling to prevent race conditions.
 func (r *UserVerificationRepository) Update(
 	ctx context.Context,
 	tx db.Tx,
 	v *entity.UserVerification,
 ) error {
-	ids := v.ReviewedBankAccountIDs
-	if ids == nil {
-		ids = []uuid.UUID{}
-	}
 	result, err := tx.Exec(ctx, `
 		UPDATE user_verifications
 		SET status = $1,
-		    submitted_at = $2,
-		    reviewed_at = $3,
-		    reviewed_by = $4,
-		    reason = $5,
-		    reviewed_bank_account_ids = $6,
+		    full_name = $2,
+		    submitted_at = $3,
+		    reviewed_at = $4,
+		    reviewed_by = $5,
+		    reason = $6,
 		    updated_at = $7
 		WHERE id = $8
-	`, v.Status, v.SubmittedAt, v.ReviewedAt, v.ReviewedBy,
-		v.Reason, ids, v.UpdatedAt, v.ID)
+	`, v.Status, v.FullName, v.SubmittedAt, v.ReviewedAt, v.ReviewedBy,
+		v.Reason, v.UpdatedAt, v.ID)
 
 	if err != nil {
 		return fmt.Errorf("verification: update failed: %w", err)
@@ -208,11 +158,14 @@ type PendingVerificationRow struct {
 
 // VerificationIdentityRow carries the canonical verification lifecycle row
 // plus the user's public username and farm/store name for admin display.
+// HasVerification is false when the users row exists but no
+// user_verifications lifecycle row exists yet (canonical not_submitted).
 type VerificationIdentityRow struct {
 	entity.UserVerification
-	Username  *string
-	StoreName *string
-	NIKLast4  *string
+	HasVerification bool
+	Username        *string
+	StoreName       *string
+	NIKLast4        *string
 }
 
 func (r *UserVerificationRepository) ListPendingWithUsername(
@@ -220,9 +173,8 @@ func (r *UserVerificationRepository) ListPendingWithUsername(
 	tx db.Tx,
 ) ([]PendingVerificationRow, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT sv.id, sv.user_id, sv.status, sv.submitted_at, sv.reviewed_at,
-		       sv.reviewed_by, sv.reason, sv.reviewed_bank_account_ids,
-		       sv.created_at, sv.updated_at,
+		SELECT sv.id, sv.user_id, sv.status, sv.full_name, sv.submitted_at, sv.reviewed_at,
+		       sv.reviewed_by, sv.reason, sv.created_at, sv.updated_at,
 		       up.username, sp.store_name
 		FROM user_verifications sv
 		LEFT JOIN user_profiles up ON up.user_id = sv.user_id
@@ -241,12 +193,11 @@ func (r *UserVerificationRepository) ListPendingWithUsername(
 		var submittedAt, reviewedAt *time.Time
 		var reason *string
 		var reviewedBy *uuid.UUID
-		var reviewedBankRaw interface{}
 		var username, farmName *string
 
 		if err := rows.Scan(
-			&v.ID, &v.UserID, &v.Status, &submittedAt, &reviewedAt,
-			&reviewedBy, &reason, &reviewedBankRaw, &v.CreatedAt, &v.UpdatedAt,
+			&v.ID, &v.UserID, &v.Status, &v.FullName, &submittedAt, &reviewedAt,
+			&reviewedBy, &reason, &v.CreatedAt, &v.UpdatedAt,
 			&username, &farmName,
 		); err != nil {
 			return nil, fmt.Errorf("verification: scan pending row failed: %w", err)
@@ -256,7 +207,6 @@ func (r *UserVerificationRepository) ListPendingWithUsername(
 		v.ReviewedAt = reviewedAt
 		v.ReviewedBy = reviewedBy
 		v.Reason = reason
-		v.ReviewedBankAccountIDs = scanReviewedBankAccountIDs(reviewedBankRaw)
 
 		result = append(result, PendingVerificationRow{
 			UserVerification: v,
@@ -278,9 +228,8 @@ func (r *UserVerificationRepository) ListByStatusWithUsername(
 	limit, offset int,
 ) ([]PendingVerificationRow, error) {
 	query := `
-		SELECT sv.id, sv.user_id, sv.status, sv.submitted_at, sv.reviewed_at,
-		       sv.reviewed_by, sv.reason, sv.reviewed_bank_account_ids,
-		       sv.created_at, sv.updated_at,
+		SELECT sv.id, sv.user_id, sv.status, sv.full_name, sv.submitted_at, sv.reviewed_at,
+		       sv.reviewed_by, sv.reason, sv.created_at, sv.updated_at,
 		       up.username, sp.store_name
 		FROM user_verifications sv
 		LEFT JOIN user_profiles up ON up.user_id = sv.user_id
@@ -309,12 +258,11 @@ func (r *UserVerificationRepository) ListByStatusWithUsername(
 		var submittedAt, reviewedAt *time.Time
 		var reason *string
 		var reviewedBy *uuid.UUID
-		var reviewedBankRaw interface{}
 		var username, farmName *string
 
 		if err := rows.Scan(
-			&v.ID, &v.UserID, &v.Status, &submittedAt, &reviewedAt,
-			&reviewedBy, &reason, &reviewedBankRaw, &v.CreatedAt, &v.UpdatedAt,
+			&v.ID, &v.UserID, &v.Status, &v.FullName, &submittedAt, &reviewedAt,
+			&reviewedBy, &reason, &v.CreatedAt, &v.UpdatedAt,
 			&username, &farmName,
 		); err != nil {
 			return nil, fmt.Errorf("verification: scan row with username failed: %w", err)
@@ -324,7 +272,6 @@ func (r *UserVerificationRepository) ListByStatusWithUsername(
 		v.ReviewedAt = reviewedAt
 		v.ReviewedBy = reviewedBy
 		v.Reason = reason
-		v.ReviewedBankAccountIDs = scanReviewedBankAccountIDs(reviewedBankRaw)
 
 		result = append(result, PendingVerificationRow{
 			UserVerification: v,
@@ -358,25 +305,26 @@ func (r *UserVerificationRepository) GetByUserIDWithUsername(
 	tx db.Tx,
 	UserID uuid.UUID,
 ) (*VerificationIdentityRow, error) {
-	var v entity.UserVerification
-	var submittedAt, reviewedAt *time.Time
-	var reason *string
+	var svID, svUserID *uuid.UUID
+	var status, fullName *string
+	var submittedAt, reviewedAt, createdAt, updatedAt *time.Time
+	var reason, username, farmName, nikLast4 *string
 	var reviewedBy *uuid.UUID
-	var reviewedBankRaw interface{}
-	var username, farmName, nikLast4 *string
 
 	err := tx.QueryRow(ctx, `
-		SELECT sv.id, sv.user_id, sv.status, sv.submitted_at, sv.reviewed_at,
-		       sv.reviewed_by, sv.reason, sv.reviewed_bank_account_ids,
+		SELECT sv.id, sv.user_id, sv.status::text, sv.full_name,
+		       sv.submitted_at, sv.reviewed_at, sv.reviewed_by, sv.reason,
 		       sv.created_at, sv.updated_at,
 		       up.username, sp.store_name, sv.national_id_last4
-		FROM user_verifications sv
-		LEFT JOIN user_profiles up ON up.user_id = sv.user_id
-		LEFT JOIN seller_profiles sp ON sp.user_id = sv.user_id
-		WHERE sv.user_id = $1
+		FROM users u
+		LEFT JOIN user_verifications sv ON sv.user_id = u.id
+		LEFT JOIN user_profiles up ON up.user_id = u.id
+		LEFT JOIN seller_profiles sp ON sp.user_id = u.id
+		WHERE u.id = $1
 	`, UserID).Scan(
-		&v.ID, &v.UserID, &v.Status, &submittedAt, &reviewedAt,
-		&reviewedBy, &reason, &reviewedBankRaw, &v.CreatedAt, &v.UpdatedAt,
+		&svID, &svUserID, &status, &fullName,
+		&submittedAt, &reviewedAt, &reviewedBy, &reason,
+		&createdAt, &updatedAt,
 		&username, &farmName, &nikLast4,
 	)
 
@@ -387,18 +335,36 @@ func (r *UserVerificationRepository) GetByUserIDWithUsername(
 		return nil, fmt.Errorf("verification: get by user with username failed: %w", err)
 	}
 
-	v.SubmittedAt = submittedAt
-	v.ReviewedAt = reviewedAt
-	v.ReviewedBy = reviewedBy
-	v.Reason = reason
-	v.ReviewedBankAccountIDs = scanReviewedBankAccountIDs(reviewedBankRaw)
-
-	return &VerificationIdentityRow{
-		UserVerification: v,
-		Username:         username,
-		StoreName:        farmName,
-		NIKLast4:         nikLast4,
-	}, nil
+	row := &VerificationIdentityRow{
+		Username:  username,
+		StoreName: farmName,
+		NIKLast4:  nikLast4,
+	}
+	if svID != nil {
+		row.HasVerification = true
+		row.UserVerification.ID = *svID
+		row.UserVerification.UserID = UserID
+		if svUserID != nil {
+			row.UserVerification.UserID = *svUserID
+		}
+		if status != nil {
+			row.UserVerification.Status = entity.Status(*status)
+		}
+		if fullName != nil {
+			row.UserVerification.FullName = *fullName
+		}
+		row.UserVerification.SubmittedAt = submittedAt
+		row.UserVerification.ReviewedAt = reviewedAt
+		row.UserVerification.ReviewedBy = reviewedBy
+		row.UserVerification.Reason = reason
+		if createdAt != nil {
+			row.UserVerification.CreatedAt = *createdAt
+		}
+		if updatedAt != nil {
+			row.UserVerification.UpdatedAt = *updatedAt
+		}
+	}
+	return row, nil
 }
 
 func (r *UserVerificationRepository) ListByStatus(
@@ -407,8 +373,8 @@ func (r *UserVerificationRepository) ListByStatus(
 	status entity.Status,
 ) ([]*entity.UserVerification, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT id, user_id, status, submitted_at, reviewed_at, reviewed_by,
-		       reason, reviewed_bank_account_ids, created_at, updated_at
+		SELECT id, user_id, status, full_name, submitted_at, reviewed_at, reviewed_by,
+		       reason, created_at, updated_at
 		FROM user_verifications
 		WHERE status = $1
 		ORDER BY created_at DESC
@@ -438,11 +404,10 @@ func (r *UserVerificationRepository) scanRow(rows pgx.Rows) (*entity.UserVerific
 	var submittedAt, reviewedAt *time.Time
 	var reason *string
 	var reviewedBy *uuid.UUID
-	var reviewedBankRaw interface{}
 
 	err := rows.Scan(
-		&v.ID, &v.UserID, &v.Status, &submittedAt, &reviewedAt, &reviewedBy,
-		&reason, &reviewedBankRaw, &v.CreatedAt, &v.UpdatedAt,
+		&v.ID, &v.UserID, &v.Status, &v.FullName, &submittedAt, &reviewedAt, &reviewedBy,
+		&reason, &v.CreatedAt, &v.UpdatedAt,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("verification: scan row failed: %w", err)
@@ -452,7 +417,6 @@ func (r *UserVerificationRepository) scanRow(rows pgx.Rows) (*entity.UserVerific
 	v.ReviewedAt = reviewedAt
 	v.ReviewedBy = reviewedBy
 	v.Reason = reason
-	v.ReviewedBankAccountIDs = scanReviewedBankAccountIDs(reviewedBankRaw)
 
 	return &v, nil
 }
@@ -484,9 +448,9 @@ func (r *UserVerificationRepository) GetNIKStateTx(
 	}, nil
 }
 
-// SetPendingNIKTx stores the encrypted NIK and deterministic fingerprint while
-// the row is in pending_review. The status guard makes the write impossible
-// after approval, so evidence cannot be replaced by a late submission.
+// SetPendingNIKTx stores encrypted NIK and deterministic fingerprint while the
+// row is pending_review. The status guard makes the write impossible after
+// approval, so NIK evidence cannot be replaced by a late submission.
 func (r *UserVerificationRepository) SetPendingNIKTx(
 	ctx context.Context,
 	tx db.Tx,

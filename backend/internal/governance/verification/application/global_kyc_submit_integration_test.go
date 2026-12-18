@@ -34,7 +34,7 @@ func TestSubmitKYCDocuments_PersistsEncryptedNIKAndEvidence(t *testing.T) {
 	nik := "1234567890123456"
 	ktp := "kyc/" + userID.String() + "/identity_ktp/ktp.jpg"
 	selfie := "kyc/" + userID.String() + "/identity_selfie/selfie.jpg"
-	if err := svc.SubmitKYCDocuments(ctx, userID, "Test Name", nik, ktp, selfie); err != nil {
+	if err := svc.SubmitKYCDocuments(ctx, userID, "  Test Name  ", nik, ktp, selfie); err != nil {
 		t.Fatalf("SubmitKYCDocuments: %v", err)
 	}
 
@@ -62,6 +62,27 @@ func TestSubmitKYCDocuments_PersistsEncryptedNIKAndEvidence(t *testing.T) {
 	}
 	if last4 == nil || *last4 != "3456" {
 		t.Fatalf("last4 = %#v, want 3456", last4)
+	}
+
+	var fullName string
+	if err := tdb.Pool().QueryRow(ctx, `
+		SELECT full_name FROM user_verifications WHERE user_id = $1
+	`, userID).Scan(&fullName); err != nil {
+		t.Fatalf("read canonical full_name: %v", err)
+	}
+	if fullName != "Test Name" {
+		t.Fatalf("full_name = %q, want %q", fullName, "Test Name")
+	}
+
+	var docLabelWithName int
+	if err := tdb.Pool().QueryRow(ctx, `
+		SELECT COUNT(*) FROM verification_documents
+		WHERE user_id = $1 AND document_name LIKE '%Test Name%'
+	`, userID).Scan(&docLabelWithName); err != nil {
+		t.Fatalf("check document labels: %v", err)
+	}
+	if docLabelWithName != 0 {
+		t.Fatalf("canonical full_name leaked into %d document labels", docLabelWithName)
 	}
 
 	var docCount int

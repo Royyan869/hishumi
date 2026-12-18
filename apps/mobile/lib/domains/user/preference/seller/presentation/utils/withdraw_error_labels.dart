@@ -21,8 +21,8 @@ String withdrawErrorMessage(AppLocalizations l10n, WithdrawError error) {
       return l10n.sellerWithdrawInsufficientBalance;
     case WithdrawErrorCode.notVerified:
       return l10n.sellerWithdrawNotVerified;
-    case WithdrawErrorCode.bankNotReviewed:
-      return l10n.sellerWithdrawBankNotReviewed;
+    case WithdrawErrorCode.bankNotApproved:
+      return l10n.sellerWithdrawBankNotApproved;
     case WithdrawErrorCode.bankMissing:
       return l10n.sellerWithdrawBankMissing;
     case WithdrawErrorCode.requestFailed:

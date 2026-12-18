@@ -34,14 +34,6 @@ type MockWithdrawService struct {
 	mock.Mock
 }
 
-func (m *MockWithdrawService) RequestWithdraw(ctx context.Context, withdrawID uuid.UUID, req application.RequestWithdrawRequest) (*application.RequestWithdrawResponse, error) {
-	args := m.Called(ctx, withdrawID, req)
-	if args.Get(0) == nil {
-		return nil, args.Error(1)
-	}
-	return args.Get(0).(*application.RequestWithdrawResponse), args.Error(1)
-}
-
 func (m *MockWithdrawService) ApproveWithdraw(ctx context.Context, adminID uuid.UUID, withdrawID uuid.UUID) error {
 	args := m.Called(ctx, adminID, withdrawID)
 	return args.Error(0)
@@ -136,7 +128,6 @@ func createHandler() *AdminPayoutHandler {
 
 	withdrawService := application.NewWithdrawService(
 		mockDB, // Transactor fake - service calls fail closed, handler must not panic
-		nil,    // ledgerRepo
 		nil,    // withdrawRepo
 		nil,    // bankAccountRepo
 		nil,    // roleChecker

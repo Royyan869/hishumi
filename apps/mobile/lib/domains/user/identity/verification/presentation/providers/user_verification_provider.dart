@@ -289,10 +289,7 @@ class UserVerificationNotifier extends Notifier<UserVerificationState> {
     // committed binding.
     final binding = ref.read(sessionBindingProvider);
     if (binding == null) {
-      state = state.withError(
-        'Session not ready',
-        code: 'SESSION_NOT_READY',
-      );
+      state = state.withError('Session not ready', code: 'SESSION_NOT_READY');
       return false;
     }
 
@@ -323,34 +320,6 @@ class UserVerificationNotifier extends Notifier<UserVerificationState> {
     // (pending_review), so the previous resolved value must be replaced.
     await loadStatus(force: true);
     return true;
-  }
-
-  /// Delete document (unsupported by the backend contract).
-  Future<bool> deleteDocument(String documentId) async {
-    state = UserVerificationState.loading(
-      status: state.status,
-      rejectionReason: state.rejectionReason,
-      documents: state.documents,
-    );
-    Result<void> result;
-    try {
-      final repository = ref.read(userVerificationRepositoryProvider);
-      result = await repository.deleteDocument(documentId);
-    } on UnsupportedError catch (e) {
-      state = state.withError(e.message?.toString() ?? e.toString());
-      return false;
-    }
-
-    return result.fold(
-      (error) {
-        state = state.withError(error);
-        return false;
-      },
-      (_) {
-        loadStatus(force: true);
-        return true;
-      },
-    );
   }
 
   /// Reset state (identity change safety / explicit teardown).
@@ -385,5 +354,8 @@ final userVerificationRepositoryProvider = Provider<UserVerificationRepository>(
 final userVerificationNotifierProvider =
     NotifierProvider<UserVerificationNotifier, UserVerificationState>(
       UserVerificationNotifier.new,
-      dependencies: [userVerificationRepositoryProvider, sessionBindingProvider],
+      dependencies: [
+        userVerificationRepositoryProvider,
+        sessionBindingProvider,
+      ],
     );

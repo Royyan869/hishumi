@@ -20,10 +20,27 @@ import (
 func insertWithdrawalFeeProbe(t *testing.T, tdb *testdb.TestDB, amount, fee int64) error {
 	t.Helper()
 	return tdb.WithTx(context.Background(), func(tx db.Tx) error {
-		_, err := tx.Exec(context.Background(), `
-			INSERT INTO withdrawals (id, seller_id, amount, fee_amount, status, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, 'REQUESTED', NOW(), NOW())
-		`, uuid.New(), uuid.New(), amount, fee)
+		ctx := context.Background()
+		sellerID := uuid.New()
+		bankAccountID := uuid.New()
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO users (id, firebase_uid, email)
+			VALUES ($1, $2, $3)
+		`, sellerID, "fb-"+sellerID.String(), sellerID.String()+"@fee-probe.test"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO bank_accounts (
+				id, user_id, bank_name, bank_code, account_number, account_holder_name,
+				is_default, status
+			) VALUES ($1, $2, 'Bank Central Asia', 'BCA', '1234567890', 'Test Seller', false, 'approved')
+		`, bankAccountID, sellerID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO withdrawals (id, seller_id, bank_account_id, amount, fee_amount, status, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, 'REQUESTED', NOW(), NOW())
+		`, uuid.New(), sellerID, bankAccountID, amount, fee)
 		return err
 	})
 }

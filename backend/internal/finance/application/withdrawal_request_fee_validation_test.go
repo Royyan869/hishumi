@@ -71,7 +71,7 @@ func buildCountingService(t *testing.T, fee int64) (*WithdrawService, uuid.UUID,
 				"1234567890",
 				"Penjual Satu",
 				true,
-				"active",
+				"approved",
 				(*time.Time)(nil),
 				now,
 				now,
@@ -92,7 +92,6 @@ func buildCountingService(t *testing.T, fee int64) (*WithdrawService, uuid.UUID,
 	authority := &captureWithdrawalAuthority{}
 	svc := &WithdrawService{
 		db:                   mockedDB,
-		ledgerRepo:           repository.NewLedgerRepository(),
 		withdrawRepo:         repository.NewWithdrawRepository(),
 		bankAccountRepo:      bankaccountrepo.NewBankAccountRepository(),
 		roleChecker:          &mockRoleChecker{},
@@ -101,7 +100,6 @@ func buildCountingService(t *testing.T, fee int64) (*WithdrawService, uuid.UUID,
 		adminAuditLogger:     &mockAdminAuditLogger{},
 		verificationService: bankReviewChecker{
 			verified: true,
-			reviewed: true,
 		},
 		outboxRepo: nil,
 	}
@@ -178,9 +176,9 @@ func TestRequestWithdrawal_ZeroFeeAcceptedNetEqualsGross(t *testing.T) {
 	require.Equal(t, int64(0), out.FeeAmount)
 	require.Equal(t, int64(10_000), out.TotalDebitAmount)
 	require.NotEmpty(t, ct.withdrawalFee, "row insert must carry the snapshot")
-	// INSERT column order: id, seller_id, amount, fee_amount, ...
-	require.Equal(t, int64(10_000), ct.withdrawalFee[2])
-	require.Equal(t, int64(0), ct.withdrawalFee[3])
+	// INSERT column order: id, seller_id, bank_account_id, amount, fee_amount, ...
+	require.Equal(t, int64(10_000), ct.withdrawalFee[3])
+	require.Equal(t, int64(0), ct.withdrawalFee[4])
 }
 
 // A config change applies to new withdrawals only: the earlier request keeps

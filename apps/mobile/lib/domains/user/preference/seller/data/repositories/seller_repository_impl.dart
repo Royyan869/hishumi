@@ -165,7 +165,8 @@ class SellerRepositoryImpl implements SellerRepository {
   }
 
   @override
-  Future<SellerSubscriptionPaymentMethods> getSubscriptionPaymentMethods() async {
+  Future<SellerSubscriptionPaymentMethods>
+  getSubscriptionPaymentMethods() async {
     final dto = await _remoteDatasource.getSubscriptionPaymentMethods();
     return SellerSubscriptionPaymentMethods(
       principalAmount: dto.principalAmount,
@@ -294,10 +295,10 @@ class SellerRepositoryImpl implements SellerRepository {
       if (errorStr.contains('verified')) {
         return _fail(WithdrawFailure.notVerified);
       }
-      if (errorStr.contains('ditinjau') ||
-          errorStr.contains('not reviewed') ||
-          errorStr.contains('bank_account_not_reviewed')) {
-        return _fail(WithdrawFailure.bankNotReviewed);
+      if (errorStr.contains('bank_account_not_approved') ||
+          errorStr.contains('not approved') ||
+          errorStr.contains('belum disetujui')) {
+        return _fail(WithdrawFailure.bankNotApproved);
       }
       if (errorStr.contains('bank')) {
         return _fail(WithdrawFailure.bankMissing);

@@ -18,6 +18,7 @@ import (
 	withdrawrepo "github.com/hishumi/backend/internal/finance/infrastructure/repository"
 	"github.com/hishumi/backend/internal/finance/worker"
 	"github.com/hishumi/backend/internal/middleware"
+	"github.com/hishumi/backend/internal/platform/masking"
 	"github.com/hishumi/backend/internal/platform/mediaresolve"
 	"github.com/hishumi/backend/internal/platform/response"
 	"github.com/hishumi/backend/pkg/db"
@@ -479,6 +480,11 @@ func (h *AdminPayoutHandler) ApproveWithdrawal(c *gin.Context) {
 	statusBefore := withdrawal.Status
 
 	if err := h.withdrawService.ApproveWithdraw(ctx, actorID, withdrawalID); err != nil {
+		var bankBlocked *application.ErrWithdrawalBankAccountNotApproved
+		if errors.As(err, &bankBlocked) {
+			response.Conflict(c, "Withdrawal cannot be approved: linked bank account is not approved for payout")
+			return
+		}
 		if strings.Contains(err.Error(), "cannot approve") {
 			h.log.Warn("Invalid status for approval",
 				zap.String("withdrawal_id", withdrawalID.String()),
@@ -1150,7 +1156,7 @@ func (h *AdminPayoutHandler) withdrawalToDetail(w *withdrawrepo.Withdrawal) With
 		Status:                string(w.Status),
 		BankNameSnapshot:      w.BankNameSnapshot,
 		BankCodeSnapshot:      w.BankCodeSnapshot,
-		AccountNumberSnapshot: w.AccountNumberSnapshot,
+		AccountNumberSnapshot: masking.MaskAccountNumber(w.AccountNumberSnapshot),
 		AccountHolderSnapshot: w.AccountHolderSnapshot,
 		ExternalReferenceID:   w.ExternalReferenceID,
 		GatewayReferenceID:    w.ExternalReferenceID, // ExternalReferenceID is the gateway ref

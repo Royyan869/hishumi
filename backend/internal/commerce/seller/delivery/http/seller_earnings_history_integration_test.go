@@ -93,7 +93,7 @@ func TestGetEarningsHistory_LedgerDerivedPerOrder(t *testing.T) {
 		if err := financeSvc.RecordOrderRelease(ctx, tx, refunded.ID, sellerID, 50_000, 2_000, 48_000); err != nil {
 			return err
 		}
-	// PARKED ledger mechanics (SELLER EARNINGS FINALITY forbids post-release
+		// PARKED ledger mechanics (SELLER EARNINGS FINALITY forbids post-release
 		// refunds in production): exercises the AfterRelease=true booking shape
 		// directly to pin the read model, not a supported production scenario.
 		_, err := financeSvc.RecordRefundReversal(ctx, tx, financeapp.RecordRefundReversalInput{
@@ -122,10 +122,26 @@ func TestGetEarningsHistory_LedgerDerivedPerOrder(t *testing.T) {
 		return err
 	}))
 	require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO users (id, firebase_uid, email)
+			VALUES ($1, $2, $3)
+			ON CONFLICT (id) DO NOTHING
+		`, sellerID, "fb-"+sellerID.String(), sellerID.String()+"@earnings-history.test"); err != nil {
+			return err
+		}
+		bankAccountID := uuid.New()
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO bank_accounts (
+				id, user_id, bank_name, bank_code, account_number, account_holder_name,
+				is_default, status
+			) VALUES ($1, $2, 'Bank Central Asia', 'BCA', '1234567890', 'Test Seller', false, 'approved')
+		`, bankAccountID, sellerID); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `
-			INSERT INTO withdrawals (id, seller_id, amount, fee_amount, status, created_at, updated_at)
-			VALUES ($1, $2, 50000, 5000, 'SETTLED', NOW(), NOW())
-		`, uuid.New(), sellerID)
+			INSERT INTO withdrawals (id, seller_id, bank_account_id, amount, fee_amount, status, created_at, updated_at)
+			VALUES ($1, $2, $3, 50000, 5000, 'SETTLED', NOW(), NOW())
+		`, uuid.New(), sellerID, bankAccountID)
 		return err
 	}))
 

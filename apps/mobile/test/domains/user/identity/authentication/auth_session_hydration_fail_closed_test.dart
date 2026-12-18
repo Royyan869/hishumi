@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:firebase_auth/firebase_auth.dart' hide AuthProvider;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -490,6 +492,11 @@ class _MockUserApiDatasource extends UserApiDatasource {
   @override
   Future<Result<UserApiResponse>> getCurrentUserForBoot() async =>
       currentUserResult;
+
+  @override
+  Future<Result<UserApiResponse>> getCurrentUserWithAccessToken(
+    String accessToken,
+  ) async => currentUserResult;
 }
 
 class _MockAuthApiDatasource extends AuthApiDatasource {
@@ -528,8 +535,18 @@ class _MockUserSyncService extends UserSyncService {
       );
 
   Result<SyncUserResult> syncResult = Result.error('backend failure');
+  int syncUserCalls = 0;
+  int localeBaselineCalls = 0;
+  Completer<void>? syncStarted;
+  Completer<Result<SyncUserResult>>? syncCompleter;
 
   Result<AuthUser>? currentUserOverride;
+
+  @override
+  Future<Result<LocaleBaseline>> getLocaleBaseline() async {
+    localeBaselineCalls++;
+    return Result.error('locale baseline disabled');
+  }
 
   @override
   Future<Result<SyncUserResult>> syncUser({
@@ -541,6 +558,11 @@ class _MockUserSyncService extends UserSyncService {
     required int ticketGeneration,
     String? termsAcceptedVersion,
   }) async {
+    syncUserCalls++;
+    final started = syncStarted;
+    if (started != null && !started.isCompleted) started.complete();
+    final completer = syncCompleter;
+    if (completer != null) return completer.future;
     return syncResult;
   }
 
@@ -554,6 +576,8 @@ class _MockUserSyncService extends UserSyncService {
 
 class _FailingAuthRepository extends Fake implements IAuthRepository {
   Result<AuthUser> completeProfileResult = Result.error('backend failure');
+  Completer<void>? completeProfileStarted;
+  Completer<Result<AuthUser>>? completeProfileCompleter;
 
   @override
   Future<Result<FirebasePrincipal>> signInWithEmail({
@@ -619,6 +643,10 @@ class _FailingAuthRepository extends Fake implements IAuthRepository {
     required CredentialGate credentialGate,
     required int ticketGeneration,
   }) async {
+    final started = completeProfileStarted;
+    if (started != null && !started.isCompleted) started.complete();
+    final completer = completeProfileCompleter;
+    if (completer != null) return completer.future;
     return completeProfileResult;
   }
 
@@ -1203,6 +1231,281 @@ void main() {
       // state without its binding remains.
       expect(controller.state, isA<AuthStateUnauthenticated>());
       expect(container.read(sessionBindingProvider), isNull);
+    },
+  );
+
+  test(
+    'stale complete-profile mismatch cannot overwrite newer authenticated '
+    'session B state',
+    () async {
+      final repo = _FailingAuthRepository();
+      final controller = _TestAuthController(
+        firebaseUser: _MockFirebaseUser(idToken: 'firebase-token'),
+      );
+      final container = _container(
+        controller: controller,
+        authRepository: repo,
+        userSyncService: _MockUserSyncService(),
+        logger: _NoopLoggerService(),
+        analyticsRepository: _NoopAnalyticsRepository(),
+        localStorageService: _RecordingLocalStorageService(),
+      );
+      addTearDown(container.dispose);
+      container.read(authControllerProvider.notifier);
+      controller.state = const AuthState.requiresProfileCompletion(
+        userId: 'session-user-1',
+        email: 'seller@example.com',
+      );
+      final started = Completer<void>();
+      final completion = Completer<Result<AuthUser>>();
+      repo
+        ..completeProfileStarted = started
+        ..completeProfileCompleter = completion;
+
+      final outcomeFuture = controller.completeProfile(username: 'seller-two');
+      await started.future.timeout(const Duration(seconds: 5));
+
+      // Newer transition B commits a real authenticated session.
+      final ticketB = controller.beginTransition();
+      controller.state = AuthState.authenticated(
+        _authUser(id: 'user-B'),
+        emailVerified: true,
+      );
+      expect(controller.commitTransition(ticketB, userId: 'user-B'), isTrue);
+      final bindingB = container.read(sessionBindingProvider);
+      expect(bindingB?.userId, 'user-B');
+      expect(bindingB?.generation, ticketB.generation);
+
+      var stateChangesAfterB = 0;
+      final sub = container.listen<AuthState>(
+        authControllerProvider,
+        (_, _) => stateChangesAfterB++,
+      );
+      addTearDown(sub.close);
+
+      completion.complete(
+        Result.error(
+          'Backend session user mismatch',
+          code: 'SESSION_USER_MISMATCH',
+          statusCode: 409,
+        ),
+      );
+      final outcome = await outcomeFuture;
+
+      expect(outcome.success, isFalse);
+      expect(controller.state, isA<AuthStateAuthenticated>());
+      expect((controller.state as AuthStateAuthenticated).user.id, 'user-B');
+      expect(container.read(sessionBindingProvider), bindingB);
+      expect(stateChangesAfterB, 0);
+    },
+  );
+
+  test(
+    'stale complete-profile success for same user cannot publish session or '
+    'hydration after ticket becomes stale',
+    () async {
+      final repo = _FailingAuthRepository();
+      final controller = _TestAuthController(
+        firebaseUser: _MockFirebaseUser(idToken: 'firebase-token'),
+      );
+      final container = _container(
+        controller: controller,
+        authRepository: repo,
+        userSyncService: _MockUserSyncService(),
+        logger: _NoopLoggerService(),
+        analyticsRepository: _NoopAnalyticsRepository(),
+        localStorageService: _RecordingLocalStorageService(),
+      );
+      addTearDown(container.dispose);
+      container.read(authControllerProvider.notifier);
+      controller.state = const AuthState.requiresProfileCompletion(
+        userId: 'user-1',
+        email: 'seller@example.com',
+      );
+      final started = Completer<void>();
+      final completion = Completer<Result<AuthUser>>();
+      repo
+        ..completeProfileStarted = started
+        ..completeProfileCompleter = completion;
+
+      final outcomeFuture = controller.completeProfile(username: 'seller-two');
+      await started.future.timeout(const Duration(seconds: 5));
+
+      // Newer transition B commits the same user ID with a new generation.
+      final ticketB = controller.beginTransition();
+      final stateB = AuthState.authenticated(
+        _authUser(id: 'user-1'),
+        emailVerified: true,
+      );
+      controller.state = stateB;
+      expect(controller.commitTransition(ticketB, userId: 'user-1'), isTrue);
+      final bindingB = container.read(sessionBindingProvider);
+      final generationB =
+          container.read(sessionAuthorityProvider).generation;
+      expect(bindingB?.generation, generationB);
+
+      var stateChangesAfterB = 0;
+      final sub = container.listen<AuthState>(
+        authControllerProvider,
+        (_, _) => stateChangesAfterB++,
+      );
+      addTearDown(sub.close);
+
+      completion.complete(Result.success(_authUser(id: 'user-1')));
+      final outcome = await outcomeFuture;
+
+      expect(outcome.success, isFalse);
+      expect(identical(controller.state, stateB), isTrue);
+      expect(container.read(sessionBindingProvider), bindingB);
+      expect(
+        container.read(sessionAuthorityProvider).generation,
+        generationB,
+      );
+      expect(stateChangesAfterB, 0);
+    },
+  );
+
+  test(
+    'stale complete-profile refresh-class error does not trigger '
+    'refreshAuthState or change newer in-flight transition',
+    () async {
+      final repo = _FailingAuthRepository();
+      final sync = _MockUserSyncService();
+      final controller = _TestAuthController(
+        firebaseUser: _MockFirebaseUser(idToken: 'firebase-token'),
+      );
+      final container = _container(
+        controller: controller,
+        authRepository: repo,
+        userSyncService: sync,
+        logger: _NoopLoggerService(),
+        analyticsRepository: _NoopAnalyticsRepository(),
+        localStorageService: _RecordingLocalStorageService(),
+      );
+      addTearDown(container.dispose);
+      container.read(authControllerProvider.notifier);
+      controller.state = const AuthState.requiresProfileCompletion(
+        userId: 'session-user-1',
+        email: 'seller@example.com',
+      );
+      final started = Completer<void>();
+      final completion = Completer<Result<AuthUser>>();
+      repo
+        ..completeProfileStarted = started
+        ..completeProfileCompleter = completion;
+
+      final outcomeFuture = controller.completeProfile(username: 'seller-two');
+      await started.future.timeout(const Duration(seconds: 5));
+
+      final ticketB = controller.beginTransition();
+      final authority = container.read(sessionAuthorityProvider);
+      expect(authority.generation, ticketB.generation);
+      expect(authority.phase, SessionTransitionPhase.transitioning);
+
+      completion.complete(
+        Result.error(
+          'Profile is already completed',
+          code: 'PROFILE_ALREADY_COMPLETED',
+          statusCode: 409,
+        ),
+      );
+      final outcome = await outcomeFuture;
+
+      expect(outcome.success, isFalse);
+      expect(sync.syncUserCalls, 0);
+      expect(controller.state, isA<AuthStateRequiresProfileCompletion>());
+      final after = container.read(sessionAuthorityProvider);
+      expect(after.generation, ticketB.generation);
+      expect(after.phase, SessionTransitionPhase.transitioning);
+      expect(after.committedUserId, isNull);
+    },
+  );
+
+  test(
+    'stale complete-profile refresh continuation cannot use transition B '
+    'result or schedule locale for B',
+    () async {
+      final repo = _FailingAuthRepository()
+        ..completeProfileResult = Result.error(
+          'Profile is already completed',
+          code: 'PROFILE_ALREADY_COMPLETED',
+          statusCode: 409,
+        );
+      final sync = _MockUserSyncService()
+        ..syncStarted = Completer<void>()
+        ..syncCompleter = Completer<Result<SyncUserResult>>();
+      final controller = _TestAuthController(
+        firebaseUser: _MockFirebaseUser(idToken: 'firebase-token'),
+      );
+      final container = _container(
+        controller: controller,
+        authRepository: repo,
+        userSyncService: sync,
+        logger: _NoopLoggerService(),
+        analyticsRepository: _NoopAnalyticsRepository(),
+        localStorageService: _RecordingLocalStorageService(),
+      );
+      addTearDown(container.dispose);
+      container.read(authControllerProvider.notifier);
+      controller.state = const AuthState.requiresProfileCompletion(
+        userId: 'session-user-1',
+        email: 'seller@example.com',
+      );
+
+      final outcomeFuture = controller.completeProfile(username: 'seller-two');
+      await sync.syncStarted!.future.timeout(const Duration(seconds: 5));
+
+      // Transition B takes over while refresh A is still awaiting sync.
+      final ticketB = controller.beginTransition();
+      final stateB = AuthState.authenticated(
+        _authUser(id: 'user-B'),
+        emailVerified: true,
+      );
+      controller.state = stateB;
+      expect(controller.commitTransition(ticketB, userId: 'user-B'), isTrue);
+      final bindingB = container.read(sessionBindingProvider);
+      final generationB =
+          container.read(sessionAuthorityProvider).generation;
+      expect(bindingB?.userId, 'user-B');
+      expect(bindingB?.generation, generationB);
+
+      var stateChangesAfterB = 0;
+      final sub = container.listen<AuthState>(
+        authControllerProvider,
+        (_, _) => stateChangesAfterB++,
+      );
+      addTearDown(sub.close);
+
+      // Finishing refresh A with success would make the old continuation see
+      // B's committed binding as a successful refresh.
+      sync.syncCompleter!.complete(
+        Result.success(
+          SyncUserResult(
+            user: _authUser(id: 'user-B'),
+            userId: 'firebase-user-1',
+            email: 'firebase@example.com',
+            created: false,
+            profileComplete: true,
+            username: 'user-B',
+          ),
+        ),
+      );
+      final outcome = await outcomeFuture;
+
+      expect(outcome.success, isFalse);
+      expect(identical(controller.state, stateB), isTrue);
+      expect(container.read(sessionBindingProvider), bindingB);
+      expect(
+        container.read(sessionAuthorityProvider).generation,
+        generationB,
+      );
+      expect(
+        container.read(sessionAuthorityProvider).committedUserId,
+        'user-B',
+      );
+      expect(sync.localeBaselineCalls, 0);
+      expect(controller.debugPostAuthLocaleFuture(bindingB!), isNull);
+      expect(stateChangesAfterB, 0);
     },
   );
 }

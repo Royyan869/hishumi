@@ -97,9 +97,9 @@ func insertUserVerification(t *testing.T, ctx context.Context, tdb *testdb.TestD
 
 	_, err := tdb.Pool().Exec(ctx, `
 		INSERT INTO user_verifications (
-			id, user_id, status, created_at, updated_at
+			id, user_id, status, full_name, created_at, updated_at
 		)
-		VALUES ($1, $2, $3, NOW(), NOW())
+		VALUES ($1, $2, $3, 'Test KYC User', NOW(), NOW())
 	`, uuid.New(), sellerProfileID, status)
 	require.NoError(t, err)
 }

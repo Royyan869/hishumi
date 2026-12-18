@@ -15,14 +15,15 @@ import (
 )
 
 type guardTestRow struct {
-	status entity.Status
+	status   entity.Status
+	fullName string
 }
 
 func (r *guardTestRow) Scan(dest ...any) error {
 	*dest[0].(*uuid.UUID) = uuid.New()
 	*dest[1].(*uuid.UUID) = uuid.New()
 	*dest[2].(*entity.Status) = r.status
-	*dest[7].(*any) = []uuid.UUID{}
+	*dest[3].(*string) = r.fullName
 	return nil
 }
 
@@ -85,7 +86,7 @@ func newGuardService(db *guardTestDB, evidence bool, nik NIKApprovalGuard) *Veri
 }
 
 func TestApproveVerification_SelfApprovalForbiddenWithoutTx(t *testing.T) {
-	db := &guardTestDB{tx: &guardTestTx{row: &guardTestRow{status: entity.StatusPendingReview}}}
+	db := &guardTestDB{tx: &guardTestTx{row: &guardTestRow{status: entity.StatusPendingReview, fullName: "Seller Test"}}}
 	svc := newGuardService(db, true, &guardNIK{fingerprint: "fp", bound: true})
 	userID := uuid.New()
 
@@ -100,7 +101,7 @@ func TestApproveVerification_SelfApprovalForbiddenWithoutTx(t *testing.T) {
 }
 
 func TestApproveVerification_GuardsRequired(t *testing.T) {
-	db := &guardTestDB{tx: &guardTestTx{row: &guardTestRow{status: entity.StatusPendingReview}}}
+	db := &guardTestDB{tx: &guardTestTx{row: &guardTestRow{status: entity.StatusPendingReview, fullName: "Seller Test"}}}
 	svc := NewVerificationService(db, repository.NewUserVerificationRepository(), nil, nil, verificationAllowAllAuthorizer{})
 
 	err := svc.ApproveVerification(context.Background(), uuid.New(), uuid.New())
@@ -111,7 +112,7 @@ func TestApproveVerification_GuardsRequired(t *testing.T) {
 }
 
 func TestApproveVerification_EvidenceIncomplete(t *testing.T) {
-	db := &guardTestDB{tx: &guardTestTx{row: &guardTestRow{status: entity.StatusPendingReview}}}
+	db := &guardTestDB{tx: &guardTestTx{row: &guardTestRow{status: entity.StatusPendingReview, fullName: "Seller Test"}}}
 	nik := &guardNIK{fingerprint: "fp", bound: true}
 	svc := newGuardService(db, false, nik)
 
@@ -126,7 +127,7 @@ func TestApproveVerification_EvidenceIncomplete(t *testing.T) {
 }
 
 func TestApproveVerification_NIKRequired(t *testing.T) {
-	db := &guardTestDB{tx: &guardTestTx{row: &guardTestRow{status: entity.StatusPendingReview}}}
+	db := &guardTestDB{tx: &guardTestTx{row: &guardTestRow{status: entity.StatusPendingReview, fullName: "Seller Test"}}}
 	nik := &guardNIK{fingerprint: "", bound: true}
 	svc := newGuardService(db, true, nik)
 
@@ -138,7 +139,7 @@ func TestApproveVerification_NIKRequired(t *testing.T) {
 }
 
 func TestApproveVerification_DuplicateNIKRejected(t *testing.T) {
-	db := &guardTestDB{tx: &guardTestTx{row: &guardTestRow{status: entity.StatusPendingReview}}}
+	db := &guardTestDB{tx: &guardTestTx{row: &guardTestRow{status: entity.StatusPendingReview, fullName: "Seller Test"}}}
 	nik := &guardNIK{fingerprint: "fp", bound: false}
 	svc := newGuardService(db, true, nik)
 
@@ -156,7 +157,7 @@ func TestApproveVerification_DuplicateNIKRejected(t *testing.T) {
 }
 
 func TestApproveVerification_BindsNIKAndApproves(t *testing.T) {
-	db := &guardTestDB{tx: &guardTestTx{row: &guardTestRow{status: entity.StatusPendingReview}}}
+	db := &guardTestDB{tx: &guardTestTx{row: &guardTestRow{status: entity.StatusPendingReview, fullName: "Seller Test"}}}
 	nik := &guardNIK{fingerprint: "fp", bound: true}
 	svc := newGuardService(db, true, nik)
 

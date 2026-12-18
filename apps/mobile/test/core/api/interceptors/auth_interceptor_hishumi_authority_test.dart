@@ -9,6 +9,7 @@
 // - Completion boundary → restricted completion credential (skipAuth + Bearer restricted)
 // - Existing request behavior → headers, public, body, etc. not broken
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -21,6 +22,7 @@ class _CaptureAdapter implements HttpClientAdapter {
   RequestOptions? lastOptions;
   String? lastAuth;
   Map<String, dynamic>? lastHeaders;
+  int calls = 0;
 
   @override
   Future<ResponseBody> fetch(
@@ -28,6 +30,7 @@ class _CaptureAdapter implements HttpClientAdapter {
     Stream<Uint8List>? requestStream,
     Future<void>? cancelFuture,
   ) async {
+    calls++;
     lastOptions = options;
     lastAuth = options.headers['Authorization']?.toString();
     lastHeaders = Map<String, dynamic>.from(options.headers);
@@ -44,11 +47,27 @@ class _CaptureAdapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
+class _RecordingRefreshHandler implements AuthRefreshHandler {
+  int calls = 0;
+
+  @override
+  Future<void> handleUnauthorized(
+    DioException err,
+    ErrorInterceptorHandler handler,
+  ) async {
+    calls++;
+    handler.next(err);
+  }
+}
+
 void main() {
   group('HiShumi HTTP credential authority (Phase 3B)', () {
     setUp(() {
       AuthInterceptor.resetSessionExpiryGuard();
       AuthInterceptor.setSessionExpiredCallbackForTest(null);
+      AuthInterceptor.ownerValidator = null;
+    });
+    tearDown(() {
       AuthInterceptor.ownerValidator = null;
     });
 
@@ -353,6 +372,332 @@ void main() {
 
         expect(adapter.lastAuth, equals('Bearer hishumi-jwt'));
         expect(adapter.lastHeaders!['Idempotency-Key'], equals('idem-123'));
+      },
+    );
+  });
+
+  group('R1.3 dispatch-time owner revalidation (ARC-MOB-005)', () {
+    test('A. session changes during token read -> stale request rejected, '
+        'no B token dispatched', () async {
+      final adapter = _CaptureAdapter();
+      final dio = Dio()..httpClientAdapter = adapter;
+      final fetchStarted = Completer<void>();
+      final tokenCompleter = Completer<String?>();
+      final ownerA = Object();
+      final ownerB = Object();
+      Object currentOwner = ownerA;
+      AuthInterceptor.ownerValidator = (owner) =>
+          identical(owner, currentOwner);
+      final refreshHandler = _RecordingRefreshHandler();
+      final previousOwnedHandler = AuthInterceptor.ownedRefreshHandler;
+      AuthInterceptor.ownedRefreshHandler = refreshHandler;
+      addTearDown(() {
+        AuthInterceptor.ownedRefreshHandler = previousOwnedHandler;
+      });
+      var expirySignals = 0;
+      final restoreExpiry = AuthInterceptor.setSessionExpiredCallbackForTest(
+        () => expirySignals++,
+      );
+      addTearDown(restoreExpiry);
+      final observedHeaders = <String?>[];
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            observedHeaders.add(
+              options.headers['Authorization']?.toString(),
+            );
+            handler.next(options);
+          },
+        ),
+      );
+      dio.interceptors.add(
+        AuthInterceptor(
+          hishumiTokenFetcher: () {
+            if (!fetchStarted.isCompleted) fetchStarted.complete();
+            return tokenCompleter.future;
+          },
+        ),
+      );
+
+      final future = dio.get<dynamic>(
+        '/api/v1/users/me',
+        options: Options(
+          headers: {'Authorization': 'Bearer stale-or-caller-header'},
+          extra: {
+            RequestOwnershipKeys.owner: ownerA,
+            RequestOwnershipKeys.authMode: HishumiAuthMode.required,
+          },
+        ),
+      );
+      await fetchStarted.future.timeout(const Duration(seconds: 5));
+
+      expect(
+        observedHeaders,
+        ['Bearer stale-or-caller-header'],
+        reason: 'initial Authorization header must exist before AuthInterceptor',
+      );
+
+      // The active session changes while the token read is still pending.
+      currentOwner = ownerB;
+      tokenCompleter.complete('session-B-token');
+
+      Object? thrown;
+      try {
+        await future;
+      } catch (e) {
+        thrown = e;
+      }
+      expect(thrown, isA<DioException>());
+      final err = thrown as DioException;
+      expect(
+        err.requestOptions.headers.containsKey('Authorization'),
+        isFalse,
+        reason: 'pre-existing Authorization header must be removed',
+      );
+      expect(err.requestOptions.headers['Authorization'], isNull);
+      expect(
+        err.requestOptions.headers.values.join(' '),
+        isNot(contains('session-B-token')),
+        reason: 'B token must not be attached to the rejected request',
+      );
+      expect(adapter.calls, 0, reason: 'stale request must not dispatch');
+      expect(adapter.lastAuth, isNull);
+      expect(
+        err.requestOptions.extra[RequestOwnershipKeys.owner],
+        same(ownerA),
+        reason: 'original ownership must be preserved, not re-stamped',
+      );
+      expect(refreshHandler.calls, 0);
+      expect(expirySignals, 0, reason: 'newer session must not be signed out');
+    });
+
+    test('B. owner remains current -> original session token attached and '
+        'request proceeds', () async {
+      final adapter = _CaptureAdapter();
+      final dio = Dio()..httpClientAdapter = adapter;
+      final fetchStarted = Completer<void>();
+      final tokenCompleter = Completer<String?>();
+      final ownerA = Object();
+      AuthInterceptor.ownerValidator = (owner) => identical(owner, ownerA);
+      var expirySignals = 0;
+      final restoreExpiry = AuthInterceptor.setSessionExpiredCallbackForTest(
+        () => expirySignals++,
+      );
+      addTearDown(restoreExpiry);
+      dio.interceptors.add(
+        AuthInterceptor(
+          hishumiTokenFetcher: () {
+            if (!fetchStarted.isCompleted) fetchStarted.complete();
+            return tokenCompleter.future;
+          },
+        ),
+      );
+
+      final future = dio.get<dynamic>(
+        '/api/v1/users/me',
+        options: Options(
+          extra: {
+            RequestOwnershipKeys.owner: ownerA,
+            RequestOwnershipKeys.authMode: HishumiAuthMode.required,
+          },
+        ),
+      );
+      await fetchStarted.future.timeout(const Duration(seconds: 5));
+      tokenCompleter.complete('session-A-token');
+
+      final response = await future;
+      expect(response.statusCode, 200);
+      expect(adapter.calls, 1);
+      expect(adapter.lastAuth, 'Bearer session-A-token');
+      expect(
+        adapter.lastOptions!.extra[RequestOwnershipKeys.owner],
+        same(ownerA),
+      );
+      expect(expirySignals, 0);
+    });
+
+    test('C. owner changes during token read and token fetch fails -> '
+        'rejected, no stale dispatch, no newer session sign-out', () async {
+      final adapter = _CaptureAdapter();
+      final dio = Dio()..httpClientAdapter = adapter;
+      final fetchStarted = Completer<void>();
+      final tokenCompleter = Completer<String?>();
+      final ownerA = Object();
+      final ownerB = Object();
+      Object currentOwner = ownerA;
+      AuthInterceptor.ownerValidator = (owner) =>
+          identical(owner, currentOwner);
+      final refreshHandler = _RecordingRefreshHandler();
+      final previousOwnedHandler = AuthInterceptor.ownedRefreshHandler;
+      AuthInterceptor.ownedRefreshHandler = refreshHandler;
+      addTearDown(() {
+        AuthInterceptor.ownedRefreshHandler = previousOwnedHandler;
+      });
+      var expirySignals = 0;
+      final restoreExpiry = AuthInterceptor.setSessionExpiredCallbackForTest(
+        () => expirySignals++,
+      );
+      addTearDown(restoreExpiry);
+      dio.interceptors.add(
+        AuthInterceptor(
+          hishumiTokenFetcher: () {
+            if (!fetchStarted.isCompleted) fetchStarted.complete();
+            return tokenCompleter.future;
+          },
+        ),
+      );
+
+      final future = dio.get<dynamic>(
+        '/api/v1/users/me',
+        options: Options(
+          extra: {
+            RequestOwnershipKeys.owner: ownerA,
+            RequestOwnershipKeys.authMode: HishumiAuthMode.required,
+          },
+        ),
+      );
+      await fetchStarted.future.timeout(const Duration(seconds: 5));
+      currentOwner = ownerB;
+      tokenCompleter.completeError(Exception('token read failed'));
+
+      Object? thrown;
+      try {
+        await future;
+      } catch (e) {
+        thrown = e;
+      }
+      expect(thrown, isA<DioException>());
+      final err = thrown as DioException;
+      expect(adapter.calls, 0, reason: 'stale request must not dispatch');
+      expect(adapter.lastAuth, isNull);
+      expect(err.requestOptions.headers.containsKey('Authorization'), isFalse);
+      expect(
+        err.requestOptions.extra[RequestOwnershipKeys.owner],
+        same(ownerA),
+      );
+      expect(refreshHandler.calls, 0);
+      expect(expirySignals, 0, reason: 'newer session must not be signed out');
+    });
+
+    test('D1. owner-less required request remains fail-closed without '
+        'cross-session attach', () async {
+      final adapter = _CaptureAdapter();
+      final dio = Dio()..httpClientAdapter = adapter;
+      var fetchCalls = 0;
+      dio.interceptors.add(
+        AuthInterceptor(
+          hishumiTokenFetcher: () async {
+            fetchCalls++;
+            return 'session-B-token';
+          },
+        ),
+      );
+
+      final response = await dio.get<dynamic>(
+        '/api/v1/users/me',
+        options: Options(
+          headers: {'Authorization': 'Bearer caller-token'},
+          extra: {RequestOwnershipKeys.authMode: HishumiAuthMode.required},
+        ),
+      );
+      expect(response.statusCode, 200);
+      expect(fetchCalls, 0);
+      expect(adapter.calls, 1);
+      expect(adapter.lastAuth, isNull);
+      expect(
+        adapter.lastOptions!.extra[RequestOwnershipKeys.authMode],
+        HishumiAuthMode.required,
+      );
+      expect(
+        adapter.lastOptions!.extra.containsKey(RequestOwnershipKeys.owner),
+        isFalse,
+      );
+    });
+
+    test('D2. bootstrap behavior remains unchanged', () async {
+      final adapter = _CaptureAdapter();
+      final dio = Dio()..httpClientAdapter = adapter;
+      dio.interceptors.add(
+        AuthInterceptor(hishumiTokenFetcher: () async => 'boot-access'),
+      );
+
+      final response = await dio.get<dynamic>(
+        '/api/v1/users/me',
+        options: Options(
+          extra: {RequestOwnershipKeys.authMode: HishumiAuthMode.bootstrap},
+        ),
+      );
+      expect(response.statusCode, 200);
+      expect(adapter.calls, 1);
+      expect(adapter.lastAuth, 'Bearer boot-access');
+      expect(
+        adapter.lastOptions!.extra[RequestOwnershipKeys.authMode],
+        HishumiAuthMode.bootstrap,
+      );
+      expect(
+        adapter.lastOptions!.extra.containsKey(RequestOwnershipKeys.owner),
+        isFalse,
+      );
+    });
+
+    test('D3. skipAuth behavior remains unchanged', () async {
+      final adapter = _CaptureAdapter();
+      final dio = Dio()..httpClientAdapter = adapter;
+      var fetchCalls = 0;
+      dio.interceptors.add(
+        AuthInterceptor(
+          hishumiTokenFetcher: () async {
+            fetchCalls++;
+            return 'should-not-attach';
+          },
+        ),
+      );
+
+      final response = await dio.get<dynamic>(
+        '/api/v1/users/me',
+        options: Options(extra: {'skipAuth': true}),
+      );
+      expect(response.statusCode, 200);
+      expect(fetchCalls, 0);
+      expect(adapter.calls, 1);
+      expect(adapter.lastAuth, isNull);
+    });
+
+    test(
+      'D4. initially stale owner remains fail-closed without token read',
+      () async {
+        final adapter = _CaptureAdapter();
+        final dio = Dio()..httpClientAdapter = adapter;
+        final ownerA = Object();
+        final ownerB = Object();
+        AuthInterceptor.ownerValidator = (owner) => identical(owner, ownerB);
+        var fetchCalls = 0;
+        dio.interceptors.add(
+          AuthInterceptor(
+            hishumiTokenFetcher: () async {
+              fetchCalls++;
+              return 'session-B-token';
+            },
+          ),
+        );
+
+        final response = await dio.get<dynamic>(
+          '/api/v1/users/me',
+          options: Options(
+            extra: {
+              RequestOwnershipKeys.owner: ownerA,
+              RequestOwnershipKeys.authMode: HishumiAuthMode.required,
+            },
+          ),
+        );
+        expect(response.statusCode, 200);
+        expect(fetchCalls, 0);
+        expect(adapter.calls, 1);
+        expect(adapter.lastAuth, isNull);
+        expect(
+          adapter.lastOptions!.extra[RequestOwnershipKeys.owner],
+          same(ownerA),
+        );
       },
     );
   });

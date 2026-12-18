@@ -137,15 +137,4 @@ class UserVerificationRepository {
       return Result.error(ApiFailure.unknown.name);
     }
   }
-
-  /// Delete verification document
-  Future<Result<void>> deleteDocument(String documentId) async {
-    _logger.warning(
-      'Delete verification document is unsupported by backend contract',
-      extra: {'documentId': documentId},
-    );
-    throw UnsupportedError(
-      'Deleting verification documents is not supported by backend contract.',
-    );
-  }
 }

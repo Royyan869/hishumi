@@ -139,20 +139,50 @@ export async function restoreVerification(userId: string, reason?: string) {
 }
 
 /**
- * Mark a specific bank account as reviewed for payout without full re-KYC.
- * POST /api/v1/admin/user-verifications/:user_id/bank-accounts/:bank_account_id/mark-reviewed
- *
- * Use when a user adds a new bank account post-approval and an admin has
- * manually confirmed the account belongs to the same KYC-approved identity.
- * Idempotent: marking an already-reviewed account returns 200 with no side effects.
- * Requires: user has approved KYC; account is active and belongs to user.
+ * Pending bank-account review queue with canonical KYC legal name.
+ * GET /api/v1/admin/bank-accounts/pending
  */
-export async function markBankAccountReviewed(userId: string, bankAccountId: string) {
+export async function listPendingBankAccounts(page = 1, pageSize = 20) {
+  const query = new URLSearchParams({
+    page: String(page),
+    page_size: String(pageSize),
+  })
+  const resp = await api.get<{
+    data: {
+      items: import('@/types').PendingBankAccountItem[]
+      count: number
+      page: number
+      page_size: number
+      total_pages: number
+    }
+  }>(`/api/v1/admin/bank-accounts/pending?${query.toString()}`)
+  return resp.data
+}
+
+/**
+ * Approve a pending bank account after manual name comparison.
+ * POST /api/v1/admin/user-verifications/:user_id/bank-accounts/:bank_account_id/approve
+ */
+export async function approveBankAccount(userId: string, bankAccountId: string) {
   const resp = await api.post<{
-    data: { message: string; user_id: string; bank_account_id: string }
+    data: { message: string; bank_account_id: string; status: string }
   }>(
-    `/api/v1/admin/user-verifications/${userId}/bank-accounts/${bankAccountId}/mark-reviewed`,
+    `/api/v1/admin/user-verifications/${userId}/bank-accounts/${bankAccountId}/approve`,
     {}
+  )
+  return resp.data
+}
+
+/**
+ * Reject a pending bank account after manual name comparison.
+ * POST /api/v1/admin/user-verifications/:user_id/bank-accounts/:bank_account_id/reject
+ */
+export async function rejectBankAccount(userId: string, bankAccountId: string, reason?: string) {
+  const resp = await api.post<{
+    data: { message: string; bank_account_id: string; status: string }
+  }>(
+    `/api/v1/admin/user-verifications/${userId}/bank-accounts/${bankAccountId}/reject`,
+    reason ? { reason } : {}
   )
   return resp.data
 }

@@ -16,8 +16,15 @@ class _ScriptedCredentialStore implements ILocalStorageService {
   final List<String> starts = [];
   final List<String> ends = [];
   final Queue<Completer<Result<void>>> saveGates = Queue();
+  final Queue<Completer<Result<String?>>> readAccessGates = Queue();
+  final Queue<Completer<Result<String?>>> readRefreshGates = Queue();
+  String? accessToken;
+  String? refreshToken;
+  int readAccessStarts = 0;
+  int readRefreshStarts = 0;
   Result<void>? saveResult;
   Result<void>? clearResult;
+  Result<String?>? readAccessResult;
 
   /// When true, the save writes access then reports a refresh-write
   /// failure — a scripted partial write.
@@ -37,18 +44,51 @@ class _ScriptedCredentialStore implements ILocalStorageService {
     }
     if (saveGates.isNotEmpty) {
       final outcome = await saveGates.removeFirst().future;
+      if (outcome.isSuccess) {
+        this.accessToken = accessToken;
+        this.refreshToken = refreshToken;
+      }
       ends.add('save');
       return outcome;
     }
+    final result = saveResult ?? Result<void>.success(null);
+    if (result.isSuccess) {
+      this.accessToken = accessToken;
+      this.refreshToken = refreshToken;
+    }
     ends.add('save');
-    return saveResult ?? Result<void>.success(null);
+    return result;
   }
 
   @override
   Future<Result<void>> clearHiShumiCredential() async {
     starts.add('clear');
+    final result = clearResult ?? Result<void>.success(null);
+    if (result.isSuccess) {
+      accessToken = null;
+      refreshToken = null;
+    }
     ends.add('clear');
-    return clearResult ?? Result<void>.success(null);
+    return result;
+  }
+
+  @override
+  Future<Result<String?>> readHiShumiAccessToken() async {
+    readAccessStarts++;
+    if (readAccessGates.isNotEmpty) {
+      return readAccessGates.removeFirst().future;
+    }
+    if (readAccessResult != null) return readAccessResult!;
+    return Result.success(accessToken);
+  }
+
+  @override
+  Future<Result<String?>> readHiShumiRefreshToken() async {
+    readRefreshStarts++;
+    if (readRefreshGates.isNotEmpty) {
+      return readRefreshGates.removeFirst().future;
+    }
+    return Result.success(refreshToken);
   }
 
   @override
@@ -275,5 +315,126 @@ void main() {
       expect(result.isSuccess, isTrue);
       expect(store.starts, ['save']);
     });
+
+    test('8. readAccessToken returns ticket-scoped snapshot without mutation',
+        () async {
+      final store = _ScriptedCredentialStore()..accessToken = 'access-1';
+      final gate = CredentialGate(
+        storage: store,
+        currentGeneration: () => 1,
+      );
+
+      final result = await gate.readAccessToken(ticketGeneration: 1);
+
+      expect(result.isSuccess, isTrue);
+      expect(result.data, 'access-1');
+      expect(store.readAccessStarts, 1);
+      expect(store.starts, isEmpty);
+      expect(store.ends, isEmpty);
+    });
+
+    test('9. readAccessToken rejects when generation changes during read',
+        () async {
+      final store = _ScriptedCredentialStore()..accessToken = 'access-1';
+      var generation = 1;
+      final gate = CredentialGate(
+        storage: store,
+        currentGeneration: () => generation,
+      );
+      final readGate = Completer<Result<String?>>();
+      store.readAccessGates.add(readGate);
+
+      final future = gate.readAccessToken(ticketGeneration: 1);
+      await _pump();
+      expect(store.readAccessStarts, 1);
+
+      generation = 2;
+      readGate.complete(Result<String?>.success('access-1'));
+      final result = await future;
+
+      expect(result.isError, isTrue);
+      expect(result.errorCode, CredentialGate.staleTicketCode);
+      expect(result.data, isNull);
+      expect(store.starts, isEmpty);
+    });
+
+    test('10. readAccessToken rejects stale ticket before read and empty token',
+        () async {
+      final store = _ScriptedCredentialStore()..accessToken = 'access-1';
+      final staleGate = CredentialGate(
+        storage: store,
+        currentGeneration: () => 2,
+      );
+      final stale = await staleGate.readAccessToken(ticketGeneration: 1);
+      expect(stale.isError, isTrue);
+      expect(stale.errorCode, CredentialGate.staleTicketCode);
+      expect(store.readAccessStarts, 0);
+
+      store.accessToken = null;
+      final emptyGate = CredentialGate(
+        storage: store,
+        currentGeneration: () => 1,
+      );
+      final missing = await emptyGate.readAccessToken(ticketGeneration: 1);
+      expect(missing.isError, isTrue);
+      expect(missing.errorCode, 'MATERIAL_MISSING');
+      expect(store.readAccessStarts, 1);
+    });
+
+    test('11. readAccessToken serializes behind in-flight mutation', () async {
+      final store = _ScriptedCredentialStore();
+      final gate = CredentialGate(
+        storage: store,
+        currentGeneration: () => 1,
+      );
+      final releaseSave = Completer<Result<void>>();
+      store.saveGates.add(releaseSave);
+
+      final save = gate.saveCredentials(
+        ticketGeneration: 1,
+        accessToken: 'access-2',
+        refreshToken: 'refresh-2',
+      );
+      final read = gate.readAccessToken(ticketGeneration: 1);
+      await _pump();
+
+      expect(store.readAccessStarts, 0);
+      releaseSave.complete(Result<void>.success(null));
+      expect((await save).isSuccess, isTrue);
+      final snapshot = await read;
+      expect(snapshot.isSuccess, isTrue);
+      expect(snapshot.data, 'access-2');
+      expect(store.readAccessStarts, 1);
+    });
+
+    test(
+      '12. verifyMaterialPresent rejects generation change after deferred '
+      'storage reads',
+      () async {
+        final store = _ScriptedCredentialStore()
+          ..accessToken = 'access-1'
+          ..refreshToken = 'refresh-1';
+        var generation = 1;
+        final gate = CredentialGate(
+          storage: store,
+          currentGeneration: () => generation,
+        );
+        final refreshGate = Completer<Result<String?>>();
+        store.readRefreshGates.add(refreshGate);
+
+        final future = gate.verifyMaterialPresent(ticketGeneration: 1);
+        await _pump();
+        expect(store.readAccessStarts, 1);
+        expect(store.readRefreshStarts, 1);
+
+        generation = 2;
+        refreshGate.complete(Result<String?>.success('refresh-1'));
+        final result = await future;
+
+        expect(result.isError, isTrue);
+        expect(result.errorCode, CredentialGate.staleTicketCode);
+        expect(result.isSuccess, isFalse);
+      },
+    );
   });
 }

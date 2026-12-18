@@ -69,10 +69,10 @@ backend/
     rate/               token-bucket/rate helpers
     redis/              Redis client wrapper (JSON helpers, retry, health)
     testdb/             test DB harness (migrate-once, truncate, WithTx)
-  migrations/           000001_canonical_schema.up.sql (244485 B, baseline+seeds)
-                        000002_drop_legacy_kyc_booleans.up.sql (599 B)
-                        000003_terms_acceptance.up.sql (2468 B)
+  migrations/           000001_canonical_schema.up.sql (245422 B, baseline+seeds)
+                        000003_terms_acceptance.up.sql (2468 B, current head)
                         + README.md. Forward-only, no down migrations by design.
+                        Version 000002 retired (legacy columns absent from baseline).
   tests/                ~60 top-level integration/e2e/proof tests + load/ + idempotency/
   configs/              checked-in config samples (non-secret)
   Dockerfile, docker-entrypoint.sh, Makefile, README.md, .env.example
@@ -287,6 +287,6 @@ See §3.5 for mechanics. Full worker field list (`dependencies.go:323-374`): Pay
 - Entry/runtime: `cmd/core_server/main.go:59-214,421-450,592-644,684-985`; `cmd/core_server/routes_core.go:35-243`; `cmd/core_server/middleware.go:16,75`; `cmd/core_server/webhook_drop_middleware.go:137`; `cmd/core_server/payment_callback_health.go:123-283`; `cmd/core_server/payment_catalog_health.go:87-282`; `cmd/*/main.go` (11 binaries); `internal/serverboot/dependencies.go:220-390,429-488,595-640,3680-3869`; `internal/middleware/*.go` (24 files).
 - Domains: `internal/{commerce,core,discovery,finance,governance,identity,integration,interaction,monitoring,platform,presence,pricing,projection,realtime,social,worker}/`; `pkg/{database,db,decimal,firebase,midtrans,migration,money,rate,redis,testdb}/`; `backend/go.mod:1-111`.
 - API: `routes_core.go` full file (366 registrations, 35 groups); `identity/auth/delivery/http/auth_handler.go:150,840,1004,1170,1237-1350`; `identity/auth/application/token_service.go:49-287`; `platform/response/{response.go,error_mapper.go}`; `platform/s3presign/presign.go`.
-- Persistence: `pkg/db/{db,tx,config,retry,errors,nulls}.go`; `pkg/database/postgres.go`; `pkg/migration/executor.go`; `migrations/000001-000003*.up.sql`; `pkg/redis/redis.go`; `presence/{redis_repository,service}.go`.
+- Persistence: `pkg/db/{db,tx,config,retry,errors,nulls}.go`; `pkg/database/postgres.go`; `pkg/migration/executor.go`; `migrations/000001,000003*.up.sql`; `pkg/redis/redis.go`; `presence/{redis_repository,service}.go`.
 - Tests/config: `Makefile` targets; `README.md:178-196`; `tests/*.go` (~60 files); `pkg/testdb/testdb.go:87-322,692`; `internal/config/config.go`; `.env.example`; `Dockerfile`; `docker-entrypoint.sh`.
 - Commands run (read-only): `go version` (go1.25.5), `go list ./...` (package graph resolves), file/pattern counts via grep-style search. No tests executed, no migrations run, no config modified.

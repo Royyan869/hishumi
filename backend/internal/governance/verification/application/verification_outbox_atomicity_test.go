@@ -77,6 +77,8 @@ func (r *verificationMockRow) Scan(dest ...any) error {
 			*d.(*uuid.UUID) = uuid.New()
 		case 2: // status
 			*d.(*entity.Status) = entity.StatusPendingReview
+		case 3: // full_name
+			*d.(*string) = "Budi Santoso"
 		}
 		// Remaining fields stay zero-valued (nil pointers / zero times)
 	}

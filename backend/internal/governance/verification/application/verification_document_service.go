@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/hishumi/backend/internal/governance/verification/entity"
@@ -31,14 +32,22 @@ type NIKSubmitGuard interface {
 	IsNIKBoundToOtherUserTx(ctx context.Context, tx db.Tx, fingerprint string, userID uuid.UUID) (bool, error)
 }
 
+// ApprovedBankAccountResetter invalidates manual bank-account approvals when
+// the canonical KYC legal name changes. It must execute inside the caller's
+// transaction so name change and reset are atomic.
+type ApprovedBankAccountResetter interface {
+	ResetApprovedBankAccountsForUserTx(ctx context.Context, tx db.Tx, userID uuid.UUID) (int64, error)
+}
+
 type VerificationDocumentService struct {
 	db         Transactor
 	docRepo    *repository.VerificationDocumentRepository
 	userRepo   *repository.UserVerificationRepository
 	outboxRepo *outboxrepo.OutboxRepository
 
-	nikCipher *nikcrypto.Cipher
-	nikGuard  NIKSubmitGuard
+	nikCipher           *nikcrypto.Cipher
+	nikGuard            NIKSubmitGuard
+	bankAccountResetter ApprovedBankAccountResetter
 }
 
 // ErrKYCNotConfigured is returned when NIK protection keys are unavailable.
@@ -75,6 +84,12 @@ func NewVerificationDocumentService(
 func (s *VerificationDocumentService) SetNIKProtection(cipher *nikcrypto.Cipher, guard NIKSubmitGuard) {
 	s.nikCipher = cipher
 	s.nikGuard = guard
+}
+
+// SetApprovedBankAccountResetter wires the bank-account reset that runs in the
+// same transaction when a KYC resubmission changes the canonical legal name.
+func (s *VerificationDocumentService) SetApprovedBankAccountResetter(resetter ApprovedBankAccountResetter) {
+	s.bankAccountResetter = resetter
 }
 
 // SubmitKYCDocuments submits the canonical minimal KYC evidence set —
@@ -125,6 +140,13 @@ func (s *VerificationDocumentService) SubmitKYCDocuments(
 	if s.nikCipher == nil {
 		return &ErrKYCNotConfigured{}
 	}
+	fullName = strings.TrimSpace(fullName)
+	if fullName == "" {
+		return fmt.Errorf("verification: full_name required")
+	}
+	if utf8.RuneCountInString(fullName) > 100 {
+		return fmt.Errorf("verification: full_name exceeds 100 characters")
+	}
 	nik, err := nikcrypto.NormalizeNIK(nationalID)
 	if err != nil {
 		return &ErrInvalidNIK{}
@@ -152,7 +174,7 @@ func (s *VerificationDocumentService) SubmitKYCDocuments(
 
 		// Drive the user-level lifecycle BEFORE persisting documents so any
 		// invalid-transition error short-circuits without leaving orphan rows.
-		if err := s.driveUserLifecycleSubmitTx(ctx, tx, userID); err != nil {
+		if err := s.driveUserLifecycleSubmitTx(ctx, tx, userID, fullName); err != nil {
 			return err
 		}
 
@@ -163,11 +185,13 @@ func (s *VerificationDocumentService) SubmitKYCDocuments(
 		}
 
 		// Create KTP document (storage_key only; admin reads via presigned GET).
+		// Document names are evidence labels only; the legal name lives on the
+		// canonical user_verifications row.
 		ktpDoc := entity.NewVerificationDocument(
 			userID,
 			entity.DocumentTypeIdentityKTP,
 			ktpStorageKey,
-			fmt.Sprintf("KTP_%s", fullName),
+			"KTP",
 		)
 		if err := s.docRepo.Create(ctx, tx, ktpDoc); err != nil {
 			return fmt.Errorf("verification: create KTP document failed: %w", err)
@@ -178,7 +202,7 @@ func (s *VerificationDocumentService) SubmitKYCDocuments(
 			userID,
 			entity.DocumentTypeIdentitySelfie,
 			selfieStorageKey,
-			fmt.Sprintf("Selfie_%s", fullName),
+			"Selfie",
 		)
 		if err := s.docRepo.Create(ctx, tx, selfieDoc); err != nil {
 			return fmt.Errorf("verification: create selfie document failed: %w", err)
@@ -219,6 +243,7 @@ func (s *VerificationDocumentService) driveUserLifecycleSubmitTx(
 	ctx context.Context,
 	tx db.Tx,
 	userID uuid.UUID,
+	fullName string,
 ) error {
 	v, err := s.userRepo.GetForUpdate(ctx, tx, userID)
 	if err != nil {
@@ -227,6 +252,7 @@ func (s *VerificationDocumentService) driveUserLifecycleSubmitTx(
 
 	if v == nil {
 		v = entity.NewUserVerification(userID)
+		v.FullName = fullName
 		if err := v.Submit(); err != nil {
 			return err
 		}
@@ -234,11 +260,24 @@ func (s *VerificationDocumentService) driveUserLifecycleSubmitTx(
 			return err
 		}
 	} else {
+		// A changed canonical KTP legal name invalidates every manual
+		// bank-account approval. Reset in this same transaction so the name
+		// change and approval reset can never diverge.
+		nameChanged := strings.TrimSpace(v.FullName) != fullName
 		if err := v.Submit(); err != nil {
 			return err
 		}
+		if nameChanged && s.bankAccountResetter == nil {
+			return fmt.Errorf("verification: bank-account reset is not configured for KYC name change")
+		}
+		v.FullName = fullName
 		if err := s.userRepo.Update(ctx, tx, v); err != nil {
 			return err
+		}
+		if nameChanged {
+			if _, err := s.bankAccountResetter.ResetApprovedBankAccountsForUserTx(ctx, tx, userID); err != nil {
+				return fmt.Errorf("verification: reset approved bank accounts after KYC name change failed: %w", err)
+			}
 		}
 	}
 

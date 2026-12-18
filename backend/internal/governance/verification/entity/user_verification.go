@@ -53,17 +53,13 @@ type UserVerification struct {
 	ID          uuid.UUID
 	UserID      uuid.UUID
 	Status      Status
+	FullName    string // Canonical KTP legal name submitted with KYC.
 	SubmittedAt *time.Time
 	ReviewedAt  *time.Time
 	ReviewedBy  *uuid.UUID
 	Reason      *string
-	// ReviewedBankAccountIDs holds the IDs of bank accounts visible to the admin
-	// at the time of the most recent approval. Withdrawal is only permitted to
-	// accounts in this set (GUARD 5 in WithdrawService).
-	// Persisted in user_verifications.reviewed_bank_account_ids (migration 000208).
-	ReviewedBankAccountIDs []uuid.UUID
-	CreatedAt              time.Time
-	UpdatedAt              time.Time
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
 // NIKState is the persistence view of the NIK binding fields. Fingerprint and
@@ -105,12 +101,11 @@ func (e *MissingReasonError) Error() string {
 func NewUserVerification(UserID uuid.UUID) *UserVerification {
 	now := time.Now()
 	return &UserVerification{
-		ID:                     uuid.New(),
-		UserID:                 UserID,
-		Status:                 StatusNotSubmitted,
-		ReviewedBankAccountIDs: []uuid.UUID{},
-		CreatedAt:              now,
-		UpdatedAt:              now,
+		ID:        uuid.New(),
+		UserID:    UserID,
+		Status:    StatusNotSubmitted,
+		CreatedAt: now,
+		UpdatedAt: now,
 	}
 }
 
@@ -251,27 +246,4 @@ func (v *UserVerification) IsPendingReview() bool {
 
 func (v *UserVerification) IsRejected() bool {
 	return v.Status == StatusRejected
-}
-
-// HasReviewedBankAccount returns true when bankAccountID is in ReviewedBankAccountIDs.
-// Used by WithdrawService GUARD 5 to enforce that withdrawal only goes to bank accounts
-// reviewed during KYC approval.
-func (v *UserVerification) HasReviewedBankAccount(bankAccountID uuid.UUID) bool {
-	for _, id := range v.ReviewedBankAccountIDs {
-		if id == bankAccountID {
-			return true
-		}
-	}
-	return false
-}
-
-// AppendReviewedBankAccount idempotently appends bankAccountID to ReviewedBankAccountIDs.
-// No-op when the ID is already present. The caller is responsible for verifying that
-// the user is in approved status before calling this method.
-func (v *UserVerification) AppendReviewedBankAccount(bankAccountID uuid.UUID) {
-	if v.HasReviewedBankAccount(bankAccountID) {
-		return
-	}
-	v.ReviewedBankAccountIDs = append(v.ReviewedBankAccountIDs, bankAccountID)
-	v.UpdatedAt = time.Now()
 }

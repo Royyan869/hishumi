@@ -346,6 +346,62 @@ func (s *SellerHandlerTestSuite) TestConcurrentOnboarding_StrictMode() {
 	})
 }
 
+func (s *SellerHandlerTestSuite) TestOnboarding_DoesNotCreateUserVerificationsRow() {
+	userID := uuid.New()
+	ctx := context.Background()
+
+	err := s.db.WithTx(ctx, func(tx db.Tx) error {
+		now := time.Now()
+		user := &userEntity.User{
+			ID:              userID,
+			FirebaseUID:     strPtr("test-no-kyc-seed-" + userID.String()),
+			Email:           strPtr("no-kyc-seed-" + userID.String() + "@example.com"),
+			AccountStatus:   "active",
+			PhoneNumber:     strPtr("+628123456789"),
+			EmailVerifiedAt: &now,
+			CreatedAt:       now,
+			UpdatedAt:       now,
+		}
+		if err := s.userRepo.Create(ctx, tx, user); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO canonical_geographies (code, level, name, parent_code, postal_code)
+			VALUES
+				('32', 'province', 'Jawa Barat', NULL, NULL),
+				('3204', 'regency', 'Bandung', '32', NULL),
+				('320401', 'district', 'Coblong', '3204', NULL),
+				('3204011001', 'village', 'Dago', '320401', '40135')
+			ON CONFLICT (code) DO NOTHING
+		`); err != nil {
+			return err
+		}
+		return s.seedCompleteOnboardingFixture(ctx, tx, userID, "Seed Store")
+	})
+	require.NoError(s.T(), err)
+
+	body, err := json.Marshal(OnboardingRequest{StoreName: "Store Without KYC Seed"})
+	require.NoError(s.T(), err)
+	s.currentUserID = userID
+	w := s.performRequest("POST", "/api/v1/seller/onboarding", bytes.NewBuffer(body))
+	require.Equal(s.T(), 200, w.Code, "body: %s", w.Body.String())
+
+	var profileCount, kycCount int
+	err = s.db.WithTx(ctx, func(tx db.Tx) error {
+		if err := tx.QueryRow(ctx, `
+			SELECT COUNT(*) FROM seller_profiles WHERE user_id = $1
+		`, userID).Scan(&profileCount); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `
+			SELECT COUNT(*) FROM user_verifications WHERE user_id = $1
+		`, userID).Scan(&kycCount)
+	})
+	require.NoError(s.T(), err)
+	assert.Equal(s.T(), 1, profileCount, "seller onboarding must still create the seller profile")
+	assert.Equal(s.T(), 0, kycCount, "seller onboarding must not create a user_verifications row")
+}
+
 // Helper function
 func strPtr(s string) *string {
 	return &s

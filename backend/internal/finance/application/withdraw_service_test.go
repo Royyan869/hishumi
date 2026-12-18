@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/hishumi/backend/internal/audit"
+	bankaccountentity "github.com/hishumi/backend/internal/finance/bankaccount/entity"
 	bankaccountrepo "github.com/hishumi/backend/internal/finance/bankaccount/infrastructure/repository"
 	"github.com/hishumi/backend/internal/finance/infrastructure/repository"
 	verificationapp "github.com/hishumi/backend/internal/governance/verification/application"
@@ -169,7 +170,6 @@ func (m *mockDB) WithTx(ctx context.Context, fn func(tx db.Tx) error) error {
 }
 
 func setupTestService(mockedDb *mockDB) *WithdrawService {
-	ledgerRepo := repository.NewLedgerRepository()
 	withdrawRepo := repository.NewWithdrawRepository()
 	roleChecker := &mockRoleChecker{}
 	accountStatusChecker := &mockAccountStatusChecker{}
@@ -177,7 +177,6 @@ func setupTestService(mockedDb *mockDB) *WithdrawService {
 
 	svc := &WithdrawService{
 		db:                   mockedDb,
-		ledgerRepo:           ledgerRepo,
 		withdrawRepo:         withdrawRepo,
 		roleChecker:          roleChecker,
 		accountStatusChecker: accountStatusChecker,
@@ -243,6 +242,10 @@ func (r *extendedMockRow) Scan(dest ...any) error {
 		case *verificationentity.Status:
 			if s, ok := v.(string); ok {
 				*d = verificationentity.Status(s)
+			}
+		case *bankaccountentity.Status:
+			if s, ok := v.(string); ok {
+				*d = bankaccountentity.Status(s)
 			}
 		case *string:
 			if s, ok := v.(string); ok {
@@ -324,7 +327,6 @@ func buildServiceForAccountGateTest(
 
 	svc := &WithdrawService{
 		db:                   mockedDB,
-		ledgerRepo:           repository.NewLedgerRepository(),
 		withdrawRepo:         repository.NewWithdrawRepository(),
 		roleChecker:          &mockRoleChecker{},
 		accountStatusChecker: &mockAccountStatusChecker{ensureActiveErr: accountErr},
@@ -656,18 +658,13 @@ func (noopWithdrawalAuthority) RecordWithdrawalComplete(ctx context.Context, tx 
 
 type bankReviewChecker struct {
 	verified bool
-	reviewed bool
 }
 
 func (c bankReviewChecker) IsUserVerifiedTx(ctx context.Context, tx db.Tx, sellerID uuid.UUID) (bool, error) {
 	return c.verified, nil
 }
 
-func (c bankReviewChecker) IsReviewedBankAccountTx(ctx context.Context, tx db.Tx, sellerID, bankAccountID uuid.UUID) (bool, error) {
-	return c.reviewed, nil
-}
-
-func buildBankReviewService(t *testing.T, reviewed bool) (*WithdrawService, uuid.UUID) {
+func buildBankReviewService(t *testing.T, bankStatus bankaccountentity.Status) (*WithdrawService, uuid.UUID) {
 	t.Helper()
 
 	sellerID := uuid.New()
@@ -686,7 +683,7 @@ func buildBankReviewService(t *testing.T, reviewed bool) (*WithdrawService, uuid
 					"1234567890",
 					"Penjual Satu",
 					true,
-					"active",
+					string(bankStatus),
 					(*time.Time)(nil),
 					now,
 					now,
@@ -710,7 +707,6 @@ func buildBankReviewService(t *testing.T, reviewed bool) (*WithdrawService, uuid
 
 	svc := &WithdrawService{
 		db:                   mockedDB,
-		ledgerRepo:           repository.NewLedgerRepository(),
 		withdrawRepo:         repository.NewWithdrawRepository(),
 		bankAccountRepo:      bankaccountrepo.NewBankAccountRepository(),
 		roleChecker:          &mockRoleChecker{},
@@ -719,7 +715,6 @@ func buildBankReviewService(t *testing.T, reviewed bool) (*WithdrawService, uuid
 		adminAuditLogger:     &mockAdminAuditLogger{},
 		verificationService: bankReviewChecker{
 			verified: true,
-			reviewed: reviewed,
 		},
 		outboxRepo: nil,
 	}
@@ -757,7 +752,6 @@ func buildBankNoDefaultService(t *testing.T) (*WithdrawService, uuid.UUID) {
 
 	svc := &WithdrawService{
 		db:                   mockedDB,
-		ledgerRepo:           repository.NewLedgerRepository(),
 		withdrawRepo:         repository.NewWithdrawRepository(),
 		bankAccountRepo:      bankaccountrepo.NewBankAccountRepository(),
 		roleChecker:          &mockRoleChecker{},
@@ -766,7 +760,6 @@ func buildBankNoDefaultService(t *testing.T) (*WithdrawService, uuid.UUID) {
 		adminAuditLogger:     &mockAdminAuditLogger{},
 		verificationService: bankReviewChecker{
 			verified: true,
-			reviewed: true,
 		},
 		outboxRepo: nil,
 	}
@@ -775,24 +768,42 @@ func buildBankNoDefaultService(t *testing.T) (*WithdrawService, uuid.UUID) {
 	return svc, sellerID
 }
 
-func TestRequestWithdrawal_BankReviewGate_UnreviewedBank_Rejected(t *testing.T) {
-	svc, sellerID := buildBankReviewService(t, false)
+func TestRequestWithdrawal_BankReviewGate_PendingBank_Rejected(t *testing.T) {
+	svc, sellerID := buildBankReviewService(t, bankaccountentity.StatusPendingReview)
 
 	_, err := svc.RequestWithdrawal(context.Background(), CanonicalRequestWithdrawalInput{
 		SellerID: sellerID,
 		Amount:   100_000,
 	})
 	if err == nil {
-		t.Fatal("expected error for unreviewed bank account, got nil")
+		t.Fatal("expected error for pending bank account, got nil")
 	}
-	var notReviewed *ErrBankAccountNotReviewed
-	if !errors.As(err, &notReviewed) {
-		t.Fatalf("expected ErrBankAccountNotReviewed, got: %v", err)
+	var notApproved *ErrBankAccountNotApproved
+	if !errors.As(err, &notApproved) {
+		t.Fatalf("expected ErrBankAccountNotApproved, got: %v", err)
+	}
+	if notApproved.Status != bankaccountentity.StatusPendingReview {
+		t.Fatalf("status = %s, want pending_review", notApproved.Status)
 	}
 }
 
-func TestRequestWithdrawal_BankReviewGate_ReviewedBank_Passes(t *testing.T) {
-	svc, sellerID := buildBankReviewService(t, true)
+func TestRequestWithdrawal_BankReviewGate_RejectedBank_Rejected(t *testing.T) {
+	svc, sellerID := buildBankReviewService(t, bankaccountentity.StatusRejected)
+	_, err := svc.RequestWithdrawal(context.Background(), CanonicalRequestWithdrawalInput{
+		SellerID: sellerID,
+		Amount:   100_000,
+	})
+	var notApproved *ErrBankAccountNotApproved
+	if !errors.As(err, &notApproved) {
+		t.Fatalf("expected ErrBankAccountNotApproved, got: %v", err)
+	}
+	if notApproved.Status != bankaccountentity.StatusRejected {
+		t.Fatalf("status = %s, want rejected", notApproved.Status)
+	}
+}
+
+func TestRequestWithdrawal_BankReviewGate_ApprovedBank_Passes(t *testing.T) {
+	svc, sellerID := buildBankReviewService(t, bankaccountentity.StatusApproved)
 
 	out, err := svc.RequestWithdrawal(context.Background(), CanonicalRequestWithdrawalInput{
 		SellerID: sellerID,
@@ -957,10 +968,11 @@ func contextWithCapabilities(userID uuid.UUID, role string, caps ...string) cont
 //   ApproveWithdraw | nil authority     | ErrCanonicalAuthorityNotConfigured
 
 // withdrawalMockRow implements pgx.Row and returns a minimal Withdrawal
-// for LockForUpdate scans (19 destination slots).
+// for LockForUpdate scans (20 destination slots).
 type withdrawalMockRow struct {
 	id        uuid.UUID
 	sellerID  uuid.UUID
+	bankID    uuid.UUID
 	amount    int64
 	feeAmount int64
 	status    repository.WithdrawalStatus
@@ -983,6 +995,8 @@ func (r *withdrawalMockRow) Scan(dest ...any) error {
 		// indices 5–15: string/int64/int fields; zero value is fine
 		case 17, 18:
 			*d.(*time.Time) = now
+		case 19:
+			*d.(*uuid.UUID) = r.bankID
 		}
 	}
 	return nil
@@ -1032,10 +1046,12 @@ func (r *accountQueryRows) Scan(dest ...any) error {
 //     idempotency check (SELECT ... FROM ledger_transactions WHERE idempotency_key = $1).
 //   - Returns RowsAffected=1 for all Exec calls (status update, etc.).
 type withdrawalSpyTx struct {
-	wdID     uuid.UUID
-	sellerID uuid.UUID
-	amount   int64
-	status   repository.WithdrawalStatus
+	wdID       uuid.UUID
+	sellerID   uuid.UUID
+	bankID     uuid.UUID
+	bankUserID uuid.UUID
+	amount     int64
+	status     repository.WithdrawalStatus
 
 	fixedAcct uuid.UUID // returned for every financial_accounts lookup
 
@@ -1044,10 +1060,30 @@ type withdrawalSpyTx struct {
 
 func (s *withdrawalSpyTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	switch {
+	case strings.Contains(sql, "FROM bank_accounts"):
+		bankUserID := s.bankUserID
+		if bankUserID == uuid.Nil {
+			bankUserID = s.sellerID
+		}
+		now := time.Now().UTC()
+		return &extendedMockRow{values: []any{
+			s.bankID,
+			bankUserID,
+			"BCA",
+			"BCA",
+			"1234567890",
+			"Penjual Satu",
+			true,
+			"approved",
+			(*time.Time)(nil),
+			now,
+			now,
+		}}
 	case strings.Contains(sql, "FROM withdrawals"):
 		return &withdrawalMockRow{
 			id:       s.wdID,
 			sellerID: s.sellerID,
+			bankID:   s.bankID,
 			amount:   s.amount,
 			status:   s.status,
 		}
@@ -1086,15 +1122,13 @@ type alwaysVerifiedChecker struct{}
 func (alwaysVerifiedChecker) IsUserVerifiedTx(_ context.Context, _ db.Tx, _ uuid.UUID) (bool, error) {
 	return true, nil
 }
-func (alwaysVerifiedChecker) IsReviewedBankAccountTx(_ context.Context, _ db.Tx, _, _ uuid.UUID) (bool, error) {
-	return true, nil
-}
 
 // buildApproveRejectService builds a WithdrawService with a real FinanceService
 // as canonicalAuthority. The spy tx intercepts all SQL in the flow.
 func buildApproveRejectService(spy *withdrawalSpyTx, status repository.WithdrawalStatus) (*WithdrawService, uuid.UUID) {
 	spy.wdID = uuid.New()
 	spy.sellerID = uuid.New()
+	spy.bankID = uuid.New()
 	spy.amount = 50_000
 	spy.status = status
 	spy.fixedAcct = uuid.MustParse("aaaaaaaa-bbbb-cccc-dddd-000000000001")
@@ -1106,7 +1140,6 @@ func buildApproveRejectService(spy *withdrawalSpyTx, status repository.Withdrawa
 	}
 	svc := &WithdrawService{
 		db:                  mockedDB,
-		ledgerRepo:          repository.NewLedgerRepository(),
 		withdrawRepo:        repository.NewWithdrawRepository(),
 		roleChecker:         &mockRoleChecker{},
 		ownership:           auth.NewOwnershipValidator(),
@@ -1132,6 +1165,24 @@ func TestApproveWithdraw_UsesCanonicalCommitKey(t *testing.T) {
 	if spy.capturedIdemKey != want {
 		t.Errorf("ApproveWithdraw: idempotency key = %q, want %q\n(old direct key would be: withdraw_approve_%s)",
 			spy.capturedIdemKey, want, withdrawalID.String())
+	}
+}
+
+func TestApproveWithdraw_RejectsOtherUsersBankAccount(t *testing.T) {
+	spy := &withdrawalSpyTx{}
+	svc, withdrawalID := buildApproveRejectService(spy, repository.WithdrawalStatusRequested)
+	spy.bankUserID = uuid.New()
+
+	callerID := uuid.New()
+	ctx := contextWithCapabilities(callerID, "admin", capability.CapFinanceWithdrawReview.String())
+
+	err := svc.ApproveWithdraw(ctx, callerID, withdrawalID)
+	var blocked *ErrWithdrawalBankAccountNotApproved
+	if !errors.As(err, &blocked) {
+		t.Fatalf("expected ErrWithdrawalBankAccountNotApproved, got: %v", err)
+	}
+	if spy.capturedIdemKey != "" {
+		t.Fatalf("foreign-owner bank must block before ledger commit, captured key=%q", spy.capturedIdemKey)
 	}
 }
 
@@ -1497,7 +1548,6 @@ func TestMarkProcessed_StoresCompletedStatus_NotSettled(t *testing.T) {
 				return fn(spy)
 			},
 		},
-		ledgerRepo:       repository.NewLedgerRepository(),
 		withdrawRepo:     repository.NewWithdrawRepository(),
 		roleChecker:      &mockRoleChecker{},
 		ownership:        auth.NewOwnershipValidator(),
@@ -1563,7 +1613,6 @@ func TestMarkProcessed_OutboxFailure_RollsBackTransaction(t *testing.T) {
 				return fn(spy)
 			},
 		},
-		ledgerRepo:       repository.NewLedgerRepository(),
 		withdrawRepo:     repository.NewWithdrawRepository(),
 		roleChecker:      &mockRoleChecker{},
 		ownership:        auth.NewOwnershipValidator(),

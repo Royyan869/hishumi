@@ -27,13 +27,18 @@ type docLifecycleExec struct {
 }
 
 type docLifecycleTx struct {
-	status  entity.Status
-	execs   []docLifecycleExec
-	queries []string
+	status   entity.Status
+	fullName string
+	noRow    bool
+	execs    []docLifecycleExec
+	queries  []string
 }
 
 func (t *docLifecycleTx) QueryRow(_ context.Context, _ string, _ ...any) pgx.Row {
-	return &docLifecycleRow{status: t.status}
+	if t.noRow {
+		return docLifecycleNoRow{}
+	}
+	return &docLifecycleRow{status: t.status, fullName: t.fullName}
 }
 
 func (t *docLifecycleTx) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
@@ -49,16 +54,25 @@ func (t *docLifecycleTx) Exec(_ context.Context, sql string, args ...any) (pgcon
 func (t *docLifecycleTx) Commit(context.Context) error   { return nil }
 func (t *docLifecycleTx) Rollback(context.Context) error { return nil }
 
+type docLifecycleNoRow struct{}
+
+func (docLifecycleNoRow) Scan(...any) error { return pgx.ErrNoRows }
+
 type docLifecycleRow struct {
-	status entity.Status
+	status   entity.Status
+	fullName string
 }
 
 // Scan fills the 10-column UserVerification scan shape.
 func (r *docLifecycleRow) Scan(dest ...any) error {
+	name := r.fullName
+	if name == "" {
+		name = "Test Name"
+	}
 	*dest[0].(*uuid.UUID) = uuid.New()
 	*dest[1].(*uuid.UUID) = uuid.New()
 	*dest[2].(*entity.Status) = r.status
-	*dest[7].(*any) = []uuid.UUID{}
+	*dest[3].(*string) = name
 	return nil
 }
 
@@ -133,6 +147,43 @@ func TestSubmitKYCDocuments_ResubmissionFromNeedsResubmission_Succeeds(t *testin
 		if strings.Contains(q, "verification_documents") {
 			t.Errorf("submission must not read document review state, got query: %s", q)
 		}
+	}
+}
+
+func TestSubmitKYCDocuments_FirstSubmission_InsertsTrimmedFullName(t *testing.T) {
+	userID := uuid.New()
+	tx := &docLifecycleTx{noRow: true}
+	svc := newDocLifecycleService(t, tx)
+	ktp, selfie := validKYCKeys(userID)
+
+	if err := svc.SubmitKYCDocuments(
+		context.Background(), userID, "  Test Name  ", "1234567890123456", ktp, selfie,
+	); err != nil {
+		t.Fatalf("first SubmitKYCDocuments: %v", err)
+	}
+
+	var insert *docLifecycleExec
+	lifecycleNameUpdates := 0
+	for i := range tx.execs {
+		sql := strings.TrimSpace(tx.execs[i].sql)
+		switch {
+		case strings.HasPrefix(sql, "INSERT INTO user_verifications"):
+			insert = &tx.execs[i]
+		case strings.HasPrefix(sql, "UPDATE user_verifications") && strings.Contains(sql, "full_name"):
+			lifecycleNameUpdates++
+		}
+	}
+	if insert == nil {
+		t.Fatal("missing user_verifications INSERT")
+	}
+	if len(insert.args) < 4 {
+		t.Fatalf("user_verifications INSERT args = %d, want at least 4", len(insert.args))
+	}
+	if got, ok := insert.args[3].(string); !ok || got != "Test Name" {
+		t.Fatalf("INSERT full_name = %#v, want trimmed Test Name", insert.args[3])
+	}
+	if lifecycleNameUpdates != 0 {
+		t.Fatalf("first submission must not INSERT then UPDATE full_name; updates = %d", lifecycleNameUpdates)
 	}
 }
 

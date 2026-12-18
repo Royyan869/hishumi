@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/hishumi/backend/internal/audit"
-	bankaccountEntity "github.com/hishumi/backend/internal/finance/bankaccount/entity"
 	"github.com/hishumi/backend/internal/governance/verification/entity"
 	"github.com/hishumi/backend/internal/governance/verification/infrastructure/repository"
 	"github.com/hishumi/backend/internal/platform/capability"
@@ -32,9 +32,11 @@ import (
 //   - Every admin transition (approve / reject / request_resubmission) writes
 //     an admin_audit_logs row and emits the KYC outbox event (wire name deferred to protected notification owner)
 //     atomically inside the same transaction.
-//   - ApproveVerification snapshots the active bank account IDs at approval time
-//     into reviewed_bank_account_ids (migration 000208). WithdrawService GUARD 5
-//     enforces that only reviewed accounts can receive payouts.
+//   - The canonical legal name lives on user_verifications.full_name and is
+//     frozen after approval.
+//
+// Bank-account review is deliberately NOT part of this service: bank_accounts
+// owns its own pending_review -> approved/rejected lifecycle.
 type VerificationService struct {
 	db          Transactor
 	repo        *repository.UserVerificationRepository
@@ -42,34 +44,11 @@ type VerificationService struct {
 	outboxRepo  *outboxrepo.OutboxRepository
 	authorizer  CapabilityAuthorizer
 
-	// Optional — wired via SetBankAccountReader after construction.
-	// When nil, ApproveVerification stores an empty reviewed_bank_account_ids.
-	bankAcctDB     Transactor
-	bankAcctReader BankAccountsReader
-
 	// Optional — wired via SetApprovalGuards after construction. Approval is
 	// fail-closed when either guard is nil: a production approval can never
 	// bypass NIK uniqueness or evidence validation.
 	evidenceChecker KYCEvidenceChecker
 	nikApproval     NIKApprovalGuard
-}
-
-// BankAccountsReader is the minimal interface needed to fetch payout destinations
-// for the reviewed-at-approval snapshot. The concrete implementation is
-// *bankaccountrepo.BankAccountRepository (the same type used by the admin
-// verification handler's BankAccountsReader interface).
-type BankAccountsReader interface {
-	ListActiveAccountsBySeller(ctx context.Context, tx db.Tx, userID uuid.UUID) ([]*bankaccountEntity.BankAccount, error)
-}
-
-// SetBankAccountReader wires the optional bank account reader dependency.
-// Must be called in serverboot after NewVerificationService so that
-// ApproveVerification can snapshot reviewed bank account IDs at approval time.
-// When not wired, approval stores an empty set (backwards-compatible but means
-// GUARD 5 blocks all withdrawals for that user until re-approved).
-func (s *VerificationService) SetBankAccountReader(transactor Transactor, reader BankAccountsReader) {
-	s.bankAcctDB = transactor
-	s.bankAcctReader = reader
 }
 
 // SetApprovalGuards wires the evidence and NIK uniqueness gates used by
@@ -117,33 +96,12 @@ type Transactor interface {
 	WithTx(ctx context.Context, fn func(tx db.Tx) error) error
 }
 
-// ErrMarkReviewedNotApproved is returned by MarkBankAccountReviewed when the
-// user's verification is not in approved status.
-type ErrMarkReviewedNotApproved struct {
-	UserID        uuid.UUID
-	CurrentStatus entity.Status
-}
+// ErrIdentityNameRequired is returned when approval is attempted on a KYC row
+// without a canonical legal name.
+type ErrIdentityNameRequired struct{}
 
-func (e *ErrMarkReviewedNotApproved) Error() string {
-	return fmt.Sprintf(
-		"verification: cannot mark bank account reviewed; user %s is not approved (status: %s)",
-		e.UserID, e.CurrentStatus,
-	)
-}
-
-// ErrBankAccountNotFoundForUser is returned by MarkBankAccountReviewed when
-// the requested bank account does not exist, is deleted, or belongs to a
-// different user.
-type ErrBankAccountNotFoundForUser struct {
-	UserID        uuid.UUID
-	BankAccountID uuid.UUID
-}
-
-func (e *ErrBankAccountNotFoundForUser) Error() string {
-	return fmt.Sprintf(
-		"bank account %s not found or not active for user %s",
-		e.BankAccountID, e.UserID,
-	)
+func (e *ErrIdentityNameRequired) Error() string {
+	return "verification: canonical legal name is required before approval"
 }
 
 // ErrNIKAlreadyVerified is returned when the normalized NIK fingerprint is
@@ -200,9 +158,6 @@ const (
 	ActionVerificationRevoked              = "user_verification_revoked"
 	ActionVerificationUnderInvestigation   = "user_verification_under_investigation"
 	ActionVerificationRestored             = "user_verification_restored"
-	// ActionBankAccountMarkedReviewed is the audit action for manual post-approval
-	// bank account review via POST .../bank-accounts/:id/mark-reviewed.
-	ActionBankAccountMarkedReviewed = "seller_bank_account_marked_reviewed"
 
 	// Outbox event types — written to outbox.event_type.
 	//
@@ -274,18 +229,11 @@ func (s *VerificationService) requireReviewAuthority(ctx context.Context, adminI
 
 // ApproveVerification approves a pending_review submission.
 //
-// In addition to the canonical status flip + audit log + outbox event, this
-// method fetches the user's currently active bank accounts (via the optional
-// BankAccountsReader) and stores their IDs as reviewed_bank_account_ids on the
-// verification row. WithdrawService GUARD 5 enforces that payout is only allowed
-// to accounts in this set.
+// The canonical KYC full_name is frozen by this transition. Bank-account
+// review is a separate authority on bank_accounts and is not snapshotted here.
 //
-// When BankAccountsReader is not wired (bankAcctReader == nil), the reviewed
-// set is left empty — this intentionally blocks all withdrawal until the reader
-// is wired and a re-approval is performed.
-//
-// All mutations — status flip, reviewed IDs, audit log, outbox — are atomic
-// in a single transaction (STRICT_EVENT_ATOMIC).
+// All mutations — status flip, NIK binding, audit log, outbox — are atomic in
+// a single transaction (STRICT_EVENT_ATOMIC).
 func (s *VerificationService) ApproveVerification(
 	ctx context.Context,
 	userID uuid.UUID,
@@ -299,33 +247,6 @@ func (s *VerificationService) ApproveVerification(
 	}
 	if s.evidenceChecker == nil || s.nikApproval == nil {
 		return &ErrKYCApprovalNotConfigured{}
-	}
-
-	// Fetch active bank accounts outside the verification transaction so we
-	// do not nest transactions. If the reader is unavailable we proceed with
-	// an empty set (fail-open on approval, fail-closed on withdrawal).
-	var reviewedIDs []uuid.UUID
-	if s.bankAcctDB != nil && s.bankAcctReader != nil {
-		_ = s.bankAcctDB.WithTx(ctx, func(tx db.Tx) error {
-			accounts, err := s.bankAcctReader.ListActiveAccountsBySeller(ctx, tx, userID)
-			if err != nil {
-				// Non-fatal: log via structured log at caller; proceed with empty set.
-				return nil
-			}
-			for _, ba := range accounts {
-				reviewedIDs = append(reviewedIDs, ba.ID)
-			}
-			return nil
-		})
-	}
-	if reviewedIDs == nil {
-		reviewedIDs = []uuid.UUID{}
-	}
-
-	// Build string slice for audit metadata.
-	reviewedIDStrs := make([]string, len(reviewedIDs))
-	for i, id := range reviewedIDs {
-		reviewedIDStrs[i] = id.String()
 	}
 
 	return s.db.WithTx(ctx, func(tx db.Tx) error {
@@ -344,6 +265,9 @@ func (s *VerificationService) ApproveVerification(
 				RequiredStatus: entity.StatusPendingReview,
 				Operation:      "approve",
 			}
+		}
+		if strings.TrimSpace(v.FullName) == "" {
+			return &ErrIdentityNameRequired{}
 		}
 
 		// Evidence and NIK uniqueness are part of approval, not a separate
@@ -378,27 +302,21 @@ func (s *VerificationService) ApproveVerification(
 		if err := v.Approve(adminID); err != nil {
 			return err
 		}
-		// Store the reviewed bank account IDs atomically with the approval.
-		v.ReviewedBankAccountIDs = reviewedIDs
-
 		if err := s.repo.Update(ctx, tx, v); err != nil {
 			return err
 		}
 
 		if err := s.writeAuditTx(ctx, tx, adminID, ActionVerificationApproved, userID, map[string]interface{}{
-			"user_id":                     userID.String(),
-			"reviewed_bank_account_ids":   reviewedIDStrs,
-			"reviewed_bank_account_count": len(reviewedIDs),
-			"nik_bound":                   true,
+			"user_id":   userID.String(),
+			"nik_bound": true,
 		}); err != nil {
 			return err
 		}
 
 		return s.emitEventTx(ctx, tx, EventUserVerificationApproved, userID, map[string]interface{}{
-			"seller_id":                 userID.String(),
-			"approved_by":               adminID.String(),
-			"status":                    string(v.Status),
-			"reviewed_bank_account_ids": reviewedIDStrs,
+			"seller_id":   userID.String(),
+			"approved_by": adminID.String(),
+			"status":      string(v.Status),
 		})
 	})
 }
@@ -656,103 +574,6 @@ func (s *VerificationService) RestoreVerification(
 			"status":      string(v.Status),
 		})
 	})
-}
-
-// MarkBankAccountReviewed appends bankAccountID to the user's
-// reviewed_bank_account_ids without requiring a full re-KYC cycle.
-//
-// Use this when a user adds a new bank account post-approval and an admin
-// has manually verified that the account belongs to the same identity. This
-// unblocks GUARD 5 in WithdrawService for that specific account.
-//
-// Validations:
-//   - User must be in approved status (ErrMarkReviewedNotApproved).
-//   - Bank account must be active and belong to this user
-//     (ErrBankAccountNotFoundForUser).
-//
-// Idempotent: marking an already-reviewed account is a no-op (no audit log
-// written on duplicate — the first write already evidences the decision).
-//
-// All mutations (reviewed IDs update + audit log) are atomic in a single tx.
-func (s *VerificationService) MarkBankAccountReviewed(
-	ctx context.Context,
-	userID uuid.UUID,
-	bankAccountID uuid.UUID,
-	adminID uuid.UUID,
-) error {
-	if err := s.requireReviewAuthority(ctx, adminID, "mark_bank_account_reviewed"); err != nil {
-		return err
-	}
-	if s.bankAcctReader == nil {
-		return fmt.Errorf("verification: bank account reader not wired; cannot validate account ownership")
-	}
-
-	return s.db.WithTx(ctx, func(tx db.Tx) error {
-		v, err := s.repo.GetForUpdate(ctx, tx, userID)
-		if err != nil {
-			return fmt.Errorf("verification: get for update failed: %w", err)
-		}
-		if v == nil {
-			return fmt.Errorf("verification: no record found for user %s", userID)
-		}
-		if !v.HasPayoutAuthority() {
-			return &ErrMarkReviewedNotApproved{UserID: userID, CurrentStatus: v.Status}
-		}
-
-		// Idempotent: already reviewed → no-op (no duplicate audit log).
-		if v.HasReviewedBankAccount(bankAccountID) {
-			return nil
-		}
-
-		// Validate account exists, is active, and belongs to this user.
-		accounts, err := s.bankAcctReader.ListActiveAccountsBySeller(ctx, tx, userID)
-		if err != nil {
-			return fmt.Errorf("verification: fetch bank accounts: %w", err)
-		}
-		var target *bankaccountEntity.BankAccount
-		for _, ba := range accounts {
-			if ba.ID == bankAccountID {
-				target = ba
-				break
-			}
-		}
-		if target == nil {
-			return &ErrBankAccountNotFoundForUser{UserID: userID, BankAccountID: bankAccountID}
-		}
-
-		v.AppendReviewedBankAccount(bankAccountID)
-		if err := s.repo.Update(ctx, tx, v); err != nil {
-			return err
-		}
-
-		return s.writeAuditTx(ctx, tx, adminID, ActionBankAccountMarkedReviewed, userID, map[string]interface{}{
-			"user_id":             userID.String(),
-			"bank_account_id":     bankAccountID.String(),
-			"bank_name":           target.BankName,
-			"bank_code":           target.BankCode,
-			"account_holder_name": target.AccountHolderName,
-		})
-	})
-}
-
-// IsReviewedBankAccountTx reports whether bankAccountID was captured in the
-// user's reviewed_bank_account_ids at the most recent KYC approval.
-// Satisfies WithdrawVerificationChecker.IsReviewedBankAccountTx (finance domain).
-// Returns false when no verification record exists — GUARD 1 handles that case.
-func (s *VerificationService) IsReviewedBankAccountTx(
-	ctx context.Context,
-	tx db.Tx,
-	userID uuid.UUID,
-	bankAccountID uuid.UUID,
-) (bool, error) {
-	v, err := s.repo.GetByUserID(ctx, tx, userID)
-	if err != nil {
-		return false, err
-	}
-	if v == nil {
-		return false, nil
-	}
-	return v.HasReviewedBankAccount(bankAccountID), nil
 }
 
 // GetVerificationTx returns the full UserVerification entity using the

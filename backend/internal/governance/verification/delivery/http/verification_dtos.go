@@ -70,6 +70,7 @@ type SubmitKYCResponse struct {
 type VerificationStatusResponse struct {
 	UserID      uuid.UUID                  `json:"user_id"`
 	Status      verificationEntity.Status  `json:"status"` // canonical lifecycle status
+	FullName    string                     `json:"full_name,omitempty"`
 	SubmittedAt *time.Time                 `json:"submitted_at,omitempty"`
 	ReviewedAt  *time.Time                 `json:"reviewed_at,omitempty"`
 	Reason      *string                    `json:"reason,omitempty"`
@@ -107,6 +108,7 @@ func buildVerificationStatusResponse(
 	}
 	if lifecycle != nil {
 		resp.Status = lifecycle.Status
+		resp.FullName = lifecycle.FullName
 		resp.SubmittedAt = lifecycle.SubmittedAt
 		resp.ReviewedAt = lifecycle.ReviewedAt
 		resp.Reason = lifecycle.Reason
@@ -172,8 +174,9 @@ type AdminVerificationDocumentItem struct {
 }
 
 // AdminBankAccountInfo is a single registered payout destination shown in the
-// admin verification detail so the reviewer can cross-check the declared
-// identity against the bank account holder name.
+// admin verification detail so the reviewer can cross-check the declared KYC
+// legal name against the bank account holder name. Review state lives on the
+// bank_accounts row itself (pending_review / approved / rejected / deleted).
 type AdminBankAccountInfo struct {
 	ID                string `json:"id"`
 	BankName          string `json:"bank_name"`
@@ -181,11 +184,7 @@ type AdminBankAccountInfo struct {
 	AccountNumber     string `json:"account_number"`
 	AccountHolderName string `json:"account_holder_name"`
 	IsDefault         bool   `json:"is_default"`
-	// IsReviewedForPayout is true when this account ID was captured in
-	// reviewed_bank_account_ids at KYC approval time.
-	// false = added post-approval; GUARD 5 blocks withdrawal to this account
-	// until a re-approval snapshots it.
-	IsReviewedForPayout bool `json:"is_reviewed_for_payout"`
+	Status            string `json:"status"`
 }
 
 // DuplicateIdentityBindingInfo signals to the reviewer that the NIK
@@ -207,6 +206,7 @@ type AdminVerificationDetailResponse struct {
 	Username     *string                         `json:"username,omitempty"`
 	StoreName    *string                         `json:"store_name,omitempty"`
 	Status       verificationEntity.Status       `json:"status"`
+	FullName     string                          `json:"full_name,omitempty"`
 	SubmittedAt  *time.Time                      `json:"submitted_at,omitempty"`
 	ReviewedAt   *time.Time                      `json:"reviewed_at,omitempty"`
 	Reason       *string                         `json:"reason,omitempty"`
@@ -255,6 +255,7 @@ func buildAdminVerificationDetailResponseWithDocs(
 	}
 	if lifecycle != nil {
 		resp.Status = lifecycle.Status
+		resp.FullName = lifecycle.FullName
 		resp.SubmittedAt = lifecycle.SubmittedAt
 		resp.ReviewedAt = lifecycle.ReviewedAt
 		resp.Reason = lifecycle.Reason

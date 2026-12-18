@@ -7193,7 +7193,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get bankPrimaryAccount => 'Primary Account';
 
   @override
-  String get bankActive => 'Active';
+  String get bankStatusPendingReview => 'Pending Admin Review';
+
+  @override
+  String get bankStatusApproved => 'Approved';
+
+  @override
+  String get bankStatusRejected => 'Rejected';
 
   @override
   String get bankDeleted => 'Deleted';
@@ -7206,9 +7212,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get bankSetPrimary => 'Set as Primary';
-
-  @override
-  String get bankEdit => 'Edit';
 
   @override
   String get bankDelete => 'Delete';
@@ -7266,9 +7269,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get bankPrimaryFailed => 'Failed to set primary account';
 
   @override
-  String get bankEditTitle => 'Edit Bank Account';
-
-  @override
   String get bankAccountNumberHint => 'Enter account number';
 
   @override
@@ -7290,9 +7290,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get bankAccountHolderMin => 'Name must be at least 3 characters';
 
   @override
-  String get bankUpdateAction => 'Update';
-
-  @override
   String get bankAddConfirm => 'Add Account';
 
   @override
@@ -7305,10 +7302,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get bankRequired => 'Bank is required';
 
   @override
-  String get bankAddedSuccess => 'Bank account added successfully';
-
-  @override
-  String get bankUpdatedSuccess => 'Bank account updated successfully';
+  String get bankAddedSuccess => 'Bank account added. Awaiting admin review.';
 
   @override
   String get bankSaveFailed => 'Failed to save bank account';
@@ -10953,8 +10947,8 @@ class AppLocalizationsEn extends AppLocalizations {
       'You must be verified to withdraw funds.';
 
   @override
-  String get sellerWithdrawBankNotReviewed =>
-      'Your bank account has not been reviewed by an admin. Contact the admin or use an account registered before the last change.';
+  String get sellerWithdrawBankNotApproved =>
+      'Your primary bank account has not been approved by an admin. Choose an approved account or wait for review.';
 
   @override
   String get sellerWithdrawBankMissing => 'Add a default bank account first.';

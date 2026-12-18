@@ -134,7 +134,7 @@ const (
 	ActionWithdrawRecovered = "withdraw_recovered"
 
 	// Resolution actions
-	ActionResolutionDecided          = "resolution_decided"
+	ActionResolutionDecided           = "resolution_decided"
 	ActionResolutionSettlementRetried = "resolution_settlement_retried"
 
 	// Role actions
@@ -146,15 +146,20 @@ const (
 	// Refund actions
 	ActionRefundGatewayInitiated = "refund_gateway_initiated"
 
+	// Bank-account review actions
+	ActionBankAccountApproved = "bank_account_approved"
+	ActionBankAccountRejected = "bank_account_rejected"
+
 	// Auction actions
 	ActionAuctionAdminCancelled = "auction_admin_cancelled"
 )
 
 // Target types for admin audit logs
 const (
-	TargetTypeUser       = "user"
-	TargetTypeWithdrawal = "withdrawal"
-	TargetTypeRefund     = "refund"
+	TargetTypeUser           = "user"
+	TargetTypeWithdrawal     = "withdrawal"
+	TargetTypeRefund         = "refund"
 	TargetTypeResolutionCase = "resolution_case"
-	TargetTypeAuction    = "auction"
+	TargetTypeAuction        = "auction"
+	TargetTypeBankAccount    = "bank_account"
 )

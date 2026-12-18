@@ -42,16 +42,11 @@ func (s stubSellerIdentity) HasActiveSellerCapability(context.Context, uuid.UUID
 
 type stubVerificationResult struct {
 	verified bool
-	reviewed bool
 	err      error
 }
 
 func (g stubVerificationResult) IsUserVerifiedTx(context.Context, db.Tx, uuid.UUID) (bool, error) {
 	return g.verified, g.err
-}
-
-func (g stubVerificationResult) IsReviewedBankAccountTx(context.Context, db.Tx, uuid.UUID, uuid.UUID) (bool, error) {
-	return g.reviewed, g.err
 }
 
 type errAuthority struct{ err error }
@@ -95,7 +90,7 @@ func TestWithdrawGates_RealDB_NonSellerRejectedWithoutSideEffects(t *testing.T) 
 	defer cleanup()
 
 	svc.roleChecker = stubSellerIdentity{isSeller: false}
-	svc.verificationService = stubVerificationResult{verified: true, reviewed: true}
+	svc.verificationService = stubVerificationResult{verified: true}
 
 	ctx := context.Background()
 	_, err := svc.RequestWithdrawal(ctx, CanonicalRequestWithdrawalInput{SellerID: sellerID, Amount: 100000})
@@ -111,7 +106,7 @@ func TestWithdrawGates_RealDB_SellerIdentityReadErrorFailsClosed(t *testing.T) {
 	defer cleanup()
 
 	svc.roleChecker = stubSellerIdentity{err: errors.New("seller identity store unavailable")}
-	svc.verificationService = stubVerificationResult{verified: true, reviewed: true}
+	svc.verificationService = stubVerificationResult{verified: true}
 
 	ctx := context.Background()
 	_, err := svc.RequestWithdrawal(ctx, CanonicalRequestWithdrawalInput{SellerID: sellerID, Amount: 100000})
@@ -136,7 +131,7 @@ func TestWithdrawGates_RealDB_KYCNotApprovedRejectedWithoutSideEffects(t *testin
 			tdb, svc, sellerID, _, cleanup := setupWithdrawalIntegrationService(t, 500000)
 			defer cleanup()
 
-			svc.verificationService = stubVerificationResult{verified: tc.verified, reviewed: true}
+			svc.verificationService = stubVerificationResult{verified: tc.verified}
 
 			ctx := context.Background()
 			_, err := svc.RequestWithdrawal(ctx, CanonicalRequestWithdrawalInput{SellerID: sellerID, Amount: 100000})
@@ -168,7 +163,7 @@ func TestWithdrawGates_RealDB_AuthorityReadErrorFailsClosed(t *testing.T) {
 	tdb, svc, sellerID, _, cleanup := setupWithdrawalIntegrationService(t, 500000)
 	defer cleanup()
 
-	svc.verificationService = stubVerificationResult{verified: true, reviewed: true}
+	svc.verificationService = stubVerificationResult{verified: true}
 	svc.SetCanonicalAuthority(errAuthority{err: errors.New("payable store unavailable")})
 
 	ctx := context.Background()
@@ -198,7 +193,7 @@ func TestWithdrawGates_RealDB_CanonicalSellerIdentityEndToEnd(t *testing.T) {
 	require.NoError(t, err)
 
 	svc.roleChecker = realChecker
-	svc.verificationService = stubVerificationResult{verified: true, reviewed: true}
+	svc.verificationService = stubVerificationResult{verified: true}
 	out, err := svc.RequestWithdrawal(ctx, CanonicalRequestWithdrawalInput{SellerID: sellerID, Amount: 100000})
 	require.NoError(t, err, "expired seller with approved KYC must be allowed to withdraw")
 	require.NotNil(t, out)
