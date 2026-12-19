@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/hishumi/backend/internal/audit"
+	commercequery "github.com/hishumi/backend/internal/commerce/query"
 	"github.com/hishumi/backend/internal/commerce/seller"
 	capabilityEntity "github.com/hishumi/backend/internal/platform/capability/entity"
 	"github.com/hishumi/backend/internal/platform/capability/invariant"
@@ -48,9 +49,26 @@ func (rc *RoleCheckerDB) IsAdmin(ctx context.Context, userID uuid.UUID) (bool, e
 	return role == capabilityEntity.AdminRole, nil
 }
 
-// sellerAuthorityTx gathers Commerce/Seller authority facts from the caller's
-// transaction and delegates the decision to the ONE canonical predicate owned
-// by Commerce/Seller (commerce/seller.SellerAuthorityVerdict).
+// sellerFacts loads Commerce-owned seller profile/subscription facts through
+// the Commerce/Seller owner query contract. Identity owns account/role facts,
+// not seller profile/subscription storage.
+func (rc *RoleCheckerDB) sellerFacts(
+	ctx context.Context,
+	tx db.Tx,
+	sellerID uuid.UUID,
+) (commercequery.SellerGovernanceFacts, error) {
+	reader := commercequery.NewPostgresReader(rc.db, nil)
+	factsByID, err := reader.GetSellerGovernanceFacts(ctx, tx, []uuid.UUID{sellerID})
+	if err != nil {
+		return commercequery.SellerGovernanceFacts{}, err
+	}
+	return factsByID[sellerID], nil
+}
+
+// sellerAuthorityTx gathers the Identity account fact + Commerce/Seller facts
+// through their owner-domain contracts and delegates the decision to the ONE
+// canonical predicate owned by Commerce/Seller
+// (commerce/seller.SellerAuthorityVerdict).
 //
 // No SystemCallerID bypass exists: system identity is attribution, not seller
 // authority. A caller must satisfy the same account/profile/subscription facts
@@ -73,36 +91,16 @@ func (rc *RoleCheckerDB) sellerAuthorityTx(
 		}
 	}
 
-	var hasSellerProfile bool
-	if err := tx.QueryRow(ctx, `
-		SELECT EXISTS(
-			SELECT 1 FROM seller_profiles WHERE user_id = $1 LIMIT 1
-		)
-	`, sellerID).Scan(&hasSellerProfile); err != nil {
-		return false, fmt.Errorf("failed to check seller profile: %w", err)
-	}
-
-	hasActiveSubscription := false
-	if action == seller.ActionMarketEntry && hasSellerProfile {
-		if err := tx.QueryRow(ctx, `
-			SELECT EXISTS(
-				SELECT 1
-				FROM seller_subscriptions
-				WHERE user_id = $1
-				  AND status = 'active'
-				  AND started_at <= NOW()
-				  AND NOW() < expires_at
-			)
-		`, sellerID).Scan(&hasActiveSubscription); err != nil {
-			return false, fmt.Errorf("failed to check subscription: %w", err)
-		}
+	facts, err := rc.sellerFacts(ctx, tx, sellerID)
+	if err != nil {
+		return false, fmt.Errorf("failed to check seller facts: %w", err)
 	}
 
 	return seller.SellerAuthorityVerdict(
 		action,
 		accountActive,
-		hasSellerProfile,
-		hasActiveSubscription,
+		facts.HasSellerProfile,
+		facts.HasActiveSubscription,
 	), nil
 }
 
@@ -154,19 +152,11 @@ func (rc *RoleCheckerDB) HasActiveSellerCapability(ctx context.Context, userID u
 // store DATA, never identity, so saving store data before payment cannot make a
 // user a Seller.
 func (rc *RoleCheckerDB) IsSeller(ctx context.Context, userID uuid.UUID) (bool, error) {
-	var isSeller bool
-	err := rc.db.Pool().QueryRow(ctx, `
-		SELECT EXISTS(
-			SELECT 1
-			FROM seller_subscriptions
-			WHERE user_id = $1
-		)
-	`, userID).Scan(&isSeller)
+	facts, err := rc.sellerFacts(ctx, nil, userID)
 	if err != nil {
 		return false, fmt.Errorf("failed to check seller identity: %w", err)
 	}
-
-	return isSeller, nil
+	return facts.HasSubscription, nil
 }
 
 // GetSellerSubscriptionStatus returns the user's most recent seller_subscriptions
@@ -177,21 +167,14 @@ func (rc *RoleCheckerDB) IsSeller(ctx context.Context, userID uuid.UUID) (bool, 
 // (market-authority 403). It is NOT an authorization check and must never
 // grant or revoke market authority. Authorization remains HasActiveSellerCapability.
 func (rc *RoleCheckerDB) GetSellerSubscriptionStatus(ctx context.Context, userID uuid.UUID) (string, error) {
-	var status string
-	err := rc.db.Pool().QueryRow(ctx, `
-		SELECT status
-		FROM seller_subscriptions
-		WHERE user_id = $1
-		ORDER BY created_at DESC
-		LIMIT 1
-	`, userID).Scan(&status)
+	facts, err := rc.sellerFacts(ctx, nil, userID)
 	if err != nil {
-		if err.Error() == "no rows in result set" {
-			return "none", nil
-		}
 		return "", fmt.Errorf("failed to check seller subscription status: %w", err)
 	}
-	return status, nil
+	if !facts.HasSubscription || facts.SubscriptionStatus == "" {
+		return "none", nil
+	}
+	return facts.SubscriptionStatus, nil
 }
 
 // SetRole validation error sentinels.

@@ -4,21 +4,25 @@ package capability
 import (
 	"context"
 	"fmt"
-	"time"
+	"strings"
 
 	"github.com/google/uuid"
+	commercequery "github.com/hishumi/backend/internal/commerce/query"
 	"github.com/hishumi/backend/internal/commerce/seller"
+	identityquery "github.com/hishumi/backend/internal/identity/query"
 	"github.com/hishumi/backend/pkg/db"
 )
 
-// UserStateQuerierAdapter implements the UserStateQuerier interface by querying
-// the database directly. This provides all business state needed for the Actor.
+// UserStateQuerierAdapter implements the UserStateQuerier interface by
+// consuming the owner-domain Identity and Commerce/Seller query contracts. This
+// keeps Platform/Capability free of direct cross-domain table reads while
+// evaluating seller authority through the ONE Commerce/Seller verdict.
 type UserStateQuerierAdapter struct {
 	db *db.DB
 }
 
 // NewUserStateQuerierAdapter creates a new UserStateQuerier that loads
-// user state from the database.
+// user state through the Identity and Commerce/Seller owner query contracts.
 func NewUserStateQuerierAdapter(database *db.DB) *UserStateQuerierAdapter {
 	return &UserStateQuerierAdapter{
 		db: database,
@@ -28,8 +32,10 @@ func NewUserStateQuerierAdapter(database *db.DB) *UserStateQuerierAdapter {
 // GetUserState returns the user's role, account status, profile state, and
 // time-bounded seller subscription state.
 //
-// CRITICAL: All state is loaded atomically from a SINGLE query to prevent race conditions.
-// The query joins users with seller_subscriptions to get all data in one database round-trip.
+// All Identity facts come from identityquery.Reader; all Commerce/Seller facts
+// come from commercequery.Reader. The seller-status coarsening is delegated to
+// seller.SellerAuthorityVerdict so Actor resolution, middleware enforcement,
+// and For Sale / Auction / Order / Promotion gates share one rule.
 //
 // Returns:
 //   - role: user's role (user, admin)
@@ -43,82 +49,56 @@ func NewUserStateQuerierAdapter(database *db.DB) *UserStateQuerierAdapter {
 //     subscription row exists but no in-window active interval).
 //   - error: any error encountered during query
 func (a *UserStateQuerierAdapter) GetUserState(ctx context.Context, userID uuid.UUID) (role, accountStatus string, emailVerified, isIdentityComplete bool, sellerStatus *string, err error) {
-	// CRITICAL: SINGLE atomic query for all user state.
-	// LEFT JOIN LATERAL fetches the latest seller subscription row so we can
-	// coarsen the entitlement interval in one round-trip.
-	query := `
-		SELECT
-			u.role,
-			u.account_status,
-			(u.email_verified_at IS NOT NULL) AS email_verified,
-			(NULLIF(BTRIM(up.username), '') IS NOT NULL) AS has_username,
-		COALESCE(ss.status::text, ''),
-		COALESCE(ss.started_at, to_timestamp(0)),
-		COALESCE(ss.expires_at, to_timestamp(0)),
-		COALESCE(any_sub.has_subscription, false),
-		COALESCE(profile_exists.has_profile, false)
-	FROM users u
-	LEFT JOIN user_profiles up
-		ON up.user_id = u.id
-	LEFT JOIN LATERAL (
-			SELECT status, started_at, expires_at
-			FROM seller_subscriptions
-			WHERE user_id = u.id
-			  AND status = 'active'
-			  AND started_at <= NOW()
-			  AND NOW() < expires_at
-			ORDER BY started_at DESC
-			LIMIT 1
-		) ss ON true
-		LEFT JOIN LATERAL (
-			SELECT true AS has_subscription
-			FROM seller_subscriptions
-			WHERE user_id = u.id
-			LIMIT 1
-		) any_sub ON true
-		LEFT JOIN LATERAL (
-			SELECT true AS has_profile
-			FROM seller_profiles
-			WHERE user_id = u.id
-			LIMIT 1
-		) profile_exists ON true
-		WHERE u.id = $1
-	`
-	var subscriptionStatus string
-	var startedAt, expiresAt time.Time
-	var hasSubscription bool
-	var hasSellerProfile bool
+	if a == nil || a.db == nil {
+		return "", "", false, false, nil, fmt.Errorf("failed to query user state: database is not configured")
+	}
+	identityReader := identityquery.NewPostgresReader(a.db)
+	commerceReader := commercequery.NewPostgresReader(a.db, identityReader)
 
-	err = a.db.Pool().QueryRow(ctx, query, userID).Scan(
-		&role,
-		&accountStatus,
-		&emailVerified,
-		&isIdentityComplete,
-		&subscriptionStatus,
-		&startedAt,
-		&expiresAt,
-		&hasSubscription,
-		&hasSellerProfile,
-	)
+	var identityFacts *identityquery.UserFacts
+	var sellerFacts commercequery.SellerGovernanceFacts
+	err = a.db.WithTx(ctx, func(tx db.Tx) error {
+		var readErr error
+		identityFacts, readErr = identityReader.GetUserFacts(ctx, tx, userID)
+		if readErr != nil {
+			return readErr
+		}
+		if identityFacts == nil {
+			return fmt.Errorf("user not found")
+		}
+		governance, readErr := commerceReader.GetSellerGovernanceFacts(ctx, tx, []uuid.UUID{userID})
+		if readErr != nil {
+			return readErr
+		}
+		sellerFacts = governance[userID]
+		return nil
+	})
 	if err != nil {
 		return "", "", false, false, nil, fmt.Errorf("failed to query user state: %w", err)
 	}
 
-	// ONE market-authority verdict (canonical predicate): account active AND
-	// seller profile exists AND in-window active subscription. A subscription
-	// without a saved profile, or an inactive account, MUST NOT yield market
-	// authority — identical to RequireSellerMiddleware enforcement.
+	role = identityFacts.Role
+	accountStatus = identityFacts.AccountStatus
+	emailVerified = identityFacts.EmailVerified
+	isIdentityComplete = identityFacts.Username != nil && strings.TrimSpace(*identityFacts.Username) != ""
+
+	// ONE market-authority verdict (canonical Commerce/Seller predicate):
+	// account active AND not deleted AND seller profile exists AND in-window
+	// active subscription. A subscription without a saved profile, or an
+	// inactive/deleted account, MUST NOT yield market authority — identical to
+	// RequireSellerMiddleware enforcement.
+	accountActive := accountStatus == "active" && !identityFacts.IsDeleted
 	if seller.SellerAuthorityVerdict(
 		seller.ActionMarketEntry,
-		accountStatus == "active",
-		hasSellerProfile,
-		subscriptionStatus != "",
+		accountActive,
+		sellerFacts.HasSellerProfile,
+		sellerFacts.HasActiveSubscription,
 	) {
 		active := "active"
 		sellerStatus = &active
 	}
 
-	if sellerStatus == nil && hasSubscription {
+	if sellerStatus == nil && sellerFacts.HasSubscription {
 		expired := "expired"
 		sellerStatus = &expired
 	}

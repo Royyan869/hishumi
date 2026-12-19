@@ -1404,6 +1404,11 @@ func (h *OrderHandler) CreateOrder(c *gin.Context) {
 			response.NotFound(c, "Negotiation session not found")
 			return
 		}
+		if errors.Is(err, auth.ErrCommerceRestricted) {
+			response.Error(c, http.StatusForbidden, "COMMERCE_RESTRICTED",
+				"Your account has an active commerce restriction. Please wait for the restriction to expire.")
+			return
+		}
 		if errors.Is(err, auth.ErrMarketAuthorityRequired) {
 			response.MarketAuthorityRequired(c, "Seller does not have active market authority")
 			return

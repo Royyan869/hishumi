@@ -14,9 +14,14 @@ import (
 	financeapp "github.com/hishumi/backend/internal/finance/application"
 	billingapp "github.com/hishumi/backend/internal/finance/billing/application"
 	ledgerRepoImpl "github.com/hishumi/backend/internal/finance/infrastructure/repository"
+	financequery "github.com/hishumi/backend/internal/finance/query"
 	ledgerepo "github.com/hishumi/backend/internal/finance/repository"
+	identityquery "github.com/hishumi/backend/internal/identity/query"
 	configapp "github.com/hishumi/backend/internal/platform/config/application"
 	configrepo "github.com/hishumi/backend/internal/platform/config/infrastructure/repository"
+	"github.com/hishumi/backend/internal/platform/featureflag"
+	"github.com/hishumi/backend/internal/platform/geography"
+	outboxRepo "github.com/hishumi/backend/internal/platform/outbox/infrastructure/repository"
 	contractapp "github.com/hishumi/backend/internal/pricing/promotion/contract/application"
 	contractentity "github.com/hishumi/backend/internal/pricing/promotion/contract/entity"
 	contractRepoImpl "github.com/hishumi/backend/internal/pricing/promotion/contract/infrastructure/repository"
@@ -90,15 +95,18 @@ func newMonitoringHarness(t *testing.T) *monitoringHarness {
 	require.NoError(t, err)
 
 	financeSvc := financeapp.NewFinanceService()
-	cfgSvc := configapp.NewConfigService(configrepo.NewPlatformConfigRepository())
+	cfgRepo := configrepo.NewPlatformConfigRepository()
+	cfgSvc := configapp.NewConfigService(cfgRepo)
 	deliveryRepo := deliveryRepoImpl.NewDeliveryRepository(db.NewFromPool(tdb.Pool()))
 
 	contractSvc := contractapp.NewPromotionContractService(
 		db.NewFromPool(tdb.Pool()),
 		financeSvc,
 		cfgSvc,
+		featureflag.NewService(cfgRepo),
 		allowAllGate{},
 		deliveryRepo,
+		geography.NewRepository(tdb.Pool()),
 	)
 	billingSvc := billingapp.NewBillingService(noOpRoleChecker{}, activeAccountStub{})
 	billingSvc.SetPromotionContractFundingFinalizer(contractSvc)
@@ -109,12 +117,13 @@ func newMonitoringHarness(t *testing.T) *monitoringHarness {
 		contractRepoImpl.NewContractRepository(),
 		deliveryRepo,
 		financeSvc,
-		cfgSvc,
+		featureflag.NewService(cfgRepo),
 		stubAllOperable{},
 	)
 	measurement := deliveryapp.NewDeliveryMeasurementService(
 		db.NewFromPool(tdb.Pool()),
 		deliveryRepoImpl.NewMeasurementRepository(),
+		outboxRepo.NewOutboxRepository(db.NewFromPool(tdb.Pool())),
 	)
 
 	return &monitoringHarness{
@@ -124,7 +133,7 @@ func newMonitoringHarness(t *testing.T) *monitoringHarness {
 		deliver:     deliver,
 		measurement: measurement,
 		billing:     billingSvc,
-		repo:        monitoringRepoImpl.NewAdminMonitoringRepository(tdb.Pool()),
+		repo:        monitoringRepoImpl.NewAdminMonitoringRepository(tdb.Pool(), identityquery.NewPostgresReader(db.NewFromPool(tdb.Pool())), financequery.NewPostgresReader(db.NewFromPool(tdb.Pool()))),
 	}
 }
 
@@ -208,8 +217,19 @@ func (h *monitoringHarness) createContract(
 		Targets: []contractapp.PromotionTargetInput{
 			{TargetType: "for_sale", TargetID: targetID},
 		},
+		IdempotencyKey: uuid.New().String(),
 	})
 	require.NoError(t, err)
+	if contract.Status == contractentity.StatusPendingReview {
+		adminID := uuid.New()
+		_, err = h.tdb.Pool().Exec(context.Background(), `
+			INSERT INTO users (id, firebase_uid, email, account_status, created_at, updated_at, role)
+			VALUES ($1, $2, $3, 'active', NOW(), NOW(), 'admin')
+		`, adminID, "fb-admin-"+adminID.String()[:8], adminID.String()+"@test.local")
+		require.NoError(t, err)
+		contract, err = h.contracts.Approve(context.Background(), adminID, contract.ID)
+		require.NoError(t, err)
+	}
 	return contract, targetID
 }
 

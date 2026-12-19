@@ -39,16 +39,21 @@ var allowedContentTypes = map[string]string{
 // mobile client may request. One prefix per domain owned the objects under
 // it; flat images//videos roots are rejected. Prevents path traversal via
 // unexpected folder values.
+//
+// KYC and private evidence namespaces are intentionally absent: KYC uploads
+// go through the dedicated Verification endpoint, and the evidence namespaces
+// remain closed until an ownership/access policy exists. Unknown namespaces
+// fail closed.
 var allowedFolders = map[string]bool{
 	"images/content":  true,
 	"images/commerce": true,
 	"images/chat":     true,
-	"images/evidence": true,
 	"videos/content":  true,
 	"videos/commerce": true,
 	"videos/chat":     true,
-	"videos/evidence": true,
 }
+
+const allowedFoldersMessage = "folder must be one of images/content, images/commerce, images/chat, videos/content, videos/commerce, or videos/chat"
 
 // UploadURLRequest is the request body for POST /api/v1/media/upload-url.
 type UploadURLRequest struct {
@@ -216,6 +221,7 @@ func (h *Handler) RequestUploadURL(c *gin.Context) {
 		// allowlist so a caller can never claim another user's identity or
 		// store key. The folder hint is irrelevant here (no key is minted)
 		// and is not validated — the supplied key itself is the authority.
+		// KYC and private evidence keys are rejected by this allowlist.
 		if err := validateFixedStorageKey(storageKey, req.ContentType, userID); err != nil {
 			response.Error(c, 400, "INVALID_STORAGE_KEY", err.Error())
 			return
@@ -240,7 +246,7 @@ func (h *Handler) RequestUploadURL(c *gin.Context) {
 		}
 	} else {
 		if !allowedFolders[req.Folder] {
-			response.Error(c, 400, "INVALID_FOLDER", "folder must be one of images/content, images/commerce, images/chat, images/evidence, videos/content, videos/commerce, videos/chat, videos/evidence")
+			response.Error(c, 400, "INVALID_FOLDER", allowedFoldersMessage)
 			return
 		}
 		ts := time.Now().UnixMilli()
@@ -259,8 +265,8 @@ func (h *Handler) RequestUploadURL(c *gin.Context) {
 	}
 
 	// Create-once contract (shared media authority):
-	//   - Server-minted content/commerce/chat/evidence keys and versioned
-	//     identity keys are create-once. The presigned PUT is conditional on
+	//   - Server-minted content/commerce/chat keys and versioned identity
+	//     keys are create-once. The presigned PUT is conditional on
 	//     the object not existing, so a URL issued before attach cannot be
 	//     reused to overwrite the validated object after attach.
 	//   - The fixed store photo key intentionally supports replacement, so it
@@ -316,7 +322,7 @@ const canonicalFixedKeyMessage = "storage_key must match images/avatars/{user_id
 // key is create-once. The fixed store photo key is the ONLY key that
 // intentionally supports replacement ("auto-replace old file if exists"); every
 // other key the endpoint can mint or accept is unique per upload (server-minted
-// timestamped content/commerce/chat/evidence keys and versioned identity
+// timestamped content/commerce/chat keys and versioned identity
 // keys). The presign handler uses this to sign If-None-Match: * for create-once
 // keys, so a client cannot replace the object after its first successful PUT
 // (server-side processors such as the video Lambda are a separate authority).

@@ -2,6 +2,7 @@ package application
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 
 	"github.com/google/uuid"
@@ -67,6 +68,8 @@ func resolveMediaReference(value string) string {
 	if trimmed := strings.TrimSpace(value); trimmed != "" {
 		if resolved, err := mediaresolve.ResolveMediaReadURL(trimmed); err == nil {
 			return resolved
+		} else if errors.Is(err, mediaresolve.ErrSensitiveMediaReference) {
+			return ""
 		}
 		return trimmed
 	}

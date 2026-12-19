@@ -1,6 +1,7 @@
 package http
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -9,7 +10,9 @@ import (
 	"github.com/hishumi/backend/internal/audit"
 	"github.com/hishumi/backend/internal/platform/capability"
 	platformconfigApp "github.com/hishumi/backend/internal/platform/config/application"
+	platformconfigCatalog "github.com/hishumi/backend/internal/platform/config/catalog"
 	platformconfigEntity "github.com/hishumi/backend/internal/platform/config/entity"
+	"github.com/hishumi/backend/internal/platform/featureflag"
 	"github.com/hishumi/backend/internal/platform/response"
 	"github.com/hishumi/backend/pkg/db"
 	"github.com/shopspring/decimal"
@@ -31,99 +34,18 @@ import (
 // - No implicit admin fallback
 type PlatformConfigHandler struct {
 	configService    *platformconfigApp.ConfigService
+	featureFlags     featureflag.PublicEvaluator
 	db               *db.DB
 	log              *zap.Logger
 	adminAuditLogger audit.Port
 }
 
-// financialConfigKeys require config.update.financial capability.
-//
-// Promotion pricing and minimum daily budget are financial policy: only the
-// financial authority may change them. `promotion_delivery_enabled` is a
-// platform DELIVERY policy, not pricing, so it stays under the general
-// platform-config authority (config.update.general) and is intentionally NOT
-// listed here.
-var financialConfigKeys = map[string]bool{
-	"for_sale_commission_percent":  true,
-	"auction_commission_percent":   true,
-	"seller_withdrawal_fee_rupiah": true,
-	"min_withdrawal":               true,
-	"max_withdrawal":               true,
-	"withdrawal_threshold":         true,
-	"promotion_cpm":                true,
-	"promotion_min_daily_budget":   true,
-}
-
-// notEditableConfigKeys are declared in the schema but have no active runtime consumer.
-// PUT requests for these keys are rejected with 400 until they are promoted to editable.
-var notEditableConfigKeys = map[string]bool{
-	"min_withdrawal":       true,
-	"max_withdrawal":       true,
-	"withdrawal_threshold": true,
-}
-
-// configValueValidators maps editable numeric keys to their value validation
-// functions. A validator returns a non-nil error when the value is out of
-// range or wrong type.
-var configValueValidators = map[string]func(decimal.Decimal) error{
-	"for_sale_commission_percent":  validatePercent,
-	"auction_commission_percent":   validatePercent,
-	"seller_withdrawal_fee_rupiah": validateNonNegativeInt,
-	"promotion_cpm":                validatePositiveInt,
-	"promotion_min_daily_budget":   validatePositiveInt,
-}
-
-// configTextValidators maps editable text-valued keys to their validators.
-// Text keys are validated on the raw string, never through decimal parsing, so
-// an enum value such as "1" is not silently accepted as a number.
-var configTextValidators = map[string]func(string) error{
-	"promotion_delivery_enabled": validatePromotionDeliveryMode,
-}
-
-// validatePromotionDeliveryMode accepts only the canonical platform delivery
-// gate values. Empty and unknown values are rejected.
-func validatePromotionDeliveryMode(v string) error {
-	if v == "enabled" || v == "disabled" {
-		return nil
-	}
-	return fmt.Errorf("value must be one of: enabled, disabled")
-}
-
-// validatePercent accepts decimals in [0, 100].
-func validatePercent(v decimal.Decimal) error {
-	if v.IsNegative() || v.GreaterThan(decimal.NewFromInt(100)) {
-		return fmt.Errorf("value must be between 0 and 100")
-	}
-	return nil
-}
-
-// validatePositiveAmount accepts any decimal > 0.
-func validatePositiveAmount(v decimal.Decimal) error {
-	if !v.IsPositive() {
-		return fmt.Errorf("value must be greater than 0")
-	}
-	return nil
-}
-
-// validatePositiveInt accepts whole numbers > 0.
-func validatePositiveInt(v decimal.Decimal) error {
-	if !v.IsPositive() || !v.Equal(v.Floor()) {
-		return fmt.Errorf("value must be a positive integer")
-	}
-	return nil
-}
-
-// validateNonNegativeInt accepts whole numbers >= 0 (Rp0 allowed).
-func validateNonNegativeInt(v decimal.Decimal) error {
-	if v.IsNegative() || !v.Equal(v.Floor()) {
-		return fmt.Errorf("value must be a non-negative integer")
-	}
-	return nil
-}
-
 // NewPlatformConfigHandler creates a new PlatformConfigHandler.
+// featureFlags is the canonical Platform feature-flag evaluation boundary;
+// the composition root must wire it explicitly.
 func NewPlatformConfigHandler(
 	configService *platformconfigApp.ConfigService,
+	featureFlags featureflag.PublicEvaluator,
 	db *db.DB,
 	log *zap.Logger,
 ) *PlatformConfigHandler {
@@ -132,6 +54,7 @@ func NewPlatformConfigHandler(
 	}
 	return &PlatformConfigHandler{
 		configService:    configService,
+		featureFlags:     featureFlags,
 		db:               db,
 		log:              log,
 		adminAuditLogger: audit.NewSQLPort(db.Pool()),
@@ -149,7 +72,8 @@ type UpdateConfigRequest struct {
 
 // isFinancialConfigKey checks if a config key requires financial update capability.
 func (h *PlatformConfigHandler) isFinancialConfigKey(key string) bool {
-	return financialConfigKeys[key]
+	def, ok := platformconfigCatalog.Lookup(key)
+	return ok && def.Authority == platformconfigCatalog.AuthorityFinancial
 }
 
 // getRequiredCapability returns the appropriate capability required for updating a config key.
@@ -160,37 +84,10 @@ func (h *PlatformConfigHandler) getRequiredCapability(key string) capability.Cap
 	return capability.CapConfigUpdateGeneral
 }
 
-// validateConfigValue enforces per-key value constraints before any DB write.
-//
-// Returns an error when:
-//   - the key is in notEditableConfigKeys (future-only / no runtime consumer)
-//   - the key has no registered validator (no unvalidated keys are accepted)
-//   - a text validator rejects the raw value
-//   - a numeric key is empty, non-numeric, or fails its range/type validator
+// validateConfigValue delegates to the single Platform config key registry
+// and validator catalog before any DB write.
 func (h *PlatformConfigHandler) validateConfigValue(key, rawValue string) error {
-	if notEditableConfigKeys[key] {
-		return fmt.Errorf("config key %q is not currently editable (no active runtime consumer)", key)
-	}
-
-	if validate, ok := configTextValidators[key]; ok {
-		return validate(rawValue)
-	}
-
-	validator, ok := configValueValidators[key]
-	if !ok {
-		return fmt.Errorf("config key %q has no value validator", key)
-	}
-
-	if rawValue == "" {
-		return fmt.Errorf("value must not be empty")
-	}
-
-	d, err := decimal.NewFromString(rawValue)
-	if err != nil {
-		return fmt.Errorf("value must be a valid number")
-	}
-
-	return validator(d)
+	return platformconfigCatalog.ValidateValue(key, rawValue)
 }
 
 // ============================================================================
@@ -361,15 +258,24 @@ func (h *PlatformConfigHandler) UpdateConfig(c *gin.Context) {
 		return
 	}
 
-	// Try to parse as decimal first, fall back to text. The old-value read,
-	// the config mutation, the audit record, and the response read all run in
-	// ONE transaction: an audit failure rolls back the config change.
+	// Resolve the registered type after validation. Numeric keys are always
+	// stored as numeric; text keys (including feature flags) are always stored
+	// as text, never inferred from decimal parseability.
+	def, ok := platformconfigCatalog.Lookup(key)
+	if !ok {
+		response.BadRequest(c, "Invalid config key")
+		return
+	}
 	var err error
 	var updated *platformconfigEntity.Config
-	isNumeric := false
+	isNumeric := def.Type == platformconfigCatalog.ValueTypeNumeric
 	var decimalValue decimal.Decimal
-	if parsed, parseErr := decimal.NewFromString(req.Value); parseErr == nil {
-		isNumeric = true
+	if isNumeric {
+		parsed, parseErr := decimal.NewFromString(req.Value)
+		if parseErr != nil {
+			response.BadRequest(c, "Invalid config value: value must be a valid number")
+			return
+		}
 		decimalValue = parsed
 	}
 
@@ -441,20 +347,13 @@ func (h *PlatformConfigHandler) UpdateConfig(c *gin.Context) {
 // PUBLIC ENDPOINTS - Feature Flag Check
 // ============================================================================
 
-// publicFeatureFlagKeys is the closed allowlist of platform config keys that
-// may be projected through the authenticated client feature-flag endpoint.
-// Financial, commission, fee, and other internal config keys must never be
-// probed through this surface.
-var publicFeatureFlagKeys = map[string]bool{
-	"promotion_delivery_enabled": true,
-}
-
 // GetFeatureFlag handles GET /api/v1/config/feature/:key
 //
-// Only allowlisted public feature keys are readable. Unknown or non-allowlisted
-// keys fail closed with 404 (never leaking value types or financial config).
-// Text flags are enabled only for the exact canonical "enabled" value; missing
-// config or any other value is disabled.
+// The canonical featureflag boundary owns both the public allowlist and the
+// boolean evaluation. Unknown/non-allowlisted keys fail closed with 404 without
+// touching storage; registered public flags are evaluated through the same
+// fail-closed semantic used by domain consumers. Missing/invalid storage rows
+// and storage failures all fail closed as 503 (never as enabled).
 func (h *PlatformConfigHandler) GetFeatureFlag(c *gin.Context) {
 	ctx := c.Request.Context()
 
@@ -463,37 +362,38 @@ func (h *PlatformConfigHandler) GetFeatureFlag(c *gin.Context) {
 		response.BadRequest(c, "Feature key is required")
 		return
 	}
-	if !publicFeatureFlagKeys[key] {
+	if !featureflag.IsPublicFlag(key) {
 		response.Error(c, http.StatusNotFound, "FEATURE_FLAG_NOT_FOUND", "Feature flag not found")
 		return
 	}
+	if h.featureFlags == nil || h.db == nil {
+		h.log.Error("Feature flag evaluator is not configured", zap.String("key", key))
+		response.Error(c, http.StatusServiceUnavailable, "FEATURE_FLAG_UNAVAILABLE", "Feature flag is temporarily unavailable")
+		return
+	}
 
-	var config *platformconfigEntity.Config
+	var enabled bool
 	err := h.db.WithTx(ctx, func(tx db.Tx) error {
 		var err error
-		config, err = h.configService.GetConfig(ctx, tx, key)
+		enabled, err = h.featureFlags.EvaluatePublic(ctx, tx, key)
 		return err
 	})
-
 	if err != nil {
-		if _, ok := err.(*platformconfigEntity.ConfigNotFoundError); ok {
-			response.Success(c, gin.H{
-				"key":     key,
-				"enabled": false,
-			})
+		if errors.Is(err, featureflag.ErrUnknownFlag) || errors.Is(err, featureflag.ErrFlagNotPublic) {
+			response.Error(c, http.StatusNotFound, "FEATURE_FLAG_NOT_FOUND", "Feature flag not found")
 			return
 		}
-		h.log.Error("Failed to get feature flag",
+		h.log.Error("Failed to evaluate feature flag",
 			zap.String("key", key),
 			zap.Error(err),
 		)
-		response.InternalServerError(c, "Failed to check feature flag")
+		response.Error(c, http.StatusServiceUnavailable, "FEATURE_FLAG_UNAVAILABLE", "Feature flag is temporarily unavailable")
 		return
 	}
 
 	response.Success(c, gin.H{
 		"key":     key,
-		"enabled": h.isFeatureEnabled(config),
+		"enabled": enabled,
 	})
 }
 
@@ -521,14 +421,4 @@ func (h *PlatformConfigHandler) configToResponse(cfg *platformconfigEntity.Confi
 	}
 
 	return resp
-}
-
-// isFeatureEnabled determines if an allowlisted feature flag config is
-// enabled. Only the exact canonical text value "enabled" is true; numeric
-// config values are never interpreted as booleans on this public surface.
-func (h *PlatformConfigHandler) isFeatureEnabled(cfg *platformconfigEntity.Config) bool {
-	if cfg == nil || cfg.ValueText == nil {
-		return false
-	}
-	return *cfg.ValueText == "enabled"
 }

@@ -345,17 +345,15 @@ func (s *OrderCreationService) SetShippingQuoteCheckoutAuthority(a ShippingQuote
 // order mutation. Returns auth.ErrCommerceRestricted when restricted.
 // Fail-closed: an unwired restriction authority denies access.
 func (s *OrderCreationService) requireBuyerNotRestricted(ctx context.Context, tx db.Tx, buyerID uuid.UUID) error {
-	if s.commerceGovRepo == nil {
-		return fmt.Errorf("commerce restriction authority not configured")
-	}
-	restricted, _, err := commercegov.IsUserRestricted(ctx, tx, s.commerceGovRepo, buyerID)
-	if err != nil {
-		return fmt.Errorf("commerce restriction check failed: %w", err)
-	}
-	if restricted {
-		return auth.ErrCommerceRestricted
-	}
-	return nil
+	return commercegov.RequireNotRestricted(ctx, tx, s.commerceGovRepo, buyerID)
+}
+
+// requireSellerNotRestricted enforces the separate Commerce restriction axis
+// on the seller at a NEW transaction boundary (For Sale checkout, auction
+// buy-now). Existing transaction obligations (won-auction settlement) use the
+// obligation authority action and intentionally do not call this guard.
+func (s *OrderCreationService) requireSellerNotRestricted(ctx context.Context, tx db.Tx, sellerID uuid.UUID) error {
+	return commercegov.RequireNotRestricted(ctx, tx, s.commerceGovRepo, sellerID)
 }
 
 // requireBidWinBlockEligibility enforces the Owner-selected bid-win exception
@@ -608,6 +606,12 @@ func (s *OrderCreationService) validateSaleSurfaceForCheckout(
 		}
 		if !hasCapability {
 			return auth.ErrMarketAuthorityRequired
+		}
+		// COMMERCE RESTRICTION (separate axis): a new sale cannot enter the
+		// market through a restricted seller. Existing transaction obligations
+		// take the ActionTransactionObligation branch above and stay exempt.
+		if err := s.requireSellerNotRestricted(ctx, tx, l.SellerID); err != nil {
+			return err
 		}
 	default:
 		return fmt.Errorf("unknown seller authority action: %s", authorityAction)

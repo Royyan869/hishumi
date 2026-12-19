@@ -4,11 +4,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	deliveryentity "github.com/hishumi/backend/internal/pricing/promotion/delivery/entity"
 	deliveryRepo "github.com/hishumi/backend/internal/pricing/promotion/delivery/repository"
 	"github.com/hishumi/backend/pkg/db"
+)
+
+const (
+	// Measurement outbox event catalog names. These live in the Promotion
+	// namespace and follow the established envelope/registry convention
+	// (producer/aggregate type "promotion", schema version 1). The final
+	// cross-domain catalog/versioning policy remains tracked by OQ-P1A-09.
+	measurementEventTypeIncluded   = "promotion.delivery.included"
+	measurementEventTypeImpression = "promotion.delivery.impression"
+	measurementEventTypeClick      = "promotion.delivery.click"
 )
 
 // Sentinels for canonical exposure acknowledgement. Unknown exposure and
@@ -72,14 +84,73 @@ type DeliveryInclusion struct {
 // exposures for the same contract (repeated legitimate delivery across
 // pages/refreshes) legitimately produce multiple impressions and clicks.
 type DeliveryMeasurementService struct {
-	db   db.Transactor
-	repo deliveryRepo.MeasurementRepository
+	db     db.Transactor
+	repo   deliveryRepo.MeasurementRepository
+	outbox OutboxInserter
 }
 
 // NewDeliveryMeasurementService wires the canonical delivery measurement
-// authority.
-func NewDeliveryMeasurementService(db db.Transactor, repo deliveryRepo.MeasurementRepository) *DeliveryMeasurementService {
-	return &DeliveryMeasurementService{db: db, repo: repo}
+// authority with its transactional outbox boundary.
+func NewDeliveryMeasurementService(
+	database db.Transactor,
+	repo deliveryRepo.MeasurementRepository,
+	outbox OutboxInserter,
+) *DeliveryMeasurementService {
+	return &DeliveryMeasurementService{db: database, repo: repo, outbox: outbox}
+}
+
+// SetOutbox overrides the transactional outbox producer (tests/fakes).
+func (s *DeliveryMeasurementService) SetOutbox(outbox OutboxInserter) {
+	s.outbox = outbox
+}
+
+func measurementOutboxEventType(eventType deliveryentity.DeliveryEventType) (string, error) {
+	switch eventType {
+	case deliveryentity.EventTypeIncluded:
+		return measurementEventTypeIncluded, nil
+	case deliveryentity.EventTypeImpression:
+		return measurementEventTypeImpression, nil
+	case deliveryentity.EventTypeClick:
+		return measurementEventTypeClick, nil
+	default:
+		return "", fmt.Errorf("unsupported delivery measurement event type %q", string(eventType))
+	}
+}
+
+// emitMeasurementOutboxTx appends the durable outbox event for one persisted
+// measurement observation inside the SAME Promotion-local transaction as the
+// measurement row. Failure returns an error so the caller transaction rolls
+// back the measurement mutation (fail-closed).
+func (s *DeliveryMeasurementService) emitMeasurementOutboxTx(
+	ctx context.Context,
+	tx db.Tx,
+	event *deliveryentity.DeliveryEvent,
+) error {
+	if s.outbox == nil {
+		return errors.New("promotion measurement outbox is not configured")
+	}
+	eventType, err := measurementOutboxEventType(event.EventType)
+	if err != nil {
+		return err
+	}
+	payload := map[string]any{
+		"delivery_event_id": event.ID.String(),
+		"contract_id":       event.ContractID.String(),
+		"target_type":       event.TargetType,
+		"target_id":         event.TargetID.String(),
+		"viewer_id":         event.ViewerID.String(),
+		"event_type":        string(event.EventType),
+		"exposure_id":       event.ExposureID.String(),
+		"occurred_at":       event.ServerOccurredAt.UTC().Format(time.RFC3339),
+	}
+	envelope := outboxpkg.NewEnvelope(eventType, event.ID, payload)
+	// Event timestamp authority is the same database server clock used for the
+	// measurement row itself.
+	envelope.OccurredAt = event.ServerOccurredAt.UTC()
+	if err := s.outbox.Append(ctx, tx, envelope); err != nil {
+		return fmt.Errorf("append %s outbox event: %w", eventType, err)
+	}
+	return nil
 }
 
 // RecordIncluded persists one 'included' observation per unique contract in
@@ -112,6 +183,9 @@ func (s *DeliveryMeasurementService) RecordIncluded(ctx context.Context, inclusi
 			}
 			if err := s.repo.RecordDeliveryEvent(ctx, tx, ev); err != nil {
 				return fmt.Errorf("record delivery event for contract %s: %w", inc.ContractID, err)
+			}
+			if err := s.emitMeasurementOutboxTx(ctx, tx, ev); err != nil {
+				return fmt.Errorf("publish delivery inclusion event for contract %s: %w", inc.ContractID, err)
 			}
 			issued[inc.ContractID] = exposureID
 		}
@@ -171,11 +245,14 @@ func (s *DeliveryMeasurementService) AcknowledgeImpression(ctx context.Context, 
 		if err := s.repo.RecordDeliveryEvent(ctx, tx, imp); err != nil {
 			if errors.Is(err, deliveryRepo.ErrImpressionAlreadyRecorded) {
 				// Idempotent retry: a prior identical acknowledgement already
-				// produced the impression.
+				// produced the impression (and its outbox publication).
 				acknowledged = true
 				return nil
 			}
 			return err
+		}
+		if err := s.emitMeasurementOutboxTx(ctx, tx, imp); err != nil {
+			return fmt.Errorf("publish delivery impression event: %w", err)
 		}
 		acknowledged = true
 		return nil
@@ -237,11 +314,14 @@ func (s *DeliveryMeasurementService) AcknowledgeClick(ctx context.Context, viewe
 		if err := s.repo.RecordDeliveryEvent(ctx, tx, click); err != nil {
 			if errors.Is(err, deliveryRepo.ErrClickAlreadyRecorded) {
 				// Idempotent retry: a prior identical acknowledgement already
-				// produced the click.
+				// produced the click (and its outbox publication).
 				acknowledged = true
 				return nil
 			}
 			return err
+		}
+		if err := s.emitMeasurementOutboxTx(ctx, tx, click); err != nil {
+			return fmt.Errorf("publish delivery click event: %w", err)
 		}
 		acknowledged = true
 		return nil

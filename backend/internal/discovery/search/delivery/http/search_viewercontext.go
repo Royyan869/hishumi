@@ -9,7 +9,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/hishumi/backend/internal/discovery/search/entity"
 	"github.com/hishumi/backend/internal/governance/viewercontext"
+	identityquery "github.com/hishumi/backend/internal/identity/query"
 	capabilityctx "github.com/hishumi/backend/internal/platform/capability"
+	graphquery "github.com/hishumi/backend/internal/social/graph/query"
+	postquery "github.com/hishumi/backend/internal/social/post/query"
 	"github.com/hishumi/backend/pkg/db"
 	"go.uber.org/zap"
 )
@@ -44,7 +47,7 @@ import (
 // overlay content. The PublicHandle is left empty here; future material
 // tasks may attach it from a canonical username binding (users.username)
 // without violating this rule.
-func constructSearchPostViewerContext(c *gin.Context, tx db.Tx) *viewercontext.ViewerContext {
+func constructSearchPostViewerContext(c *gin.Context, tx db.Tx, identityReader identityquery.Reader) *viewercontext.ViewerContext {
 	// TASK04: user_id is the sole identity key. Absent key → anonymous.
 	userIDVal, userIDPresent := c.Get("user_id")
 	if !userIDPresent {
@@ -92,7 +95,7 @@ func constructSearchPostViewerContext(c *gin.Context, tx db.Tx) *viewercontext.V
 	if c.Request != nil {
 		reqCtx = c.Request.Context()
 	}
-	lifecycle := hydrateViewerLifecycle(reqCtx, tx, userID)
+	lifecycle := hydrateViewerLifecycle(reqCtx, tx, identityReader, userID)
 
 	capability := viewercontext.CapabilityOverlay{}
 	if v, exists := c.Get("is_admin"); exists {
@@ -126,30 +129,34 @@ func constructSearchPostViewerContext(c *gin.Context, tx db.Tx) *viewercontext.V
 // only the coarsened LifecycleOverlay is returned per
 // docs/05-rollout/search-content-viewer-lifecycle-hydration-runtime-
 // task-design.md §5.4.
-func hydrateViewerLifecycle(ctx context.Context, tx db.Tx, viewerID uuid.UUID) viewercontext.LifecycleOverlay {
-	if tx == nil {
+func hydrateViewerLifecycle(
+	ctx context.Context,
+	tx db.Tx,
+	identityReader identityquery.Reader,
+	viewerID uuid.UUID,
+) viewercontext.LifecycleOverlay {
+	if tx == nil || identityReader == nil {
 		// nil tx is treated identically to a DB error — hydrated=false.
 		// This path is hit in unit tests that stub anonymous/early-return
 		// paths; it must not default-active in production.
 		return viewercontext.NewLifecycleOverlay(viewercontext.PublicLifecycleStateActive, false)
 	}
 
-	const q = `SELECT account_status, deleted_at FROM users WHERE id = $1`
-	var accountStatus string
-	var deletedAt interface{}
-	if err := tx.QueryRow(ctx, q, viewerID).Scan(&accountStatus, &deletedAt); err != nil {
-		// DB error or missing row — log at WARN level (user_id_hashed, no
-		// raw SQL error text per docs/05-rollout/search-endpoint-telemetry-
-		// enum-design.md §11.3); continue with hydrated=false.
-		zap.L().Warn("viewer lifecycle hydration failed",
-			zap.String("unknown_source", "viewer_lifecycle"),
-			zap.String("user_id_hashed", hashViewerID(viewerID)),
-		)
-		return viewercontext.NewLifecycleOverlay(viewercontext.PublicLifecycleStateActive, false)
+	factsByID, err := identityReader.GetUsersLifecycleFacts(ctx, tx, []uuid.UUID{viewerID})
+	if err == nil {
+		if facts, ok := factsByID[viewerID]; ok {
+			state := viewercontext.CoarsenLifecycle(facts.AccountStatus, facts.IsDeleted)
+			return viewercontext.NewLifecycleOverlay(state, true)
+		}
 	}
-
-	state := viewercontext.CoarsenLifecycle(accountStatus, deletedAt != nil)
-	return viewercontext.NewLifecycleOverlay(state, true)
+	// DB error or missing row — log at WARN level (user_id_hashed, no
+	// raw SQL error text per docs/05-rollout/search-endpoint-telemetry-
+	// enum-design.md §11.3); continue with hydrated=false.
+	zap.L().Warn("viewer lifecycle hydration failed",
+		zap.String("unknown_source", "viewer_lifecycle"),
+		zap.String("user_id_hashed", hashViewerID(viewerID)),
+	)
+	return viewercontext.NewLifecycleOverlay(viewercontext.PublicLifecycleStateActive, false)
 }
 
 // hashViewerID returns a 16-char hex one-way hash of the viewer UUID for
@@ -195,6 +202,8 @@ func hashViewerID(id uuid.UUID) string {
 func hydrateSearchPostTargetContext(
 	ctx context.Context,
 	tx db.Tx,
+	identityReader identityquery.Reader,
+	postReader postquery.Reader,
 	posts []*entity.PostPreview,
 ) *viewercontext.TargetContext {
 	tc := viewercontext.NewTargetContext()
@@ -230,33 +239,33 @@ func hydrateSearchPostTargetContext(
 		postIDs = append(postIDs, id)
 	}
 
-	authorLifecycle := batchHydrateAuthorLifecycle(ctx, tx, authorIDs)
+	authorLifecycle := batchHydrateAuthorLifecycle(ctx, tx, identityReader, authorIDs)
 	tc.WithAuthorLifecycle(authorLifecycle)
 
-	contentModeration := batchHydratePostModeration(ctx, tx, postIDs)
+	contentModeration := batchHydratePostModeration(ctx, tx, postReader, postIDs)
 	tc.WithPostModeration(contentModeration)
 
 	return tc
 }
 
-// batchHydrateAuthorLifecycle issues the canonical batched lifecycle
-// resolution against `users` for the given author IDs.
+// batchHydrateAuthorLifecycle resolves author lifecycle through the Identity
+// owner query contract for the given author IDs.
 //
-// The query is read-only and additive — it does NOT modify the legacy
+// The read is read-only and additive — it does NOT modify the legacy
 // content-search SQL per docs/05-rollout/search-content-viewercontext-
 // runtime-threading-task-design.md §7.5.
 func batchHydrateAuthorLifecycle(
 	ctx context.Context,
 	tx db.Tx,
+	identityReader identityquery.Reader,
 	authorIDs []uuid.UUID,
 ) map[uuid.UUID]viewercontext.PublicLifecycleState {
 	out := make(map[uuid.UUID]viewercontext.PublicLifecycleState, len(authorIDs))
-	if len(authorIDs) == 0 {
+	if tx == nil || identityReader == nil || len(authorIDs) == 0 {
 		return out
 	}
 
-	const q = `SELECT id, account_status, deleted_at FROM users WHERE id = ANY($1)`
-	rows, err := tx.Query(ctx, q, authorIDs)
+	factsByID, err := identityReader.GetUsersLifecycleFacts(ctx, tx, authorIDs)
 	if err != nil {
 		// Hydration error — return what we have (empty map). Consumers
 		// (future seam runner) emit UNKNOWN per viewer-context-contract.md
@@ -265,18 +274,8 @@ func batchHydrateAuthorLifecycle(
 		// context-runtime-threading-task-design.md §10.9.
 		return out
 	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var (
-			id            uuid.UUID
-			accountStatus string
-			deletedAt     interface{}
-		)
-		if err := rows.Scan(&id, &accountStatus, &deletedAt); err != nil {
-			continue
-		}
-		out[id] = viewercontext.CoarsenLifecycle(accountStatus, deletedAt != nil)
+	for id, facts := range factsByID {
+		out[id] = viewercontext.CoarsenLifecycle(facts.AccountStatus, facts.IsDeleted)
 	}
 
 	return out
@@ -296,28 +295,19 @@ func batchHydrateAuthorLifecycle(
 func batchHydratePostModeration(
 	ctx context.Context,
 	tx db.Tx,
+	postReader postquery.Reader,
 	postIDs []uuid.UUID,
 ) map[uuid.UUID]viewercontext.PostModerationState {
 	out := make(map[uuid.UUID]viewercontext.PostModerationState, len(postIDs))
-	if len(postIDs) == 0 {
+	if tx == nil || postReader == nil || len(postIDs) == 0 {
 		return out
 	}
 
-	const q = `SELECT id, is_hidden FROM posts WHERE id = ANY($1)`
-	rows, err := tx.Query(ctx, q, postIDs)
+	moderationByID, err := postReader.GetPostModerationFacts(ctx, tx, postIDs)
 	if err != nil {
 		return out
 	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var (
-			id       uuid.UUID
-			isHidden bool
-		)
-		if err := rows.Scan(&id, &isHidden); err != nil {
-			continue
-		}
+	for id, isHidden := range moderationByID {
 		if isHidden {
 			out[id] = viewercontext.PostModerationStateHidden
 		} else {
@@ -347,6 +337,7 @@ func batchHydratePostModeration(
 func hydrateSearchPostRelationship(
 	ctx context.Context,
 	tx db.Tx,
+	graphReader graphquery.Reader,
 	vc *viewercontext.ViewerContext,
 	posts []*entity.PostPreview,
 ) *viewercontext.ViewerContext {
@@ -378,33 +369,18 @@ func hydrateSearchPostRelationship(
 		authorIDs = append(authorIDs, id)
 	}
 
-	// Bidirectional `user_blocks` resolution: viewer blocks any author OR
-	// any author blocks viewer.
-	const q = `
-		SELECT DISTINCT
-			CASE
-				WHEN blocker_id = $1 THEN blocked_id
-				ELSE blocker_id
-			END AS other_id
-		FROM user_blocks
-		WHERE (blocker_id = $1 AND blocked_id = ANY($2))
-		   OR (blocked_id = $1 AND blocker_id = ANY($2))
-	`
-	rows, err := tx.Query(ctx, q, viewerID, authorIDs)
+	if tx == nil || graphReader == nil {
+		return vc
+	}
+	blockedSet, err := graphReader.GetBidirectionalBlockedUserIDs(ctx, tx, viewerID, authorIDs)
 	if err != nil {
 		// Hydration error — leave overlay unhydrated; future seam runner
 		// emits UNKNOWN. We do NOT escalate; per task-design §10.9 user-
 		// visible response is unaffected by hydration failures.
 		return vc
 	}
-	defer rows.Close()
-
-	blocked := make([]uuid.UUID, 0)
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			continue
-		}
+	blocked := make([]uuid.UUID, 0, len(blockedSet))
+	for id := range blockedSet {
 		if id == uuid.Nil {
 			continue
 		}

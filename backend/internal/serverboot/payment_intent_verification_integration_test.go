@@ -23,8 +23,9 @@ import (
 	billingapp "github.com/hishumi/backend/internal/finance/billing/application"
 	billingrepo "github.com/hishumi/backend/internal/finance/billing/infrastructure/repository"
 	paymentapp "github.com/hishumi/backend/internal/integration/payment/application"
-	paymentrepo "github.com/hishumi/backend/internal/integration/payment/infrastructure/repository"
 	paymenthttp "github.com/hishumi/backend/internal/integration/payment/delivery/http"
+	paymentrepo "github.com/hishumi/backend/internal/integration/payment/infrastructure/repository"
+	"github.com/hishumi/backend/internal/platform/geography"
 	"github.com/hishumi/backend/internal/platform/logger"
 	contractapp "github.com/hishumi/backend/internal/pricing/promotion/contract/application"
 	pricingtokenentity "github.com/hishumi/backend/internal/pricing/token/entity"
@@ -187,7 +188,7 @@ func newPaymentIntentHarness(t *testing.T, gateway paymentapp.SnapGateway) *paym
 	log, err := logger.New("error", "json", "stdout")
 	require.NoError(t, err)
 
-	contractService := contractapp.NewPromotionContractService(pgxDB, nil, nil, nil, nil)
+	contractService := contractapp.NewPromotionContractService(pgxDB, nil, nil, nil, nil, nil, geography.NewRepository(pgxDB.Pool()))
 	billingPaymentInitiation := billingapp.NewBillingPaymentInitiationService(appDB, billingRepo, paymentRepo, contractService)
 	pricingTokenReader := &testPricingTokenSnapshotReader{tdb: tdb}
 	initiation := paymentapp.NewPaymentInitiationService(

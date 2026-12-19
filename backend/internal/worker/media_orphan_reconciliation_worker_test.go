@@ -1,8 +1,12 @@
 package worker
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
+
+	"github.com/hishumi/backend/internal/platform/s3presign"
 )
 
 // TestShouldDeleteMediaOrphan locks the cleanup decision:
@@ -101,3 +105,73 @@ func TestMediaOrphanPrefixes_LockedToCreationLifecycleFolders(t *testing.T) {
 		}
 	}
 }
+
+type fakePostRefs struct {
+	referenced bool
+	err        error
+}
+
+func (f fakePostRefs) IsMediaReferenced(context.Context, string) (bool, error) {
+	return f.referenced, f.err
+}
+
+type fakeProductRefs struct {
+	referenced bool
+	err        error
+}
+
+func (f fakeProductRefs) IsProductMediaReferenced(context.Context, string) (bool, error) {
+	return f.referenced, f.err
+}
+
+type fakeCreativeRefs struct {
+	referenced bool
+	err        error
+}
+
+func (f fakeCreativeRefs) IsCreativeMediaReferenced(context.Context, string) (bool, error) {
+	return f.referenced, f.err
+}
+
+// TestMediaOrphanReferenceContractFailClosed proves the worker never treats a
+// missing or failing owner-domain reference contract as "unreferenced".
+func TestMediaOrphanReferenceContractFailClosed(t *testing.T) {
+	ctx := context.Background()
+	key := "images/content/check.jpg"
+
+	w := NewMediaOrphanReconciliationWorker(nil, MediaReferenceSources{}, zeroPresignCfg(), nil)
+	if _, err := w.isReferenced(ctx, key); err == nil {
+		t.Fatal("missing owner-domain contracts must fail closed with an error")
+	}
+
+	w = NewMediaOrphanReconciliationWorker(nil, MediaReferenceSources{
+		Posts:     fakePostRefs{referenced: false},
+		Products:  fakeProductRefs{referenced: false},
+		Creatives: fakeCreativeRefs{referenced: true},
+	}, zeroPresignCfg(), nil)
+	got, err := w.isReferenced(ctx, key)
+	if err != nil || !got {
+		t.Fatalf("isReferenced = (%v, %v), want (true, nil) when any owner references key", got, err)
+	}
+
+	for name, refs := range map[string]MediaReferenceSources{
+		"post query error": {
+			Posts: fakePostRefs{err: errors.New("boom")}, Products: fakeProductRefs{}, Creatives: fakeCreativeRefs{},
+		},
+		"product query error": {
+			Posts: fakePostRefs{}, Products: fakeProductRefs{err: errors.New("boom")}, Creatives: fakeCreativeRefs{},
+		},
+		"creative query error": {
+			Posts: fakePostRefs{}, Products: fakeProductRefs{}, Creatives: fakeCreativeRefs{err: errors.New("boom")},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := NewMediaOrphanReconciliationWorker(nil, refs, zeroPresignCfg(), nil)
+			if _, err := w.isReferenced(ctx, key); err == nil {
+				t.Fatal("owner-domain query error must fail closed")
+			}
+		})
+	}
+}
+
+func zeroPresignCfg() s3presign.Config { return s3presign.Config{} }

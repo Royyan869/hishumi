@@ -29,7 +29,7 @@ func TestHydrateOriginalAuthorLifecycles_NilTxReturnsEmpty(t *testing.T) {
 			OriginalAuthorID: ptrUUID(uuid.New()),
 		},
 	}
-	got := hydrateOriginalAuthorLifecycles(context.Background(), nil, items)
+	got := hydrateOriginalAuthorLifecycles(context.Background(), nil, nil, items)
 	if len(got) != 0 {
 		t.Errorf("nil-tx must return empty map; got %d entries", len(got))
 	}
@@ -38,12 +38,12 @@ func TestHydrateOriginalAuthorLifecycles_NilTxReturnsEmpty(t *testing.T) {
 // TestHydrateOriginalAuthorLifecycles_EmptyItemsReturnsEmpty verifies that
 // an empty or nil items slice returns an empty map without panicking.
 func TestHydrateOriginalAuthorLifecycles_EmptyItemsReturnsEmpty(t *testing.T) {
-	got := hydrateOriginalAuthorLifecycles(context.Background(), nil, nil)
+	got := hydrateOriginalAuthorLifecycles(context.Background(), nil, nil, nil)
 	if len(got) != 0 {
 		t.Errorf("nil items must return empty map; got %d entries", len(got))
 	}
 
-	got2 := hydrateOriginalAuthorLifecycles(context.Background(), nil, []*feedentity.FeedItem{})
+	got2 := hydrateOriginalAuthorLifecycles(context.Background(), nil, nil, []*feedentity.FeedItem{})
 	if len(got2) != 0 {
 		t.Errorf("empty items must return empty map; got %d entries", len(got2))
 	}
@@ -59,7 +59,7 @@ func TestHydrateOriginalAuthorLifecycles_NonRepostItemsReturnsEmpty(t *testing.T
 	}
 	// Nil tx is safe here because the ID set will be empty; the function
 	// returns before ever touching the tx.
-	got := hydrateOriginalAuthorLifecycles(context.Background(), nil, items)
+	got := hydrateOriginalAuthorLifecycles(context.Background(), nil, nil, items)
 	if len(got) != 0 {
 		t.Errorf("non-repost items must produce empty map; got %d entries", len(got))
 	}
@@ -73,7 +73,7 @@ func TestHydrateOriginalAuthorLifecycles_NilItemSkipped(t *testing.T) {
 		{ID: uuid.New(), AuthorID: uuid.New(), Status: "active"},
 	}
 	// Should not panic even with a nil element.
-	got := hydrateOriginalAuthorLifecycles(context.Background(), nil, items)
+	got := hydrateOriginalAuthorLifecycles(context.Background(), nil, nil, items)
 	if len(got) != 0 {
 		t.Errorf("nil-item slice must produce empty map; got %d entries", len(got))
 	}

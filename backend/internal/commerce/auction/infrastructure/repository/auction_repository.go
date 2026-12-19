@@ -528,6 +528,7 @@ func (r *AuctionRepository) SyncSellerOrigin(ctx context.Context, tx db.Tx, sell
 			UPDATE auctions
 			SET province_id = NULL, city_id = NULL, updated_at = NOW()
 			WHERE seller_id = $1 AND status IN ('scheduled', 'active', 'lapsed')
+			  AND (province_id IS NOT NULL OR city_id IS NOT NULL)
 		`, sellerID)
 		if err != nil {
 			return fmt.Errorf("clear auction origin failed: %w", err)
@@ -538,6 +539,7 @@ func (r *AuctionRepository) SyncSellerOrigin(ctx context.Context, tx db.Tx, sell
 		UPDATE auctions
 		SET province_id = $2, city_id = $3, updated_at = NOW()
 		WHERE seller_id = $1 AND status IN ('scheduled', 'active', 'lapsed')
+		  AND (province_id IS DISTINCT FROM $2 OR city_id IS DISTINCT FROM $3)
 	`, sellerID, provinceID, cityID)
 	if err != nil {
 		return fmt.Errorf("sync auction origin failed: %w", err)

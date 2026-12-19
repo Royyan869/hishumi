@@ -480,7 +480,7 @@ func (s *AddressService) SetPrimary(
 // references and IDs — never street address/contact/PII.
 func (s *AddressService) emitAddressChanged(ctx context.Context, tx db.Tx, userID uuid.UUID) error {
 	if s.outbox == nil {
-		return nil
+		return fmt.Errorf("address outbox is not configured")
 	}
 	primary, err := s.repo.GetPrimaryByUserID(ctx, tx, userID)
 	if err != nil {
@@ -500,7 +500,13 @@ func (s *AddressService) emitAddressChanged(ctx context.Context, tx db.Tx, userI
 	if err != nil {
 		return fmt.Errorf("marshal identity.address.changed payload: %w", err)
 	}
-	env := outboxpkg.NewEnvelope(events.EventIdentityAddressChanged, userID, data)
+	// An account legitimately changes address many times. The aggregate-level
+	// key alone would collapse every later change into the first outbox row
+	// (Append dedupes on idempotency_key), so each committed state transition
+	// gets its own occurrence suffix. Consumer retries still dedupe by event ID.
+	env := outboxpkg.NewEnvelopeWithSuffix(
+		events.EventIdentityAddressChanged, userID, data, uuid.New().String(),
+	)
 	if err := s.outbox.Append(ctx, tx, env); err != nil {
 		return fmt.Errorf("append identity.address.changed event: %w", err)
 	}

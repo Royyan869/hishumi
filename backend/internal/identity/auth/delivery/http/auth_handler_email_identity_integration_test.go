@@ -17,6 +17,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/hishumi/backend/internal/config"
 	authhttp "github.com/hishumi/backend/internal/identity/auth/delivery/http"
+	platformconfigApp "github.com/hishumi/backend/internal/platform/config/application"
+	platformconfigRepo "github.com/hishumi/backend/internal/platform/config/infrastructure/repository"
 	"github.com/hishumi/backend/internal/platform/logger"
 	"github.com/hishumi/backend/pkg/firebase"
 	"github.com/hishumi/backend/pkg/testdb"
@@ -36,6 +38,7 @@ func setupEmailIdentityHandlerTest(t *testing.T) (*testdb.TestDB, *authhttp.Auth
 
 	fb := firebase.NewMockClient(&logger.Logger{Logger: log})
 	handler := authhttp.NewAuthHandler(tdb.Pool(), fb, cfg, log)
+	handler.SetActiveTermsVersionReader(platformconfigApp.NewConfigService(platformconfigRepo.NewPlatformConfigRepository()))
 	return tdb, handler, fb, cleanup
 }
 

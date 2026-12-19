@@ -29,6 +29,7 @@ import (
 	"github.com/hishumi/backend/internal/governance/viewercontext"
 	addressEntity "github.com/hishumi/backend/internal/identity/address/entity"
 	"github.com/hishumi/backend/internal/identity/auth"
+	identityquery "github.com/hishumi/backend/internal/identity/query"
 	"github.com/hishumi/backend/internal/middleware"
 	"github.com/hishumi/backend/internal/pkg/blockcheck"
 	"github.com/hishumi/backend/internal/pkg/publiccard"
@@ -57,7 +58,14 @@ type AuctionHandler struct {
 	idempotency *idempotencyRepo.Repository
 	// promotion is the canonical Commerce promotion bridge for the Marketplace
 	// Auction tab. Nil = no promoted sidecar (organic page served unchanged).
-	promotion *commercepromotion.Injector
+	promotion     *commercepromotion.Injector
+	identityQuery identityquery.Reader
+}
+
+// SetIdentityQuery wires the Identity owner query contract used to resolve
+// viewer geography for promotion eligibility.
+func (h *AuctionHandler) SetIdentityQuery(reader identityquery.Reader) {
+	h.identityQuery = reader
 }
 
 // SetPromotionInjector wires the canonical Commerce promotion bridge for the
@@ -947,11 +955,16 @@ func writeRelistAuctionError(c *gin.Context, err error) {
 		response.Error(c, 400, "SHIPPING_NOT_CONFIGURED", err.Error())
 		return
 	}
-	if err == auth.ErrMarketAuthorityRequired {
+	if errors.Is(err, auth.ErrCommerceRestricted) {
+		response.Error(c, http.StatusForbidden, "COMMERCE_RESTRICTED",
+			"Your account has an active commerce restriction. Please wait for the restriction to expire.")
+		return
+	}
+	if errors.Is(err, auth.ErrMarketAuthorityRequired) {
 		response.MarketAuthorityRequired(c, "Active seller subscription required to republish an auction")
 		return
 	}
-	if err == auth.ErrSellerRequired {
+	if errors.Is(err, auth.ErrSellerRequired) {
 		response.Forbidden(c, "Only the auction owner can relist this auction")
 		return
 	}
@@ -1354,7 +1367,7 @@ func (h *AuctionHandler) ListAuctions(c *gin.Context) {
 	// unhydrated overlay fails closed inside the bridge.
 	var geo viewercontext.GeographyOverlay
 	if viewerID != uuid.Nil {
-		geo = viewercontext.ResolveViewerGeography(ctx, h.db.Pool(), viewerID)
+		geo = viewercontext.ResolveViewerGeography(ctx, h.identityQuery, nil, viewerID)
 	}
 	promoted := h.promotion.Inject(
 		ctx,

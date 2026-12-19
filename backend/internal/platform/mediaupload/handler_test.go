@@ -322,6 +322,20 @@ func TestRequestUploadURL_RejectsInvalidOwnedIdentityAndCommerceKeys(t *testing.
 			wantCode:    "INVALID_STORAGE_KEY",
 			wantMessage: "storage_key must match images/avatars/{user_id}/{version}.jpg or .png, images/stores/{user_id}.jpg, images/profile-covers/{user_id}/{version}.jpg, or an owned commerce media key",
 		},
+		{
+			name:        "commerce image key owned by another user",
+			storageKey:  "images/commerce/1712345678901_" + uuid.New().String() + ".jpg",
+			contentType: "image/jpeg",
+			wantCode:    "INVALID_STORAGE_KEY",
+			wantMessage: "storage_key must match images/avatars/{user_id}/{version}.jpg or .png, images/stores/{user_id}.jpg, images/profile-covers/{user_id}/{version}.jpg, or an owned commerce media key",
+		},
+		{
+			name:        "commerce video key owned by another user",
+			storageKey:  "videos/commerce/1712345678901_" + uuid.New().String() + ".mp4",
+			contentType: "video/mp4",
+			wantCode:    "INVALID_STORAGE_KEY",
+			wantMessage: "storage_key must match images/avatars/{user_id}/{version}.jpg or .png, images/stores/{user_id}.jpg, images/profile-covers/{user_id}/{version}.jpg, or an owned commerce media key",
+		},
 	}
 
 	for _, tc := range cases {
@@ -765,7 +779,6 @@ func TestRequestUploadURL_CreateOnceKeysRequireConditionalPut(t *testing.T) {
 		{name: "commerce image", contentType: "image/jpeg", folder: "images/commerce"},
 		{name: "commerce video", contentType: "video/mp4", folder: "videos/commerce"},
 		{name: "chat image", contentType: "image/jpeg", folder: "images/chat"},
-		{name: "evidence image", contentType: "image/jpeg", folder: "images/evidence"},
 		{name: "versioned avatar key", contentType: "image/png", folder: "images/content", storageKey: "images/avatars/" + userID.String() + "/1699999999999.png"},
 		{name: "versioned cover key", contentType: "image/jpeg", folder: "images/content", storageKey: "images/profile-covers/" + userID.String() + "/1699999999999.jpg"},
 		{name: "owned commerce key", contentType: "image/jpeg", folder: "images/commerce", storageKey: "images/commerce/1712345678901_" + userID.String() + ".jpg"},
@@ -835,4 +848,99 @@ func TestCreateOnceStorageKeyRule(t *testing.T) {
 	require.True(t, isCreateOnceStorageKey("images/commerce/1712345678901_"+userID.String()+".jpg"))
 	require.True(t, isCreateOnceStorageKey("images/content/1712345678901_"+userID.String()+".jpg"))
 	require.True(t, isCreateOnceStorageKey("images/avatars/"+userID.String()+"/1699999999999.jpg"))
+}
+
+// TestRequestUploadURL_RejectsProhibitedAndUnknownFolders locks F-P1A-08:
+// generic uploads must never mint URLs for KYC/private evidence namespaces or
+// unknown folders while their ownership/access policy is undefined.
+func TestRequestUploadURL_RejectsProhibitedAndUnknownFolders(t *testing.T) {
+	userID := uuid.MustParse("62d7e998-f5d8-4486-be84-63d81f9c0e6f")
+	handler := NewHandler(
+		s3presign.Config{Region: "ap-southeast-1", AccessKey: "test-access-key", SecretKey: "test-secret-key", Bucket: "hishumi-uploads"},
+		zap.NewNop(),
+	)
+	unattachedCheckerForTest(handler)
+	router := gin.New()
+	router.POST("/media/upload-url", func(c *gin.Context) {
+		c.Set("user_id", userID)
+		handler.RequestUploadURL(c)
+	})
+
+	folders := []string{
+		"images/evidence",
+		"videos/evidence",
+		"images/evidence/nested",
+		"kyc",
+		"kyc/" + userID.String() + "/identity_ktp",
+		"evidence",
+		"images/unknown",
+		"videos/unknown",
+		"",
+	}
+	for _, folder := range folders {
+		t.Run(folder, func(t *testing.T) {
+			body, _ := json.Marshal(UploadURLRequest{ContentType: "image/jpeg", Folder: folder})
+			req := httptest.NewRequest(http.MethodPost, "/media/upload-url", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d; body = %s", w.Code, w.Body.String())
+			}
+			if strings.Contains(w.Body.String(), "upload_url") || strings.Contains(w.Body.String(), "read_url") {
+				t.Fatalf("prohibited/unknown folder must not receive a URL; body = %s", w.Body.String())
+			}
+			var resp response.Response
+			if err := json.Unmarshal(w.Body.Bytes(), &resp); err == nil && resp.Error != nil {
+				if folder != "" && resp.Error.Code != "INVALID_FOLDER" {
+					t.Fatalf("error code = %q; want INVALID_FOLDER", resp.Error.Code)
+				}
+			}
+		})
+	}
+}
+
+// TestRequestUploadURL_RejectsKYCAndEvidenceStorageKeys locks the fixed-key
+// allowlist against cross-namespace presigning of KYC/evidence objects.
+func TestRequestUploadURL_RejectsKYCAndEvidenceStorageKeys(t *testing.T) {
+	userID := uuid.MustParse("62d7e998-f5d8-4486-be84-63d81f9c0e6f")
+	handler := NewHandler(
+		s3presign.Config{Region: "ap-southeast-1", AccessKey: "test-access-key", SecretKey: "test-secret-key", Bucket: "hishumi-uploads"},
+		zap.NewNop(),
+	)
+	unattachedCheckerForTest(handler)
+	router := gin.New()
+	router.POST("/media/upload-url", func(c *gin.Context) {
+		c.Set("user_id", userID)
+		handler.RequestUploadURL(c)
+	})
+
+	keys := []string{
+		"kyc/" + userID.String() + "/identity_ktp/1699999999999.jpg",
+		"images/evidence/1699999999999_" + userID.String() + ".jpg",
+		"videos/evidence/1699999999999_" + userID.String() + ".mp4",
+		"evidence/case-1.jpg",
+	}
+	for _, key := range keys {
+		t.Run(key, func(t *testing.T) {
+			body, _ := json.Marshal(UploadURLRequest{ContentType: "image/jpeg", Folder: "images/content", StorageKey: key})
+			req := httptest.NewRequest(http.MethodPost, "/media/upload-url", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d; body = %s", w.Code, w.Body.String())
+			}
+			var resp response.Response
+			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if resp.Error == nil || resp.Error.Code != "INVALID_STORAGE_KEY" {
+				t.Fatalf("error = %#v; want INVALID_STORAGE_KEY", resp.Error)
+			}
+			if strings.Contains(w.Body.String(), "upload_url") || strings.Contains(w.Body.String(), "read_url") {
+				t.Fatalf("prohibited key must not receive a URL; body = %s", w.Body.String())
+			}
+		})
+	}
 }

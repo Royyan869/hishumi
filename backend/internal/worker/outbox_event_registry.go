@@ -74,6 +74,18 @@ var AcknowledgedNoHandlerEvents = map[string]NoHandlerEntry{
 		Class: NoHandlerFutureHook,
 		Note:  "immutable Qualified Impression billing fact; Finance charge is coordinated synchronously/recovery via promotion_qualification_processes, projection/analytics consumer follows OQ-P1A-09",
 	},
+	"promotion.delivery.included": {
+		Class: NoHandlerFutureHook,
+		Note:  "immutable delivery measurement inclusion observation; outbox publication is durable, consumer/projection deferred by OQ-P1A-09",
+	},
+	"promotion.delivery.impression": {
+		Class: NoHandlerFutureHook,
+		Note:  "immutable client-acknowledged delivery impression observation; outbox publication is durable, consumer/projection deferred by OQ-P1A-09",
+	},
+	"promotion.delivery.click": {
+		Class: NoHandlerFutureHook,
+		Note:  "immutable client-acknowledged delivery click observation; outbox publication is durable, consumer/projection deferred by OQ-P1A-09",
+	},
 
 	// =========================================================================
 	// FINANCE — MONEY EVENTS

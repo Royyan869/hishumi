@@ -9,8 +9,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/hishumi/backend/internal/audit"
-	configapp "github.com/hishumi/backend/internal/platform/config/application"
 	configrepo "github.com/hishumi/backend/internal/platform/config/infrastructure/repository"
+	"github.com/hishumi/backend/internal/platform/featureflag"
 	"github.com/hishumi/backend/internal/platform/outbox"
 	contractapp "github.com/hishumi/backend/internal/pricing/promotion/contract/application"
 	contractentity "github.com/hishumi/backend/internal/pricing/promotion/contract/entity"
@@ -91,7 +91,7 @@ func restartDeliveryService(h *deliveryHarness) *deliveryapp.DeliveryService {
 		contractRepoImpl.NewContractRepository(),
 		deliveryRepoImpl.NewDeliveryRepository(db.NewFromPool(h.tdb.Pool())),
 		h.finance,
-		configapp.NewConfigService(configrepo.NewPlatformConfigRepository()),
+		featureflag.NewService(configrepo.NewPlatformConfigRepository()),
 		&stubEligibility{preflightOperable: true, txBoundaryOperable: true},
 	)
 }

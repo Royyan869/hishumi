@@ -8,10 +8,13 @@ import (
 	commerceshared "github.com/hishumi/backend/internal/commerce/shared"
 	"github.com/hishumi/backend/internal/governance/evaluator"
 	"github.com/hishumi/backend/internal/governance/viewercontext"
+	identityquery "github.com/hishumi/backend/internal/identity/query"
 	"github.com/hishumi/backend/internal/platform/response"
 	feedApp "github.com/hishumi/backend/internal/social/feed/application"
 	"github.com/hishumi/backend/internal/social/feed/entity"
+	graphquery "github.com/hishumi/backend/internal/social/graph/query"
 	postApp "github.com/hishumi/backend/internal/social/post/application"
+	postquery "github.com/hishumi/backend/internal/social/post/query"
 	"github.com/hishumi/backend/pkg/db"
 	"go.uber.org/zap"
 )
@@ -38,6 +41,28 @@ type FeedHandler struct {
 	log               *zap.Logger
 	shadowRunner      *evaluator.FeedShadowRunner // optional; nil disables shadow observability
 	promotionInjector *FeedPromotionInjector      // optional; nil disables promotion injection
+	identityQuery     identityquery.Reader
+	postQuery         postquery.Reader
+	graphQuery        graphquery.Reader
+}
+
+// SetIdentityQuery wires the Identity owner query contract used to resolve
+// viewer geography and viewer/author lifecycle facts. It is required for
+// viewer-context overlay hydration; no direct users SQL is issued by Feed.
+func (h *FeedHandler) SetIdentityQuery(reader identityquery.Reader) {
+	h.identityQuery = reader
+}
+
+// SetPostQuery wires the Social/Post owner query contract used to resolve
+// post moderation facts (is_hidden) without direct posts SQL.
+func (h *FeedHandler) SetPostQuery(reader postquery.Reader) {
+	h.postQuery = reader
+}
+
+// SetGraphQuery wires the Social/Graph owner query contract used to resolve
+// bidirectional block relationship facts without direct user_blocks SQL.
+func (h *FeedHandler) SetGraphQuery(reader graphquery.Reader) {
+	h.graphQuery = reader
 }
 
 // NewFeedHandler creates a new FeedHandler. /feed enforcement is
@@ -97,7 +122,7 @@ func (h *FeedHandler) GetFeed(c *gin.Context) {
 	// re-invocation (inside WithTx below) wires inline viewer-lifecycle
 	// hydration. F8 closed: raw c.Get("user_id") is never the visibility
 	// authority — the ViewerContext is.
-	vc := constructFeedViewerContext(c, nil)
+	vc := constructFeedViewerContext(c, nil, h.identityQuery)
 	isAnonymous := vc.IsAnonymous()
 	callerID := vc.Identity().CanonicalUserID // uuid.Nil for anonymous
 
@@ -144,12 +169,12 @@ func (h *FeedHandler) GetFeed(c *gin.Context) {
 	var origAuthorLifecycles map[uuid.UUID]string // FIX-3: original-author lifecycle map for reposts
 	var viewerLikes map[uuid.UUID]bool
 	err := h.db.WithTx(ctx, func(tx db.Tx) error {
-		vc = constructFeedViewerContext(c, tx)
+		vc = constructFeedViewerContext(c, tx, h.identityQuery)
 		isAnonymous = vc.IsAnonymous()
 		// Geography is an authenticated-viewer overlay; anonymous viewers
 		// have no primary address.
 		if !isAnonymous {
-			vc = vc.WithGeography(viewercontext.ResolveViewerGeography(ctx, tx, callerID))
+			vc = vc.WithGeography(viewercontext.ResolveViewerGeography(ctx, h.identityQuery, tx, callerID))
 		}
 		var err error
 		result, err = h.feedService.GetFeed(ctx, tx, callerID, cursor, limit)
@@ -163,15 +188,15 @@ func (h *FeedHandler) GetFeed(c *gin.Context) {
 		if err != nil {
 			return err
 		}
-		tc = hydrateFeedTargetContext(ctx, tx, result.Items)
+		tc = hydrateFeedTargetContext(ctx, tx, h.identityQuery, h.postQuery, result.Items)
 		// Relationship/block overlay is authenticated-only — an anonymous
 		// viewer has no social graph (the repository already excludes
 		// blocks/mutes through the $1 = nil clause).
 		if !isAnonymous {
-			vc = hydrateFeedRelationship(ctx, tx, vc, result.Items)
+			vc = hydrateFeedRelationship(ctx, tx, h.graphQuery, vc, result.Items)
 		}
 		// FIX-3 — batch-hydrate original-author lifecycle for reposts.
-		origAuthorLifecycles = hydrateOriginalAuthorLifecycles(ctx, tx, result.Items)
+		origAuthorLifecycles = hydrateOriginalAuthorLifecycles(ctx, tx, h.identityQuery, result.Items)
 		return nil
 	})
 

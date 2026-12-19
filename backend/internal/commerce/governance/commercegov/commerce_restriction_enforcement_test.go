@@ -2,10 +2,12 @@ package commercegov
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/hishumi/backend/internal/identity/auth"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -141,6 +143,25 @@ func TestRecordViolationAndRestrict_EXTENDStacking(t *testing.T) {
 	assert.Equal(t, 2, res2.ViolationCount)
 	assert.True(t, res2.RestrictedUntil.After(res1.RestrictedUntil),
 		"second restriction should extend beyond first: %v > %v", res2.RestrictedUntil, res1.RestrictedUntil)
+}
+
+func TestRequireNotRestricted_SeparateAxisGuard(t *testing.T) {
+	userID := uuid.New()
+	active := &fakeRepo{restriction: &Restriction{
+		ID: uuid.New(), UserID: userID, ViolationCount: 1,
+		RestrictedUntil: time.Now().Add(time.Hour), LastViolationID: uuid.New(),
+	}}
+	err := RequireNotRestricted(context.Background(), stubTx{}, active, userID)
+	require.ErrorIs(t, err, auth.ErrCommerceRestricted)
+
+	err = RequireNotRestricted(context.Background(), stubTx{}, &fakeRepo{}, userID)
+	require.NoError(t, err)
+
+	err = RequireNotRestricted(context.Background(), stubTx{}, nil, userID)
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrRepositoryNotConfigured))
+	assert.Contains(t, err.Error(), "commerce restriction authority not configured")
+	assert.NotErrorIs(t, err, auth.ErrCommerceRestricted)
 }
 
 // TestErrCommerceRestricted_IsError proves that auth.ErrCommerceRestricted

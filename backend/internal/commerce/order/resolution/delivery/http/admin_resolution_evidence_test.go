@@ -46,3 +46,29 @@ func TestResolveAdminEvidenceURLs_RefreshesExpiredPresignedReadURL(t *testing.T)
 		t.Fatalf("external evidence URL = %q, want pass-through unchanged", cs.SellerEvidenceURLs[0])
 	}
 }
+
+// TestResolveAdminEvidenceURLs_SensitiveFailsClosed locks the sensitive
+// evidence path: KYC/private keys never become public/CDN URLs and resolution
+// failures never fall back to the raw persisted key or expired presigned URL.
+func TestResolveAdminEvidenceURLs_SensitiveFailsClosed(t *testing.T) {
+	// Invalid/empty presign config forces resolution failure.
+	mediaresolve.SetDefaultConfig(mediaresolve.Config{})
+	t.Cleanup(func() {
+		mediaresolve.SetDefaultConfig(mediaresolve.Config{})
+	})
+
+	rawKey := "evidence/case-1.jpg"
+	expired := "https://hishumi-uploads.s3.ap-southeast-1.amazonaws.com/evidence/case-1.jpg?X-Amz-Signature=expired"
+	kycKey := "kyc/user-1/identity_ktp/ktp.jpg"
+	cs := &resolutionEntity.Case{
+		EvidenceURLs:       []string{rawKey, expired},
+		SellerEvidenceURLs: []string{kycKey},
+	}
+	resolveAdminEvidenceURLs(cs)
+
+	for _, got := range append(append([]string{}, cs.EvidenceURLs...), cs.SellerEvidenceURLs...) {
+		if got != "" {
+			t.Fatalf("sensitive evidence must fail closed to empty on resolution error, got %q", got)
+		}
+	}
+}

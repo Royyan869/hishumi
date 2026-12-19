@@ -2,17 +2,18 @@ package http
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
-	commerceshared "github.com/hishumi/backend/internal/commerce/shared"
+	commercequery "github.com/hishumi/backend/internal/commerce/query"
 	"github.com/hishumi/backend/internal/governance/viewercontext"
+	identityquery "github.com/hishumi/backend/internal/identity/query"
 	"github.com/hishumi/backend/internal/pkg/blockcheck"
 	contractApp "github.com/hishumi/backend/internal/pricing/promotion/contract/application"
 	deliveryApp "github.com/hishumi/backend/internal/pricing/promotion/delivery/application"
 	promoentity "github.com/hishumi/backend/internal/pricing/promotion/entity"
+	promotionquery "github.com/hishumi/backend/internal/pricing/promotion/query"
 	"github.com/jackc/pgx/v5"
 	"go.uber.org/zap"
 )
@@ -40,27 +41,56 @@ type CanonicalSearchHandoff interface {
 // VIEWER BINDING: a Delivery Ticket requires a bound viewer identity
 // (structural self-delivery detection + qualification), so anonymous search
 // viewers receive NO promoted delivery.
+// SearchCommerceHydrationReader is the Commerce owner query contract surface
+// consumed by the search bridge.
+type SearchCommerceHydrationReader interface {
+	GetPublicForSaleCards(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]commercequery.ForSaleCard, error)
+	GetAuctionCards(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]commercequery.AuctionCard, error)
+	GetSellerStoreNames(ctx context.Context, sellerIDs []uuid.UUID) (map[uuid.UUID]string, error)
+}
+
+// SearchIdentityHydrationReader is the Identity owner query contract surface
+// consumed by the search bridge.
+type SearchIdentityHydrationReader interface {
+	GetUsersFacts(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]identityquery.UserFacts, error)
+}
+
+// SearchPromotionCreativeReader is the Pricing/Promotion owner query contract
+// surface consumed by the search bridge.
+type SearchPromotionCreativeReader interface {
+	GetExternalAdCards(ctx context.Context, creativeIDs []uuid.UUID) (map[uuid.UUID]promotionquery.ExternalAdCard, error)
+}
+
 type SearchPromotionInjector struct {
-	canonicalHandoff CanonicalSearchHandoff
-	issuer           deliveryApp.TicketIssuer
-	db               promotionQueryPool
-	log              *zap.Logger
+	canonicalHandoff   CanonicalSearchHandoff
+	issuer             deliveryApp.TicketIssuer
+	db                 promotionQueryPool
+	commerceListings   SearchCommerceHydrationReader
+	identityUsers      SearchIdentityHydrationReader
+	promotionCreatives SearchPromotionCreativeReader
+	log                *zap.Logger
 }
 
 func NewSearchPromotionInjector(
 	canonicalHandoff CanonicalSearchHandoff,
 	issuer deliveryApp.TicketIssuer,
 	database promotionQueryPool,
+	commerceListings SearchCommerceHydrationReader,
+	identityUsers SearchIdentityHydrationReader,
+	promotionCreatives SearchPromotionCreativeReader,
 	log *zap.Logger,
 ) *SearchPromotionInjector {
 	if log == nil {
 		log = zap.NewNop()
 	}
 	return &SearchPromotionInjector{
-		canonicalHandoff: canonicalHandoff,
-		issuer:           issuer,
-		db:               database,
-		log:              log,
+		canonicalHandoff:   canonicalHandoff,
+		issuer:             issuer,
+		db:                 database,
+		commerceListings:   commerceListings,
+		identityUsers:      identityUsers,
+		promotionCreatives: promotionCreatives,
+		log:                log,
 	}
 }
 
@@ -136,6 +166,9 @@ func (inj *SearchPromotionInjector) hydrateSearchPromotedCandidates(
 	ctx context.Context,
 	candidates []contractApp.DeliveryCandidate,
 ) ([]searchHydratedPromotion, error) {
+	if inj.commerceListings == nil || inj.identityUsers == nil || inj.promotionCreatives == nil {
+		return nil, fmt.Errorf("search promotion hydration query contracts are not wired")
+	}
 	var forSaleIDs, auctionIDs, externalAdIDs []uuid.UUID
 	var sellerIDs []uuid.UUID
 	for i := range candidates {
@@ -156,37 +189,69 @@ func (inj *SearchPromotionInjector) hydrateSearchPromotedCandidates(
 			sellerIDs = append(sellerIDs, c.SellerID)
 		}
 	}
-	forSaleCards := make(map[uuid.UUID]*searchForSaleCard)
+	forSaleCards := make(map[uuid.UUID]*commercequery.ForSaleCard)
 	if len(forSaleIDs) > 0 {
-		cards, err := inj.fetchSearchForSaleCards(ctx, forSaleIDs)
+		cards, err := inj.commerceListings.GetPublicForSaleCards(ctx, forSaleIDs)
 		if err != nil {
 			return nil, err
 		}
-		forSaleCards = cards
+		for id, card := range cards {
+			c := card
+			forSaleCards[id] = &c
+		}
 	}
-	auctionCards := make(map[uuid.UUID]*searchAuctionCard)
+	auctionCards := make(map[uuid.UUID]*commercequery.AuctionCard)
 	if len(auctionIDs) > 0 {
-		cards, err := inj.fetchSearchAuctionCards(ctx, auctionIDs)
+		cards, err := inj.commerceListings.GetAuctionCards(ctx, auctionIDs)
 		if err != nil {
 			return nil, err
 		}
-		auctionCards = cards
+		for id, card := range cards {
+			c := card
+			auctionCards[id] = &c
+		}
 	}
-	externalAdCards := make(map[uuid.UUID]*searchExternalAdCard)
+	externalAdCards := make(map[uuid.UUID]*promotionquery.ExternalAdCard)
 	if len(externalAdIDs) > 0 {
-		cards, err := inj.fetchSearchExternalAdCards(ctx, externalAdIDs)
+		cards, err := inj.promotionCreatives.GetExternalAdCards(ctx, externalAdIDs)
 		if err != nil {
 			return nil, err
 		}
-		externalAdCards = cards
+		for id, card := range cards {
+			if card.MediaURL == nil || *card.MediaURL == "" {
+				continue
+			}
+			c := card
+			externalAdCards[id] = &c
+		}
 	}
 	sellerInfos := make(map[uuid.UUID]*searchSellerInfo)
 	if len(sellerIDs) > 0 {
-		infos, err := inj.fetchSearchSellerInfos(ctx, sellerIDs)
+		idFacts, err := inj.identityUsers.GetUsersFacts(ctx, sellerIDs)
 		if err != nil {
 			return nil, err
 		}
-		sellerInfos = infos
+		storeNames, err := inj.commerceListings.GetSellerStoreNames(ctx, sellerIDs)
+		if err != nil {
+			return nil, err
+		}
+		for id, facts := range idFacts {
+			// FAIL-CLOSED: only live, active sellers are hydratable for
+			// promoted search delivery.
+			if facts.AccountStatus != "active" || facts.IsDeleted {
+				continue
+			}
+			username := ""
+			if facts.Username != nil {
+				username = *facts.Username
+			}
+			sellerInfos[id] = &searchSellerInfo{
+				UserID:    id,
+				Username:  username,
+				FarmName:  storeNames[id],
+				Lifecycle: viewercontext.CoarsenLifecycle(facts.AccountStatus, facts.IsDeleted),
+			}
+		}
 	}
 	var result []searchHydratedPromotion
 	for i := range candidates {
@@ -247,37 +312,6 @@ func (inj *SearchPromotionInjector) hydrateSearchPromotedCandidates(
 
 // ---------- Card data structs ----------
 
-type searchForSaleCard struct {
-	ID           uuid.UUID
-	Title        string
-	PricePerUnit int64
-	ImageURL     string
-}
-
-type searchAuctionCard struct {
-	ID          uuid.UUID
-	Title       string
-	StartPrice  int64
-	CurrentBid  *int64
-	BuyNowPrice *int64
-	EndAt       time.Time
-	BidCount    int
-	Status      string
-	ImageURL    string
-}
-
-type searchExternalAdCard struct {
-	ID           uuid.UUID
-	OwnerUserID  uuid.UUID
-	Title        string
-	Description  *string
-	ExternalURL  string
-	CTAType      string
-	MediaURL     *string
-	MediaType    *string
-	ThumbnailURL *string
-}
-
 type searchSellerInfo struct {
 	UserID    uuid.UUID
 	Username  string
@@ -285,199 +319,11 @@ type searchSellerInfo struct {
 	Lifecycle viewercontext.PublicLifecycleState
 }
 
-// ---------- Batch fetch helpers ----------
-
-func (inj *SearchPromotionInjector) fetchSearchForSaleCards(
-	ctx context.Context,
-	ids []uuid.UUID,
-) (map[uuid.UUID]*searchForSaleCard, error) {
-	query := `
-		SELECT fps.id, p.title, fps.price_per_unit, p.media_urls
-		FROM for_sales fps
-		JOIN products p ON p.id = fps.product_id
-		JOIN users u ON u.id = fps.seller_id
-		WHERE fps.id = ANY($1)
-		  AND ` + commerceshared.ForSalePublicDiscoveryPredicateSQL("fps", "u") + `
-	`
-	rows, err := inj.db.Query(ctx, query, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	result := make(map[uuid.UUID]*searchForSaleCard)
-	for rows.Next() {
-		var card searchForSaleCard
-		var mediaURLsRaw json.RawMessage
-		if err := rows.Scan(&card.ID, &card.Title, &card.PricePerUnit, &mediaURLsRaw); err != nil {
-			continue
-		}
-		card.ImageURL = searchExtractFirstMediaURL(mediaURLsRaw)
-		result[card.ID] = &card
-	}
-	return result, nil
-}
-
-func (inj *SearchPromotionInjector) fetchSearchAuctionCards(
-	ctx context.Context,
-	ids []uuid.UUID,
-) (map[uuid.UUID]*searchAuctionCard, error) {
-	query := `
-		SELECT a.id, p.title, a.start_price, a.current_bid, a.buy_now_price,
-		       a.end_at, a.status,
-		       p.media_urls,
-		       (SELECT COUNT(*) FROM auction_bids ab WHERE ab.auction_id = a.id)
-		FROM auctions a
-		LEFT JOIN products p ON p.id = a.product_id
-		WHERE a.id = ANY($1)
-		  AND a.status IN ('scheduled', 'active')
-	`
-	rows, err := inj.db.Query(ctx, query, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	result := make(map[uuid.UUID]*searchAuctionCard)
-	for rows.Next() {
-		var card searchAuctionCard
-		var mediaURLsRaw json.RawMessage
-		if err := rows.Scan(
-			&card.ID, &card.Title, &card.StartPrice, &card.CurrentBid,
-			&card.BuyNowPrice, &card.EndAt, &card.Status,
-			&mediaURLsRaw, &card.BidCount,
-		); err != nil {
-			continue
-		}
-		card.ImageURL = searchExtractFirstMediaURL(mediaURLsRaw)
-		result[card.ID] = &card
-	}
-	return result, nil
-}
-
-func (inj *SearchPromotionInjector) fetchSearchExternalAdCards(
-	ctx context.Context,
-	ids []uuid.UUID,
-) (map[uuid.UUID]*searchExternalAdCard, error) {
-	if inj == nil || inj.db == nil {
-		return map[uuid.UUID]*searchExternalAdCard{}, nil
-	}
-	query := `
-		SELECT cc.id, c.seller_id, cc.object_name, cc.description,
-		       cc.normalized_destination_url, cc.cta_type,
-		       a.url, a.media_type, a.thumbnail_url
-		FROM promotion_contract_creatives cc
-		JOIN promotion_contracts c ON c.id = cc.contract_id
-		LEFT JOIN LATERAL (
-			SELECT a2.url, a2.media_type, a2.thumbnail_url
-			FROM promotion_contract_creative_media m
-			JOIN promotion_creative_media_assets a2 ON a2.id = m.asset_id
-			WHERE m.creative_id = cc.id
-			  AND a2.media_type IN ('image', 'video')
-			ORDER BY m.sort_order ASC, m.created_at ASC
-			LIMIT 1
-		) a ON true
-		WHERE cc.id = ANY($1)
-		  AND cc.status = 'active'
-	`
-	rows, err := inj.db.Query(ctx, query, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	result := make(map[uuid.UUID]*searchExternalAdCard)
-	for rows.Next() {
-		var card searchExternalAdCard
-		var mediaURL, mediaType, thumbnailURL *string
-		if err := rows.Scan(
-			&card.ID, &card.OwnerUserID, &card.Title, &card.Description,
-			&card.ExternalURL, &card.CTAType, &mediaURL, &mediaType, &thumbnailURL,
-		); err != nil {
-			continue
-		}
-		card.MediaURL = mediaURL
-		card.MediaType = mediaType
-		card.ThumbnailURL = thumbnailURL
-		if card.MediaURL == nil || *card.MediaURL == "" {
-			continue
-		}
-		result[card.ID] = &card
-	}
-	return result, nil
-}
-
-func (inj *SearchPromotionInjector) fetchSearchSellerInfos(
-	ctx context.Context,
-	userIDs []uuid.UUID,
-) (map[uuid.UUID]*searchSellerInfo, error) {
-	// SELLER ELIGIBILITY (owner decision, Nov 2026): only live, active
-	// sellers are hydratable for promoted delivery. Suspended, banned and
-	// deleted sellers produce NO info row, and the hydration loop drops
-	// their candidates fail-closed.
-	query := `
-		SELECT u.id,
-		       COALESCE(up.username, '') AS seller_username,
-		       COALESCE(sp.store_name, '') AS seller_farm_name,
-		       u.account_status,
-		       (u.deleted_at IS NOT NULL)
-		FROM users u
-		LEFT JOIN user_profiles up ON up.user_id = u.id
-		LEFT JOIN seller_profiles sp ON sp.user_id = u.id
-		WHERE u.id = ANY($1)
-		  AND u.account_status = 'active'
-		  AND u.deleted_at IS NULL
-	`
-	rows, err := inj.db.Query(ctx, query, userIDs)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	result := make(map[uuid.UUID]*searchSellerInfo)
-	for rows.Next() {
-		var info searchSellerInfo
-		var accountStatus string
-		var isDeleted bool
-		if err := rows.Scan(
-			&info.UserID,
-			&info.Username,
-			&info.FarmName,
-			&accountStatus,
-			&isDeleted,
-		); err != nil {
-			continue
-		}
-		info.Lifecycle = viewercontext.CoarsenLifecycle(accountStatus, isDeleted)
-		result[info.UserID] = &info
-	}
-	return result, nil
-}
-
-func searchExtractFirstMediaURL(raw json.RawMessage) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	var urls []string
-	if err := json.Unmarshal(raw, &urls); err != nil {
-		var items []struct {
-			URL string `json:"url"`
-		}
-		if err := json.Unmarshal(raw, &items); err != nil {
-			return ""
-		}
-		if len(items) > 0 {
-			return items[0].URL
-		}
-		return ""
-	}
-	if len(urls) > 0 {
-		return urls[0]
-	}
-	return ""
-}
-
 // ---------- Response builders (canonical) ----------
 
 func searchBuildForSaleResponseCanonical(
 	c *contractApp.DeliveryCandidate,
-	card *searchForSaleCard,
+	card *commercequery.ForSaleCard,
 	sellerUsername, sellerFarmName, sellerLifecycle string,
 ) map[string]interface{} {
 	cid := c.ContractID
@@ -497,7 +343,7 @@ func searchBuildForSaleResponseCanonical(
 
 func searchBuildAuctionResponseCanonical(
 	c *contractApp.DeliveryCandidate,
-	card *searchAuctionCard,
+	card *commercequery.AuctionCard,
 	sellerUsername, sellerFarmName, sellerLifecycle string,
 ) map[string]interface{} {
 	cid := c.ContractID
@@ -527,7 +373,7 @@ func searchBuildAuctionResponseCanonical(
 
 func searchBuildExternalResponseCanonical(
 	c *contractApp.DeliveryCandidate,
-	card *searchExternalAdCard,
+	card *promotionquery.ExternalAdCard,
 	sellerUsername, sellerFarmName, sellerLifecycle string,
 ) map[string]interface{} {
 	cid := c.ContractID

@@ -72,16 +72,17 @@ func (h *AdminHandler) Detail(c *gin.Context) {
 }
 
 // resolveAdminEvidenceURLs projects persisted evidence references onto fresh
-// readable URLs through the canonical media authority. This does not mutate the
-// stored case: S3 presigned read URLs expire, so an Admin reviewing a case days
-// later would otherwise receive dead links. CDN and external absolute URLs pass
-// through unchanged.
+// readable URLs through the private media resolver (owner-authorized admin
+// surface). The resolver never returns a CDN/public URL for a sensitive key
+// and fails closed on error (no raw key/presigned-URL fallback). This does not
+// mutate the stored case: S3 presigned read URLs expire, so an Admin reviewing
+// a case days later would otherwise receive dead links.
 func resolveAdminEvidenceURLs(cs *resolutionEntity.Case) {
 	for i, evidenceURL := range cs.EvidenceURLs {
-		cs.EvidenceURLs[i] = mediaresolve.ResolveOptionalValue(evidenceURL)
+		cs.EvidenceURLs[i] = mediaresolve.ResolvePrivateOptionalValue(evidenceURL)
 	}
 	for i, evidenceURL := range cs.SellerEvidenceURLs {
-		cs.SellerEvidenceURLs[i] = mediaresolve.ResolveOptionalValue(evidenceURL)
+		cs.SellerEvidenceURLs[i] = mediaresolve.ResolvePrivateOptionalValue(evidenceURL)
 	}
 }
 

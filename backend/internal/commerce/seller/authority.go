@@ -29,9 +29,85 @@ const (
 	ActionTransactionObligation AuthorityAction = "transaction_obligation"
 )
 
-// SellerAuthorityVerdict is the ONE canonical seller-authority predicate owned
-// by Commerce/Seller. Every Go-side consumer evaluates seller authority through
-// this function; unknown actions fail closed.
+// DenyReason is the canonical Commerce/Seller reason vocabulary for a denied
+// seller-authority verdict. The same reason strings feed promotion operability
+// stop-reason classification, so they remain stable values owned here.
+type DenyReason string
+
+const (
+	ReasonNone                 DenyReason = ""
+	ReasonSellerRemoved        DenyReason = "seller_removed"
+	ReasonAccountInactive      DenyReason = "seller_account_inactive"
+	ReasonSellerProfileMissing DenyReason = "seller_profile_missing"
+	ReasonSubscriptionInactive DenyReason = "seller_inactive"
+	ReasonUnknownAction        DenyReason = "unknown_authority_action"
+)
+
+// AuthorityVerdict is the structured result of the ONE seller-authority
+// evaluation. Allowed=true always carries an empty Reason.
+type AuthorityVerdict struct {
+	Allowed bool
+	Reason  DenyReason
+}
+
+// EvaluateSellerAuthority is the ONE canonical Commerce/Seller authority
+// decision. Every consumer (Commerce routes/services, Promotion, Order) consumes
+// this owner-domain rule instead of re-implementing account/profile/subscription
+// checks.
+//
+// Facts:
+//   - accountStatus/isDeleted come from Identity account ownership.
+//   - hasSellerProfile and hasActiveSubscription come from Commerce/Seller
+//     facts (profile existence and an active subscription interval whose
+//     [started_at, expires_at) window contains now).
+//
+// Commerce Restriction is intentionally NOT an input. It is a separate
+// Commerce governance axis composed by consumers at the relevant boundary.
+// Unknown actions fail closed.
+func EvaluateSellerAuthority(
+	action AuthorityAction,
+	accountStatus string,
+	isDeleted bool,
+	hasSellerProfile bool,
+	hasActiveSubscription bool,
+) AuthorityVerdict {
+	switch action {
+	case ActionTransactionObligation:
+		return AuthorityVerdict{Allowed: true}
+	case ActionActiveAuctionContinuation:
+		if isDeleted || accountStatus == "removed" {
+			return AuthorityVerdict{Reason: ReasonSellerRemoved}
+		}
+		if accountStatus != "active" {
+			return AuthorityVerdict{Reason: ReasonAccountInactive}
+		}
+		if !hasSellerProfile {
+			return AuthorityVerdict{Reason: ReasonSellerProfileMissing}
+		}
+		return AuthorityVerdict{Allowed: true}
+	case ActionMarketEntry:
+		if isDeleted || accountStatus == "removed" {
+			return AuthorityVerdict{Reason: ReasonSellerRemoved}
+		}
+		if accountStatus != "active" {
+			return AuthorityVerdict{Reason: ReasonAccountInactive}
+		}
+		if !hasSellerProfile {
+			return AuthorityVerdict{Reason: ReasonSellerProfileMissing}
+		}
+		if !hasActiveSubscription {
+			return AuthorityVerdict{Reason: ReasonSubscriptionInactive}
+		}
+		return AuthorityVerdict{Allowed: true}
+	default:
+		return AuthorityVerdict{Reason: ReasonUnknownAction}
+	}
+}
+
+// SellerAuthorityVerdict is the boolean compatibility surface consumed by
+// existing enforcement adapters (RoleCheckerDB / capability adapter). It is a
+// thin wrapper over EvaluateSellerAuthority so there is exactly ONE predicate.
+// Unknown actions fail closed.
 //
 // Facts:
 //   - accountActive comes from Identity account security.
@@ -46,14 +122,16 @@ func SellerAuthorityVerdict(
 	hasSellerProfile bool,
 	hasActiveSubscription bool,
 ) bool {
-	switch action {
-	case ActionTransactionObligation:
-		return true
-	case ActionActiveAuctionContinuation:
-		return accountActive && hasSellerProfile
-	case ActionMarketEntry:
-		return accountActive && hasSellerProfile && hasActiveSubscription
-	default:
-		return false
+	accountStatus := "active"
+	isDeleted := false
+	if !accountActive {
+		accountStatus = "inactive"
 	}
+	return EvaluateSellerAuthority(
+		action,
+		accountStatus,
+		isDeleted,
+		hasSellerProfile,
+		hasActiveSubscription,
+	).Allowed
 }

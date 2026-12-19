@@ -32,7 +32,7 @@ import (
 // contract is locked.
 
 func TestHydrateFeedTargetContext_EmptyInputReturnsHydratedEmpty(t *testing.T) {
-	tc := hydrateFeedTargetContext(context.Background(), nil, nil)
+	tc := hydrateFeedTargetContext(context.Background(), nil, nil, nil, nil)
 	if tc == nil {
 		t.Fatal("expected non-nil TC")
 	}
@@ -48,7 +48,7 @@ func TestHydrateFeedTargetContext_NilTxReturnsHydratedEmpty(t *testing.T) {
 	items := []*feedentity.FeedItem{
 		{ID: uuid.New(), AuthorID: uuid.New(), Status: "active"},
 	}
-	tc := hydrateFeedTargetContext(context.Background(), nil, items)
+	tc := hydrateFeedTargetContext(context.Background(), nil, nil, nil, items)
 	// Nil tx → batchHydrate* return empty maps; TC.With* still flags
 	// the overlays as hydrated (empty maps, not unhydrated). Per-row
 	// lookups return (zero, false) which the evaluator surfaces as
@@ -64,14 +64,14 @@ func TestHydrateFeedTargetContext_NilTxReturnsHydratedEmpty(t *testing.T) {
 func TestHydrateFeedRelationship_AnonymousReturnsVCUnchanged(t *testing.T) {
 	anon := viewercontext.NewAnonymous(viewercontext.SurfacePublicDiscovery, viewercontext.RequestOriginREST)
 	items := []*feedentity.FeedItem{{ID: uuid.New(), AuthorID: uuid.New(), Status: "active"}}
-	got := hydrateFeedRelationship(context.Background(), nil, anon, items)
+	got := hydrateFeedRelationship(context.Background(), nil, nil, anon, items)
 	if got != anon {
 		t.Error("anonymous VC must be returned unchanged (relationship is topology-empty)")
 	}
 }
 
 func TestHydrateFeedRelationship_NilVCReturnsNil(t *testing.T) {
-	if got := hydrateFeedRelationship(context.Background(), nil, nil, nil); got != nil {
+	if got := hydrateFeedRelationship(context.Background(), nil, nil, nil, nil); got != nil {
 		t.Errorf("nil VC must return nil; got %v", got)
 	}
 }
@@ -84,14 +84,14 @@ func TestHydrateFeedRelationship_EmptyAuthorsAttachesEmptyHydratedSet(t *testing
 		viewercontext.NewLifecycleOverlay(viewercontext.PublicLifecycleStateActive, true),
 		viewercontext.CapabilityOverlay{}, viewercontext.ModerationOverlay{},
 	)
-	got := hydrateFeedRelationship(context.Background(), nil, vc, nil)
+	got := hydrateFeedRelationship(context.Background(), nil, nil, vc, nil)
 	if !got.Relationship().IsHydrated() {
 		t.Error("empty-author hydration must yield IsHydrated()=true")
 	}
 }
 
 func TestHydrateFeedViewerLifecycle_NilTxReturnsUnhydrated(t *testing.T) {
-	lc := hydrateFeedViewerLifecycle(context.Background(), nil, uuid.New())
+	lc := hydrateFeedViewerLifecycle(context.Background(), nil, nil, uuid.New())
 	if lc.IsHydrated() {
 		t.Error("nil tx must yield hydrated=false; the evaluator + feed adapter then fail-OPEN")
 	}
@@ -104,7 +104,7 @@ func TestConstructFeedViewerContext_W3A_AuthenticatedWithNilTxStillHasIdentity(t
 	c.Request = httptest.NewRequest("GET", "/api/v1/feed", nil)
 	uid := uuid.New()
 	c.Set("user_id", uid)
-	vc := constructFeedViewerContext(c, nil)
+	vc := constructFeedViewerContext(c, nil, nil)
 	if vc.IsAnonymous() {
 		t.Fatal("auth path must yield AuthenticatedViewer even when tx is nil")
 	}

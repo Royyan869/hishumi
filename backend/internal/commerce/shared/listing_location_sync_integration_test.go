@@ -1,26 +1,39 @@
 //go:build integration
 
-package shared
+package shared_test
 
 import (
 	"context"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 
-	addressEntity "github.com/hishumi/backend/internal/identity/address/entity"
-	addressRepoImpl "github.com/hishumi/backend/internal/identity/address/infrastructure/repository"
+	auctionApp "github.com/hishumi/backend/internal/commerce/auction/application"
+	forSaleApp "github.com/hishumi/backend/internal/commerce/forsale/application"
+	forSaleRepoImpl "github.com/hishumi/backend/internal/commerce/forsale/infrastructure/repository"
+	productRepoImpl "github.com/hishumi/backend/internal/commerce/product/infrastructure/repository"
+	addressApp "github.com/hishumi/backend/internal/identity/address/application"
+	identityquery "github.com/hishumi/backend/internal/identity/query"
+	chatRepo "github.com/hishumi/backend/internal/interaction/chat/infrastructure/repository"
+	platformevent "github.com/hishumi/backend/internal/platform/event"
+	"github.com/hishumi/backend/internal/platform/events"
+	geography "github.com/hishumi/backend/internal/platform/geography"
+	outboxRepo "github.com/hishumi/backend/internal/platform/outbox/infrastructure/repository"
+	"github.com/hishumi/backend/internal/worker"
 	"github.com/hishumi/backend/pkg/db"
 	"github.com/hishumi/backend/pkg/testdb"
 )
 
-// GEO-2 trigger contract: the addresses trigger mirrors the primary address
-// onto ACTIVE listings only. Terminal rows keep their stamped geo on both the
-// copy branch (primary change) and the clear branch (primary lost).
+// DC-07 / OQ-P1A-11: primary address changes propagate to active Commerce
+// listing origin projections through the Identity outbox event and the
+// Commerce-local consumer, never through cross-domain DB triggers. Terminal
+// rows keep their historical projection.
 
-func seedTriggerSeller(t *testing.T, tdb *testdb.TestDB, ctx context.Context) uuid.UUID {
+func seedListingOriginSeller(t *testing.T, tdb *testdb.TestDB, ctx context.Context) uuid.UUID {
 	t.Helper()
 	sellerID := uuid.New()
 	_, err := tdb.Pool().Exec(ctx, `
@@ -28,43 +41,54 @@ func seedTriggerSeller(t *testing.T, tdb *testdb.TestDB, ctx context.Context) uu
 		VALUES ($1, $2, $3, 'active', NOW(), NOW(), NOW())
 	`, sellerID, "fb-"+sellerID.String(), sellerID.String()+"@test.invalid")
 	require.NoError(t, err)
-	_, err = tdb.Pool().Exec(ctx, `
-		INSERT INTO seller_profiles (user_id, store_name, created_at, updated_at)
-		VALUES ($1, 'Toko Mirror', NOW(), NOW())
-	`, sellerID)
-	require.NoError(t, err)
 	return sellerID
 }
 
-func seedTriggerAddress(t *testing.T, tdb *testdb.TestDB, ctx context.Context, sellerID uuid.UUID) {
+func seedListingOriginAddress(
+	t *testing.T,
+	dbConn *db.DB,
+	sellerID uuid.UUID,
+	provinceID, cityID, districtID, villageID string,
+) uuid.UUID {
 	t.Helper()
-	addr, err := addressEntity.NewAddress(
-		sellerID, "Home",
-		"34", "Daerah Istimewa Yogyakarta",
-		"3404", "Kabupaten Sleman",
-		"340401", "Gamping",
-		"3404012001", "Balecatur",
-		"Jl. Mirror 1", "55200",
-		nil, nil, "", true, false,
-	)
-	require.NoError(t, err)
-	require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
-		return addressRepoImpl.NewAddressRepository().Create(ctx, tx, addr)
+	outbox := outboxRepo.NewOutboxRepository(dbConn)
+	svc := addressApp.NewAddressService()
+	svc.SetLogger(zap.NewNop())
+	svc.SetGeographyValidator(geography.NewValidator())
+	svc.SetOutbox(outbox)
+
+	var addressID uuid.UUID
+	require.NoError(t, dbConn.WithTx(context.Background(), func(tx db.Tx) error {
+		created, err := svc.CreateAddress(context.Background(), tx, addressApp.CreateAddressInput{
+			UserID:        sellerID,
+			Nickname:      "Home",
+			ProvinceID:    provinceID,
+			CityID:        cityID,
+			DistrictID:    districtID,
+			VillageID:     villageID,
+			StreetAddress: "Jl. Mirror 1",
+		})
+		if err != nil {
+			return err
+		}
+		addressID = created.ID
+		return nil
 	}))
+	return addressID
 }
 
-func seedTriggerProduct(t *testing.T, tdb *testdb.TestDB, ctx context.Context, sellerID uuid.UUID) uuid.UUID {
+func seedListingOriginProduct(t *testing.T, tdb *testdb.TestDB, ctx context.Context, sellerID uuid.UUID) uuid.UUID {
 	t.Helper()
 	productID := uuid.New()
 	_, err := tdb.Pool().Exec(ctx, `
 		INSERT INTO products (id, seller_id, title, description, gender, preparation_time, variety_custom, created_at, updated_at)
-		VALUES ($1, $2, 'Mirror', 'trigger fixture', 'male', '1_3_days', 'Kohaku', NOW(), NOW())
+		VALUES ($1, $2, 'Mirror', 'listing origin fixture', 'male', '1_3_days', 'Kohaku', NOW(), NOW())
 	`, productID, sellerID)
 	require.NoError(t, err)
 	return productID
 }
 
-func seedTriggerForSale(t *testing.T, tdb *testdb.TestDB, ctx context.Context, sellerID, productID uuid.UUID, status string) uuid.UUID {
+func seedListingOriginForSale(t *testing.T, tdb *testdb.TestDB, ctx context.Context, sellerID, productID uuid.UUID, status string) uuid.UUID {
 	t.Helper()
 	id := uuid.New()
 	_, err := tdb.Pool().Exec(ctx, `
@@ -75,7 +99,7 @@ func seedTriggerForSale(t *testing.T, tdb *testdb.TestDB, ctx context.Context, s
 	return id
 }
 
-func seedTriggerAuction(t *testing.T, tdb *testdb.TestDB, ctx context.Context, sellerID, productID uuid.UUID, status string) uuid.UUID {
+func seedListingOriginAuction(t *testing.T, tdb *testdb.TestDB, ctx context.Context, sellerID, productID uuid.UUID, status string) uuid.UUID {
 	t.Helper()
 	id := uuid.New()
 	_, err := tdb.Pool().Exec(ctx, `
@@ -86,18 +110,59 @@ func seedTriggerAuction(t *testing.T, tdb *testdb.TestDB, ctx context.Context, s
 	return id
 }
 
-func readForSaleGeo(t *testing.T, tdb *testdb.TestDB, ctx context.Context, id uuid.UUID) (string, string) {
-	t.Helper()
-	var prov, city *string
-	require.NoError(t, tdb.Pool().QueryRow(ctx,
-		`SELECT province_id, city_id FROM for_sales WHERE id = $1`, id).Scan(&prov, &city))
-	if prov == nil || city == nil {
-		return "<nil>", "<nil>"
-	}
-	return *prov, *city
+func listingOriginHandler(dbConn *db.DB) *worker.IdentityAddressChangedHandler {
+	forSaleSvc := forSaleApp.NewForSaleService(forSaleApp.ForSaleServiceDependencies{
+		ForSaleRepo: forSaleRepoImpl.NewForSaleRepository(),
+		ProductRepo: productRepoImpl.NewProductRepository(),
+		ChatRepo:    chatRepo.NewChatRepository(),
+	})
+	auctionSvc := auctionApp.NewAuctionService(nil, nil, nil, nil, nil, nil, nil, nil, nil, zap.NewNop())
+	return worker.NewIdentityAddressChangedHandler(
+		dbConn, forSaleSvc, auctionSvc,
+		identityquery.NewPostgresReader(dbConn), zap.NewNop(),
+	)
 }
 
-func readAuctionGeo(t *testing.T, tdb *testdb.TestDB, ctx context.Context, id uuid.UUID) (string, string) {
+func dispatchListingOriginEvents(
+	t *testing.T,
+	pool *pgxpool.Pool,
+	handler *worker.IdentityAddressChangedHandler,
+	sellerID uuid.UUID,
+) {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `
+		SELECT id, event_type, payload
+		FROM outbox
+		WHERE aggregate_id = $1 AND event_type = $2
+		ORDER BY created_at ASC, id ASC
+	`, sellerID, events.EventIdentityAddressChanged)
+	require.NoError(t, err)
+	defer rows.Close()
+	var events []platformevent.OutboxEvent
+	for rows.Next() {
+		var event platformevent.OutboxEvent
+		require.NoError(t, rows.Scan(&event.ID, &event.EventType, &event.Payload))
+		events = append(events, event)
+	}
+	require.NoError(t, rows.Err())
+	for _, event := range events {
+		require.NoError(t, handler.Handle(context.Background(), event))
+	}
+}
+
+func readListingOriginForSale(t *testing.T, tdb *testdb.TestDB, ctx context.Context, id uuid.UUID) (string, string, int64) {
+	t.Helper()
+	var prov, city *string
+	var searchRev int64
+	require.NoError(t, tdb.Pool().QueryRow(ctx,
+		`SELECT province_id, city_id, search_rev FROM for_sales WHERE id = $1`, id).Scan(&prov, &city, &searchRev))
+	if prov == nil || city == nil {
+		return "<nil>", "<nil>", searchRev
+	}
+	return *prov, *city, searchRev
+}
+
+func readListingOriginAuction(t *testing.T, tdb *testdb.TestDB, ctx context.Context, id uuid.UUID) (string, string) {
 	t.Helper()
 	var prov, city *string
 	require.NoError(t, tdb.Pool().QueryRow(ctx,
@@ -112,48 +177,61 @@ func TestIntegration_AddressChange_FollowsActiveListingsOnly(t *testing.T) {
 	tdb, cleanup := testdb.SetupDB(t)
 	defer cleanup()
 	ctx := context.Background()
+	dbConn := db.NewFromPool(tdb.Pool())
 
-	sellerID := seedTriggerSeller(t, tdb, ctx)
-	seedTriggerAddress(t, tdb, ctx, sellerID)
+	sellerID := seedListingOriginSeller(t, tdb, ctx)
+	addressID := seedListingOriginAddress(t, dbConn, sellerID, "34", "3404", "340401", "3404012001")
 
-	activeFS1 := seedTriggerForSale(t, tdb, ctx, sellerID, seedTriggerProduct(t, tdb, ctx, sellerID), "active")
-	activeFS2 := seedTriggerForSale(t, tdb, ctx, sellerID, seedTriggerProduct(t, tdb, ctx, sellerID), "active")
-	soldFS := seedTriggerForSale(t, tdb, ctx, sellerID, seedTriggerProduct(t, tdb, ctx, sellerID), "sold")
-	withdrawnFS := seedTriggerForSale(t, tdb, ctx, sellerID, seedTriggerProduct(t, tdb, ctx, sellerID), "withdrawn")
+	activeFS1 := seedListingOriginForSale(t, tdb, ctx, sellerID, seedListingOriginProduct(t, tdb, ctx, sellerID), "active")
+	activeFS2 := seedListingOriginForSale(t, tdb, ctx, sellerID, seedListingOriginProduct(t, tdb, ctx, sellerID), "active")
+	soldFS := seedListingOriginForSale(t, tdb, ctx, sellerID, seedListingOriginProduct(t, tdb, ctx, sellerID), "sold")
+	withdrawnFS := seedListingOriginForSale(t, tdb, ctx, sellerID, seedListingOriginProduct(t, tdb, ctx, sellerID), "withdrawn")
 
-	scheduledA := seedTriggerAuction(t, tdb, ctx, sellerID, seedTriggerProduct(t, tdb, ctx, sellerID), "scheduled")
-	activeA := seedTriggerAuction(t, tdb, ctx, sellerID, seedTriggerProduct(t, tdb, ctx, sellerID), "active")
-	lapsedA := seedTriggerAuction(t, tdb, ctx, sellerID, seedTriggerProduct(t, tdb, ctx, sellerID), "lapsed")
-	waitingA := seedTriggerAuction(t, tdb, ctx, sellerID, seedTriggerProduct(t, tdb, ctx, sellerID), "waiting_settlement")
-	endedA := seedTriggerAuction(t, tdb, ctx, sellerID, seedTriggerProduct(t, tdb, ctx, sellerID), "ended")
-	cancelledA := seedTriggerAuction(t, tdb, ctx, sellerID, seedTriggerProduct(t, tdb, ctx, sellerID), "cancelled")
+	scheduledA := seedListingOriginAuction(t, tdb, ctx, sellerID, seedListingOriginProduct(t, tdb, ctx, sellerID), "scheduled")
+	activeA := seedListingOriginAuction(t, tdb, ctx, sellerID, seedListingOriginProduct(t, tdb, ctx, sellerID), "active")
+	lapsedA := seedListingOriginAuction(t, tdb, ctx, sellerID, seedListingOriginProduct(t, tdb, ctx, sellerID), "lapsed")
+	waitingA := seedListingOriginAuction(t, tdb, ctx, sellerID, seedListingOriginProduct(t, tdb, ctx, sellerID), "waiting_settlement")
+	endedA := seedListingOriginAuction(t, tdb, ctx, sellerID, seedListingOriginProduct(t, tdb, ctx, sellerID), "ended")
+	cancelledA := seedListingOriginAuction(t, tdb, ctx, sellerID, seedListingOriginProduct(t, tdb, ctx, sellerID), "cancelled")
 
-	// Fire the copy branch: primary address moves 34/3404 -> 33/3301.
-	_, err := tdb.Pool().Exec(ctx, `
-		UPDATE addresses SET province_id = '33', province_name = 'Jawa Tengah',
-		city_id = '3301', city_name = 'Kabupaten Cilacap', updated_at = NOW()
-		WHERE user_id = $1 AND is_primary = true
-	`, sellerID)
-	require.NoError(t, err)
+	// Primary address moves 34/3404 -> 33/3301 through the Identity lifecycle.
+	addressSvc := addressApp.NewAddressService()
+	addressSvc.SetLogger(zap.NewNop())
+	addressSvc.SetGeographyValidator(geography.NewValidator())
+	addressSvc.SetOutbox(outboxRepo.NewOutboxRepository(dbConn))
+	require.NoError(t, dbConn.WithTx(ctx, func(tx db.Tx) error {
+		_, err := addressSvc.UpdateAddress(ctx, tx, addressApp.UpdateAddressInput{
+			AddressID:     addressID,
+			UserID:        sellerID,
+			Nickname:      "Home",
+			ProvinceID:    "33",
+			CityID:        "3301",
+			DistrictID:    "330101",
+			VillageID:     "3301012001",
+			StreetAddress: "Jl. Mirror 1",
+		})
+		return err
+	}))
+	dispatchListingOriginEvents(t, tdb.Pool(), listingOriginHandler(dbConn), sellerID)
 
 	for _, id := range []uuid.UUID{activeFS1, activeFS2} {
-		prov, city := readForSaleGeo(t, tdb, ctx, id)
+		prov, city, _ := readListingOriginForSale(t, tdb, ctx, id)
 		assert.Equal(t, "33", prov, "active for_sale must follow the primary change")
 		assert.Equal(t, "3301", city, "active for_sale must follow the primary change")
 	}
 	for name, id := range map[string]uuid.UUID{"sold": soldFS, "withdrawn": withdrawnFS} {
-		prov, city := readForSaleGeo(t, tdb, ctx, id)
+		prov, city, _ := readListingOriginForSale(t, tdb, ctx, id)
 		assert.Equal(t, "31", prov, "%s for_sale must preserve its stamped geo", name)
 		assert.Equal(t, "3171", city, "%s for_sale must preserve its stamped geo", name)
 	}
 
 	for name, id := range map[string]uuid.UUID{"scheduled": scheduledA, "active": activeA, "lapsed": lapsedA} {
-		prov, city := readAuctionGeo(t, tdb, ctx, id)
+		prov, city := readListingOriginAuction(t, tdb, ctx, id)
 		assert.Equal(t, "33", prov, "%s auction must follow the primary change", name)
 		assert.Equal(t, "3301", city, "%s auction must follow the primary change", name)
 	}
 	for name, id := range map[string]uuid.UUID{"waiting_settlement": waitingA, "ended": endedA, "cancelled": cancelledA} {
-		prov, city := readAuctionGeo(t, tdb, ctx, id)
+		prov, city := readListingOriginAuction(t, tdb, ctx, id)
 		assert.Equal(t, "31", prov, "%s auction must preserve its stamped geo", name)
 		assert.Equal(t, "3171", city, "%s auction must preserve its stamped geo", name)
 	}
@@ -163,33 +241,36 @@ func TestIntegration_PrimaryLoss_ClearsActiveListingsOnly(t *testing.T) {
 	tdb, cleanup := testdb.SetupDB(t)
 	defer cleanup()
 	ctx := context.Background()
+	dbConn := db.NewFromPool(tdb.Pool())
 
-	sellerID := seedTriggerSeller(t, tdb, ctx)
-	seedTriggerAddress(t, tdb, ctx, sellerID)
+	sellerID := seedListingOriginSeller(t, tdb, ctx)
+	seedListingOriginAddress(t, dbConn, sellerID, "34", "3404", "340401", "3404012001")
 
-	activeFS := seedTriggerForSale(t, tdb, ctx, sellerID, seedTriggerProduct(t, tdb, ctx, sellerID), "active")
-	soldFS := seedTriggerForSale(t, tdb, ctx, sellerID, seedTriggerProduct(t, tdb, ctx, sellerID), "sold")
-	activeA := seedTriggerAuction(t, tdb, ctx, sellerID, seedTriggerProduct(t, tdb, ctx, sellerID), "active")
-	endedA := seedTriggerAuction(t, tdb, ctx, sellerID, seedTriggerProduct(t, tdb, ctx, sellerID), "ended")
+	activeFS := seedListingOriginForSale(t, tdb, ctx, sellerID, seedListingOriginProduct(t, tdb, ctx, sellerID), "active")
+	soldFS := seedListingOriginForSale(t, tdb, ctx, sellerID, seedListingOriginProduct(t, tdb, ctx, sellerID), "sold")
+	activeA := seedListingOriginAuction(t, tdb, ctx, sellerID, seedListingOriginProduct(t, tdb, ctx, sellerID), "active")
+	endedA := seedListingOriginAuction(t, tdb, ctx, sellerID, seedListingOriginProduct(t, tdb, ctx, sellerID), "ended")
 
-	// Fire the clear branch: primary loses checkout eligibility.
+	// Simulate a legacy/out-of-band primary loss; the consumer always resolves
+	// current Identity state and must fail-closed clear active origins.
 	_, err := tdb.Pool().Exec(ctx, `
 		UPDATE addresses SET is_available_for_checkout = false, updated_at = NOW()
 		WHERE user_id = $1 AND is_primary = true
 	`, sellerID)
 	require.NoError(t, err)
+	dispatchListingOriginEvents(t, tdb.Pool(), listingOriginHandler(dbConn), sellerID)
 
-	prov, city := readForSaleGeo(t, tdb, ctx, activeFS)
+	prov, city, _ := readListingOriginForSale(t, tdb, ctx, activeFS)
 	assert.Equal(t, "<nil>", prov, "active for_sale must be fail-closed to NULL on primary loss")
 	assert.Equal(t, "<nil>", city, "active for_sale must be fail-closed to NULL on primary loss")
-	prov, city = readForSaleGeo(t, tdb, ctx, soldFS)
+	prov, city, _ = readListingOriginForSale(t, tdb, ctx, soldFS)
 	assert.Equal(t, "31", prov, "sold for_sale must preserve its stamped geo on primary loss")
 	assert.Equal(t, "3171", city, "sold for_sale must preserve its stamped geo on primary loss")
 
-	prov, city = readAuctionGeo(t, tdb, ctx, activeA)
+	prov, city = readListingOriginAuction(t, tdb, ctx, activeA)
 	assert.Equal(t, "<nil>", prov, "active auction must be fail-closed to NULL on primary loss")
 	assert.Equal(t, "<nil>", city, "active auction must be fail-closed to NULL on primary loss")
-	prov, city = readAuctionGeo(t, tdb, ctx, endedA)
+	prov, city = readListingOriginAuction(t, tdb, ctx, endedA)
 	assert.Equal(t, "31", prov, "ended auction must preserve its stamped geo on primary loss")
 	assert.Equal(t, "3171", city, "ended auction must preserve its stamped geo on primary loss")
 }
@@ -198,28 +279,39 @@ func TestIntegration_NonPrimaryAddressWrite_DoesNotTouchListings(t *testing.T) {
 	tdb, cleanup := testdb.SetupDB(t)
 	defer cleanup()
 	ctx := context.Background()
+	dbConn := db.NewFromPool(tdb.Pool())
 
-	sellerID := seedTriggerSeller(t, tdb, ctx)
-	seedTriggerAddress(t, tdb, ctx, sellerID)
-	activeFS := seedTriggerForSale(t, tdb, ctx, sellerID, seedTriggerProduct(t, tdb, ctx, sellerID), "active")
+	sellerID := seedListingOriginSeller(t, tdb, ctx)
+	seedListingOriginAddress(t, dbConn, sellerID, "34", "3404", "340401", "3404012001")
+	activeFS := seedListingOriginForSale(t, tdb, ctx, sellerID, seedListingOriginProduct(t, tdb, ctx, sellerID), "active")
 
-	// A non-primary address write must not fire the mirror.
-	_, err := tdb.Pool().Exec(ctx, `
-		INSERT INTO addresses (user_id, nickname, province_id, province_name, city_id, city_name,
-			district_id, district_name, village_id, village_name, street_address, postal_code,
-			is_primary, is_available_for_checkout, created_at, updated_at)
-		VALUES ($1, 'Second', '33', 'Jawa Tengah', '3301', 'Kabupaten Cilacap',
-			'330101', 'Kedungreja', '3301012001', 'Tambakreja', 'Jl. Second 1', '53211',
-			false, true, NOW(), NOW())
-	`, sellerID)
-	require.NoError(t, err)
-	_, err = tdb.Pool().Exec(ctx, `
-		UPDATE addresses SET nickname = 'Second Renamed', updated_at = NOW()
-		WHERE user_id = $1 AND is_primary = false
-	`, sellerID)
-	require.NoError(t, err)
+	handler := listingOriginHandler(dbConn)
+	dispatchListingOriginEvents(t, tdb.Pool(), handler, sellerID)
+	prov, city, baseSearchRev := readListingOriginForSale(t, tdb, ctx, activeFS)
+	require.Equal(t, "34", prov)
+	require.Equal(t, "3404", city)
 
-	prov, city := readForSaleGeo(t, tdb, ctx, activeFS)
-	assert.Equal(t, "31", prov, "non-primary address writes must not touch the mirror")
-	assert.Equal(t, "3171", city, "non-primary address writes must not touch the mirror")
+	// A non-primary address write emits an event but must not touch the mirror.
+	addressSvc := addressApp.NewAddressService()
+	addressSvc.SetLogger(zap.NewNop())
+	addressSvc.SetGeographyValidator(geography.NewValidator())
+	addressSvc.SetOutbox(outboxRepo.NewOutboxRepository(dbConn))
+	require.NoError(t, dbConn.WithTx(ctx, func(tx db.Tx) error {
+		_, err := addressSvc.CreateAddress(ctx, tx, addressApp.CreateAddressInput{
+			UserID:        sellerID,
+			Nickname:      "Second",
+			ProvinceID:    "33",
+			CityID:        "3301",
+			DistrictID:    "330101",
+			VillageID:     "3301012001",
+			StreetAddress: "Jl. Second 1",
+		})
+		return err
+	}))
+	dispatchListingOriginEvents(t, tdb.Pool(), handler, sellerID)
+
+	prov, city, searchRev := readListingOriginForSale(t, tdb, ctx, activeFS)
+	assert.Equal(t, "34", prov, "non-primary address writes must not touch the mirror")
+	assert.Equal(t, "3404", city, "non-primary address writes must not touch the mirror")
+	assert.Equal(t, baseSearchRev, searchRev, "unchanged origin must not bump search revision")
 }

@@ -65,6 +65,7 @@ import (
 	shippingentity "github.com/hishumi/backend/internal/commerce/shipping/entity"
 	shippingrepo "github.com/hishumi/backend/internal/commerce/shipping/infrastructure/repository"
 
+	"github.com/hishumi/backend/internal/identity/auth"
 	capabilityEntity "github.com/hishumi/backend/internal/platform/capability/entity"
 	outboxrepo "github.com/hishumi/backend/internal/platform/outbox/infrastructure/repository"
 
@@ -461,6 +462,23 @@ func TestCreateFromSaleSurface_HappyPath(t *testing.T) {
 	require.NotNil(t, orderRepo.lastOrderItem.InventoryModel)
 	require.Equal(t, "inventory", *orderRepo.lastOrderItem.InventoryModel,
 		"order item must freeze the ForSale inventory model, never infer it from quantity")
+}
+
+// TestCreateFromSaleSurface_RestrictedSellerBlockedAtBoundary proves the real
+// order-creation mutation boundary enforces the separate Commerce restriction
+// axis on the seller for a NEW sale while the buyer stays unrestricted.
+func TestCreateFromSaleSurface_RestrictedSellerBlockedAtBoundary(t *testing.T) {
+	svc, input, orderRepo := newHappyPathFixtures(t)
+	forSaleRepo, ok := svc.forSaleRepo.(*happyPathForSaleRepo)
+	require.True(t, ok)
+	restrictedSeller := forSaleRepo.forSale.SellerID
+	svc.commerceGovRepo = &commerceRestrictionFakeRepo{restrictedUser: &restrictedSeller}
+
+	order, err := svc.CreateFromSaleSurface(context.Background(), happyPathTx{}, input)
+	require.Error(t, err)
+	require.ErrorIs(t, err, auth.ErrCommerceRestricted)
+	require.Nil(t, order)
+	require.Equal(t, 0, orderRepo.createOrderCalls, "restricted seller must block before order persistence")
 }
 
 // TestCreateFromSaleSurface_BoundMethodClassDrivesPaymentExpiry proves the

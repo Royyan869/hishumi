@@ -276,6 +276,7 @@ func (r *ForSaleRepositoryImpl) SyncSellerOrigin(ctx context.Context, tx db.Tx, 
 			    city_id = NULL,
 			    updated_at = NOW()
 			WHERE seller_id = $1 AND status = 'active'
+			  AND (province_id IS NOT NULL OR city_id IS NOT NULL)
 		`, sellerID)
 		if err != nil {
 			return fmt.Errorf("clear For Sale origin failed: %w", err)
@@ -288,6 +289,7 @@ func (r *ForSaleRepositoryImpl) SyncSellerOrigin(ctx context.Context, tx db.Tx, 
 		    city_id = $3,
 		    updated_at = NOW()
 		WHERE seller_id = $1 AND status = 'active'
+		  AND (province_id IS DISTINCT FROM $2 OR city_id IS DISTINCT FROM $3)
 	`, sellerID, provinceID, cityID)
 	if err != nil {
 		return fmt.Errorf("sync For Sale origin failed: %w", err)

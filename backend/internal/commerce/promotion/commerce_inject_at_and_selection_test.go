@@ -103,7 +103,7 @@ func (s *stubHandoff) SelectForDelivery(context.Context, int) ([]contractApp.Del
 // selection work happens. There is no fallback to "nationwide".
 func TestInject_UnhydratedGeographyFailsClosed(t *testing.T) {
 	handoff := &stubHandoff{}
-	inj := New(handoff, nil, nil, nil, nil)
+	inj := New(handoff, nil, nil, nil, nil, nil, nil, nil)
 
 	unhydrated := viewercontext.NewGeographyOverlay("", "", "", false, false)
 	out := inj.Inject(context.Background(), uuid.New(), unhydrated, PlacementForSale, 10)
@@ -127,7 +127,7 @@ func TestInject_HydratedNoPrimaryStillReachesDeliveryAuthority(t *testing.T) {
 	}}}
 	// issuer nil â†’ the bridge refuses to present an un-billable card, but it
 	// must still have performed selection, proving geography did not block it.
-	inj := New(handoff, nil, nil, nil, nil)
+	inj := New(handoff, nil, nil, nil, nil, nil, nil, nil)
 
 	noPrimary := viewercontext.NewGeographyOverlay("", "", "", false, true)
 	out := inj.Inject(context.Background(), uuid.New(), noPrimary, PlacementForSale, 10)
@@ -140,7 +140,7 @@ func TestInject_HydratedNoPrimaryStillReachesDeliveryAuthority(t *testing.T) {
 // An anonymous viewer never reaches selection.
 func TestInject_AnonymousNeverSelects(t *testing.T) {
 	handoff := &stubHandoff{}
-	inj := New(handoff, nil, nil, nil, nil)
+	inj := New(handoff, nil, nil, nil, nil, nil, nil, nil)
 
 	out := inj.Inject(context.Background(), uuid.Nil,
 		viewercontext.NewGeographyOverlay("p", "c", "City", true, true), PlacementForSale, 10)
@@ -175,7 +175,7 @@ func (r *recordingFilteredHandoff) SelectForDeliveryTargets(_ context.Context, l
 
 func TestSelectCandidates_UsesFilteredSurface(t *testing.T) {
 	handoff := &recordingFilteredHandoff{}
-	inj := New(handoff, nil, nil, nil, nil)
+	inj := New(handoff, nil, nil, nil, nil, nil, nil, nil)
 
 	_, err := inj.selectCandidates(context.Background(), PlacementAuction)
 	require.NoError(t, err)
@@ -190,7 +190,7 @@ func TestSelectCandidates_UsesFilteredSurface(t *testing.T) {
 
 func TestSelectCandidates_ForSaleNarrowing(t *testing.T) {
 	handoff := &recordingFilteredHandoff{}
-	inj := New(handoff, nil, nil, nil, nil)
+	inj := New(handoff, nil, nil, nil, nil, nil, nil, nil)
 
 	_, err := inj.selectCandidates(context.Background(), PlacementForSale)
 	require.NoError(t, err)
@@ -204,7 +204,7 @@ func TestSelectCandidates_ForSaleNarrowing(t *testing.T) {
 // filter afterwards keeps correctness); this documents the fallback.
 func TestSelectCandidates_FallsBackToPlainSelection(t *testing.T) {
 	handoff := &stubHandoff{}
-	inj := New(handoff, nil, nil, nil, nil)
+	inj := New(handoff, nil, nil, nil, nil, nil, nil, nil)
 
 	_, err := inj.selectCandidates(context.Background(), PlacementForSale)
 	require.NoError(t, err)
@@ -216,10 +216,10 @@ func TestSelectCandidates_FallsBackToPlainSelection(t *testing.T) {
 // ============================================================================
 
 func TestValidate_RequiresHandoffIssuerAndDB(t *testing.T) {
-	require.Error(t, New(nil, nil, nil, nil, nil).Validate(),
+	require.Error(t, New(nil, nil, nil, nil, nil, nil, nil, nil).Validate(),
 		"no dependencies at all must fail validation")
 
 	handoff := &stubHandoff{}
-	require.Error(t, New(handoff, nil, nil, nil, nil).Validate(),
+	require.Error(t, New(handoff, nil, nil, nil, nil, nil, nil, nil).Validate(),
 		"a missing ticket issuer must fail validation")
 }

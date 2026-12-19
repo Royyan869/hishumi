@@ -7,24 +7,43 @@ import (
 
 	"github.com/google/uuid"
 	auctionEntity "github.com/hishumi/backend/internal/commerce/auction/entity"
-	auctionRepo "github.com/hishumi/backend/internal/commerce/auction/infrastructure/repository"
 	forsaleEntity "github.com/hishumi/backend/internal/commerce/forsale/entity"
+	commercequery "github.com/hishumi/backend/internal/commerce/query"
+	"github.com/hishumi/backend/internal/commerce/seller"
+	identityquery "github.com/hishumi/backend/internal/identity/query"
 	"github.com/hishumi/backend/internal/pricing/promotion/entity"
 	"github.com/hishumi/backend/pkg/db"
 	"github.com/jackc/pgx/v5"
 )
 
 // OperabilityCheckerImpl implements OperabilityChecker with real domain checks.
+// Cross-domain reads go through the owner-domain Commerce/Seller and Identity
+// query contracts; Promotion owns no direct SQL over their tables.
 type OperabilityCheckerImpl struct {
-	db          *db.DB
-	auctionRepo *auctionRepo.AuctionRepository
+	db       *db.DB
+	commerce commercequery.Reader
+	identity identityquery.Reader
 }
 
-// NewOperabilityCheckerImpl creates a new real operability checker.
+// NewOperabilityCheckerImpl creates a new real operability checker wired to
+// the owner-domain query contract implementations.
 func NewOperabilityCheckerImpl(dbConn *db.DB) *OperabilityCheckerImpl {
+	identityReader := identityquery.NewPostgresReader(dbConn)
+	commerceReader := commercequery.NewPostgresReader(dbConn, identityReader)
+	return NewOperabilityCheckerWithQueries(dbConn, commerceReader, identityReader)
+}
+
+// NewOperabilityCheckerWithQueries creates an operability checker with explicit
+// Commerce/Seller and Identity query contracts (composition-root wiring).
+func NewOperabilityCheckerWithQueries(
+	dbConn *db.DB,
+	commerceReader commercequery.Reader,
+	identityReader identityquery.Reader,
+) *OperabilityCheckerImpl {
 	return &OperabilityCheckerImpl{
-		db:          dbConn,
-		auctionRepo: auctionRepo.NewAuctionRepository(),
+		db:       dbConn,
+		commerce: commerceReader,
+		identity: identityReader,
 	}
 }
 
@@ -46,12 +65,12 @@ func (c *OperabilityCheckerImpl) CheckOperability(
 	targetType entity.TargetType,
 	targetID *uuid.UUID,
 ) (bool, string, error) {
-	return c.checkOperability(ctx, c.db.Pool(), "", time.Now(), targetType, targetID)
+	return c.checkOperability(ctx, c.db.Pool(), nil, "", time.Now(), targetType, targetID)
 }
 
 // CheckOperabilityTx re-runs the canonical target eligibility checks inside a
 // caller-owned transaction, using the SAME transaction connection (no second
-// pool acquisition â€” no connection-pool deadlock). The target row is read
+// pool acquisition - no connection-pool deadlock). The target row is read
 // FOR UPDATE so the eligibility judgment serializes against concurrent
 // target-state mutations: a target that lost canonical purchase availability
 // before this point is observed here and can never bill. now must be the DB
@@ -63,12 +82,13 @@ func (c *OperabilityCheckerImpl) CheckOperabilityTx(
 	targetType entity.TargetType,
 	targetID *uuid.UUID,
 ) (bool, string, error) {
-	return c.checkOperability(ctx, tx, " FOR UPDATE", now, targetType, targetID)
+	return c.checkOperability(ctx, tx, tx, " FOR UPDATE", now, targetType, targetID)
 }
 
 func (c *OperabilityCheckerImpl) checkOperability(
 	ctx context.Context,
 	q rowQuerier,
+	tx db.Tx,
 	lockClause string,
 	now time.Time,
 	targetType entity.TargetType,
@@ -79,17 +99,17 @@ func (c *OperabilityCheckerImpl) checkOperability(
 		if targetID == nil {
 			return false, "for_sale_not_found", nil
 		}
-		return c.checkForSaleOperability(ctx, q, lockClause, now, *targetID)
+		return c.checkForSaleOperability(ctx, q, tx, lockClause != "", now, *targetID)
 	case entity.TargetTypeAuction:
 		if targetID == nil {
 			return false, "auction_not_found", nil
 		}
-		return c.checkAuctionOperability(ctx, q, lockClause, now, *targetID)
+		return c.checkAuctionOperability(ctx, tx, lockClause != "", now, *targetID)
 	case entity.TargetTypeExternalAd:
 		if targetID == nil {
 			return false, "external_ad_not_found", nil
 		}
-		return c.checkExternalCreativeOperability(ctx, q, lockClause, now, *targetID)
+		return c.checkExternalCreativeOperability(ctx, q, tx, now, *targetID)
 	default:
 		return false, fmt.Sprintf("unknown target type: %s", targetType), nil
 	}
@@ -134,45 +154,27 @@ func (c *OperabilityCheckerImpl) ValidateOwnership(
 // - QuantityAvailable > 0
 func (c *OperabilityCheckerImpl) checkForSaleOperability(
 	ctx context.Context,
-	q rowQuerier,
-	lockClause string,
+	_ rowQuerier,
+	tx db.Tx,
+	forUpdate bool,
 	now time.Time,
 	forSaleID uuid.UUID,
 ) (bool, string, error) {
-	// Query For Sale directly with minimal fields for operability check.
-	// seller_id is now also projected to enable the expired-seller exclusion
-	// below â€” promotions of expired-seller For Sale must not surface on
-	// /promotions/discover per owner doctrine.
-	//
-	// Reads from for_sales (the canonical table) joined via
-	// product_id is not needed here â€” status/quantity/seller_id all live on
-	// for_sales directly. The legacy `listings` table is write-dead.
-	// Visibility is persisted on for_sales and is the canonical public
-	// promotion gate; published_at is not a visibility signal.
-	//
-	// lockClause is " FOR UPDATE" on the transaction-boundary revalidation
-	// path so the eligibility judgment serializes against concurrent
-	// target-state mutations (sale, withdrawal); it is empty on plain reads.
-	var status forsaleEntity.ForSaleStatus
-	var quantityAvailable int
-	var sellerID uuid.UUID
-	var visibility string
-
-	query := `
-		SELECT status, quantity_available, seller_id, visibility
-		FROM for_sales
-		WHERE id = $1
-	` + lockClause
-
-	err := q.QueryRow(ctx, query, forSaleID).Scan(&status, &quantityAvailable, &sellerID, &visibility)
+	if c.commerce == nil {
+		return false, "", fmt.Errorf("promotion commerce query contract is not configured")
+	}
+	facts, err := c.commerce.GetForSaleOperabilityFacts(ctx, tx, forSaleID, forUpdate)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return false, "for_sale_not_found", nil
-		}
 		return false, "", fmt.Errorf("failed to check For Sale operability: %w", err)
+	}
+	if facts == nil {
+		return false, "for_sale_not_found", nil
 	}
 
 	// Check if For Sale is available (using the same logic as For Sale availability rules)
+	// (Seller authority is evaluated through the canonical Commerce/Seller
+	// contract inside sellerIsDiscoveryEligible below.)
+	status := forsaleEntity.ForSaleStatus(facts.Status)
 	if status != forsaleEntity.ForSaleStatusActive {
 		// Map status to canonical stop reason
 		switch status {
@@ -186,19 +188,19 @@ func (c *OperabilityCheckerImpl) checkForSaleOperability(
 	}
 
 	// Promotions are a public discovery surface.
-	if visibility != string(forsaleEntity.ForSaleVisibilityPublic) {
+	if facts.Visibility != string(forsaleEntity.ForSaleVisibilityPublic) {
 		return false, "for_sale_hidden", nil
 	}
 
 	// Check quantity
-	if quantityAvailable <= 0 {
+	if facts.QuantityAvailable <= 0 {
 		return false, "for_sale_sold", nil
 	}
 
-	// Seller governance: exclude promotions whose seller is ineligible.
-	// Covers: account suspended/banned/removed, subscription expired,
-	// verification suspended/revoked. Mirrors HasActiveSellerCapability gates.
-	if ok, reason, err := c.sellerIsDiscoveryEligible(ctx, q, now, sellerID); !ok || err != nil {
+	// Seller governance: Promotion consumes the canonical Commerce/Seller
+	// seller-authority contract (DC-24) rather than duplicating its predicate.
+	// KYC/verification is not an input to seller authority.
+	if ok, reason, err := c.sellerIsDiscoveryEligible(ctx, tx, facts.SellerID); !ok || err != nil {
 		if err != nil {
 			return false, "", err
 		}
@@ -214,21 +216,19 @@ func (c *OperabilityCheckerImpl) validateForSaleOwnership(
 	userID uuid.UUID,
 	forSaleID uuid.UUID,
 ) error {
-	var sellerID uuid.UUID
-
-	query := `SELECT seller_id FROM for_sales WHERE id = $1`
-	err := c.db.Pool().QueryRow(ctx, query, forSaleID).Scan(&sellerID)
+	if c.commerce == nil {
+		return fmt.Errorf("promotion commerce query contract is not configured")
+	}
+	facts, err := c.commerce.GetForSaleOperabilityFacts(ctx, nil, forSaleID, false)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return fmt.Errorf("For Sale not found")
-		}
 		return fmt.Errorf("failed to validate For Sale ownership: %w", err)
 	}
-
-	if sellerID != userID {
+	if facts == nil {
+		return fmt.Errorf("For Sale not found")
+	}
+	if facts.SellerID != userID {
 		return fmt.Errorf("user does not own this For Sale")
 	}
-
 	return nil
 }
 
@@ -240,39 +240,34 @@ func (c *OperabilityCheckerImpl) validateForSaleOwnership(
 // Auction is promotable if:
 // - Status is "scheduled" or "active" (publicly visible states)
 // Non-promotable statuses: "ended", "cancelled", "lapsed", "waiting_settlement"
-// (there is no draft state â€” create = publish).
+// (there is no draft state - create = publish).
 func (c *OperabilityCheckerImpl) checkAuctionOperability(
 	ctx context.Context,
-	q rowQuerier,
-	lockClause string,
+	tx db.Tx,
+	forUpdate bool,
 	now time.Time,
 	auctionID uuid.UUID,
 ) (bool, string, error) {
-	var status auctionEntity.Status
-	var sellerID uuid.UUID
-
-	// lockClause is " FOR UPDATE" on the transaction-boundary revalidation
-	// path so the eligibility judgment serializes against concurrent auction
-	// end/cancel mutations (auction end authority stays canonical: status is
-	// the decision factor, end_at is the domain worker's trigger).
-	query := `SELECT status, seller_id FROM auctions WHERE id = $1` + lockClause
-	err := q.QueryRow(ctx, query, auctionID).Scan(&status, &sellerID)
+	if c.commerce == nil {
+		return false, "", fmt.Errorf("promotion commerce query contract is not configured")
+	}
+	facts, err := c.commerce.GetAuctionOperabilityFacts(ctx, tx, auctionID, forUpdate)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return false, "auction_not_found", nil
-		}
 		return false, "", fmt.Errorf("failed to check auction operability: %w", err)
+	}
+	if facts == nil {
+		return false, "auction_not_found", nil
 	}
 
 	// Check if auction is still promotable
-	switch status {
+	switch auctionEntity.Status(facts.Status) {
 	case auctionEntity.StatusEnded:
 		return false, "auction_ended", nil
 	case auctionEntity.StatusCancelled:
 		return false, "auction_cancelled", nil
 	case auctionEntity.StatusScheduled, auctionEntity.StatusActive:
 		// Seller governance: exclude auctions of ineligible sellers.
-		if ok, reason, err := c.sellerIsDiscoveryEligible(ctx, q, now, sellerID); !ok || err != nil {
+		if ok, reason, err := c.sellerIsDiscoveryEligible(ctx, tx, facts.SellerID); !ok || err != nil {
 			if err != nil {
 				return false, "", err
 			}
@@ -284,59 +279,41 @@ func (c *OperabilityCheckerImpl) checkAuctionOperability(
 	}
 }
 
-// sellerIsDiscoveryEligible checks full seller governance for promotion
-// discovery visibility. This mirrors the market-facing time-bounded
-// authority rule used by the activation handler, ensuring promotion
-// discovery never exposes stronger visibility than what the write gate
-// would allow.
-//
-// Gates checked:
-//  1. Account: users.account_status = 'active' AND deleted_at IS NULL
-//  2. Seller profile: EXISTS (seller_profiles WHERE user_id) —
-//     a subscription row alone never confers visibility, exactly as the
-//     write gate requires the profile before any market action
-//  3. Subscription interval: started_at <= now < expires_at
-//     plus subscription status = 'active'
+// sellerIsDiscoveryEligible checks seller governance for promotion discovery
+// visibility by consuming the ONE canonical Commerce/Seller authority contract
+// (seller.EvaluateSellerAuthority, ActionMarketEntry). Promotion owns no
+// account/profile/subscription rule of its own; it only supplies the owner
+// query facts. KYC is never an input.
 func (c *OperabilityCheckerImpl) sellerIsDiscoveryEligible(
 	ctx context.Context,
-	q rowQuerier,
-	now time.Time,
+	tx db.Tx,
 	sellerID uuid.UUID,
 ) (bool, string, error) {
-	var accountStatus string
-	var isDeleted bool
-	var hasSellerProfile bool
-	var subscriptionStatus string
-	var startedAt, expiresAt time.Time
-
-	err := q.QueryRow(ctx, `
-		SELECT
-			COALESCE(u.account_status::text, ''),
-			(u.deleted_at IS NOT NULL),
-			EXISTS(SELECT 1 FROM seller_profiles sp WHERE sp.user_id = $1),
-			COALESCE(ss.status::text, ''),
-			ss.started_at,
-			ss.expires_at
-		FROM users u
-		LEFT JOIN LATERAL (
-			SELECT status, started_at, expires_at
-			FROM seller_subscriptions
-			WHERE user_id = $1
-			ORDER BY created_at DESC
-			LIMIT 1
-		) ss ON true
-		WHERE u.id = $1
-	`, sellerID).Scan(&accountStatus, &isDeleted, &hasSellerProfile, &subscriptionStatus, &startedAt, &expiresAt)
+	if c.identity == nil || c.commerce == nil {
+		return false, "", fmt.Errorf("promotion operability query authority is not configured")
+	}
+	identityFacts, err := c.identity.GetUserFacts(ctx, tx, sellerID)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return false, "seller_not_found", nil
-		}
 		return false, "", fmt.Errorf("failed to check seller eligibility: %w", err)
 	}
+	if identityFacts == nil {
+		return false, "seller_not_found", nil
+	}
+	governance, err := c.commerce.GetSellerGovernanceFacts(ctx, tx, []uuid.UUID{sellerID})
+	if err != nil {
+		return false, "", fmt.Errorf("failed to check seller eligibility: %w", err)
+	}
+	sellerFacts := governance[sellerID]
 
-	eligible, reason := sellerGovernanceEligible(accountStatus, isDeleted, hasSellerProfile, subscriptionStatus, startedAt, expiresAt, now)
-	if !eligible {
-		return false, reason, nil
+	verdict := seller.EvaluateSellerAuthority(
+		seller.ActionMarketEntry,
+		identityFacts.AccountStatus,
+		identityFacts.IsDeleted,
+		sellerFacts.HasSellerProfile,
+		sellerFacts.HasActiveSubscription,
+	)
+	if !verdict.Allowed {
+		return false, string(verdict.Reason), nil
 	}
 	return true, "", nil
 }
@@ -347,7 +324,7 @@ func (c *OperabilityCheckerImpl) sellerIsDiscoveryEligible(
 func (c *OperabilityCheckerImpl) checkExternalCreativeOperability(
 	ctx context.Context,
 	q rowQuerier,
-	lockClause string,
+	tx db.Tx,
 	now time.Time,
 	creativeID uuid.UUID,
 ) (bool, string, error) {
@@ -359,7 +336,7 @@ func (c *OperabilityCheckerImpl) checkExternalCreativeOperability(
 		FROM promotion_contract_creatives cc
 		JOIN promotion_contracts c ON c.id = cc.contract_id
 		WHERE cc.id = $1
-	` + lockClause
+	`
 	err := q.QueryRow(ctx, query, creativeID).Scan(&status, &normalizedURL, &sellerID)
 	if err != nil {
 		if err == pgx.ErrNoRows {
@@ -389,7 +366,7 @@ func (c *OperabilityCheckerImpl) checkExternalCreativeOperability(
 		}
 		return false, "", fmt.Errorf("failed to check external creative media: %w", err)
 	}
-	ok, reason, err := c.sellerIsDiscoveryEligible(ctx, q, now, sellerID)
+	ok, reason, err := c.sellerIsDiscoveryEligible(ctx, tx, sellerID)
 	if err != nil {
 		return false, "", err
 	}
@@ -425,80 +402,25 @@ func (c *OperabilityCheckerImpl) validateExternalCreativeOwnership(
 	return nil
 }
 
-// sellerGovernanceEligible is the pure decision function for the seller
-// governance model. It mirrors the canonical 3-gate market authority
-// (RoleCheckerDB.HasActiveSellerCapability / CanonicalMarketAuthorityVerdict):
-//
-//	Gate 1: account_status = 'active' AND deleted_at IS NULL
-//	Gate 2: seller_profiles row exists
-//	Gate 3: subscription status = 'active'
-//	Gate 4: started_at <= now < expires_at
-//
-// KYC / user_verifications is intentionally not read here.
-// This function is the SINGLE canonical site for the eligibility predicate.
-// Both single-item (sellerIsDiscoveryEligible) and batch (GetOperableTargets*)
-// call paths use it.
-func sellerGovernanceEligible(
-	accountStatus string,
-	isDeleted bool,
-	hasSellerProfile bool,
-	subscriptionStatus string,
-	startedAt time.Time,
-	expiresAt time.Time,
-	now time.Time,
-) (bool, string) {
-	// Gate 1: Account must exist and not be soft-deleted or degraded
-	if isDeleted {
-		return false, "seller_removed"
-	}
-	if accountStatus != "active" {
-		return false, "seller_account_inactive"
-	}
-
-	// Gate 2: Seller profile must exist. A subscription row alone never
-	// confers visibility — exactly as the write gate requires the profile
-	// before any market action.
-	if !hasSellerProfile {
-		return false, "seller_profile_missing"
-	}
-
-	// Gate 3: Subscription must be active
-	if subscriptionStatus != "active" {
-		return false, "seller_inactive"
-	}
-
-	// Gate 4: Entitlement interval must be currently valid.
-	if startedAt.IsZero() || expiresAt.IsZero() {
-		return false, "seller_inactive"
-	}
-	if now.Before(startedAt) || !now.Before(expiresAt) {
-		return false, "seller_inactive"
-	}
-
-	return true, ""
-}
-
 // validateAuctionOwnership validates that the user owns the auction.
 func (c *OperabilityCheckerImpl) validateAuctionOwnership(
 	ctx context.Context,
 	userID uuid.UUID,
 	auctionID uuid.UUID,
 ) error {
-	var sellerID uuid.UUID
-
-	query := `SELECT seller_id FROM auctions WHERE id = $1`
-	err := c.db.Pool().QueryRow(ctx, query, auctionID).Scan(&sellerID)
+	if c.commerce == nil {
+		return fmt.Errorf("promotion commerce query contract is not configured")
+	}
+	facts, err := c.commerce.GetAuctionOperabilityFacts(ctx, nil, auctionID, false)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return fmt.Errorf("auction not found")
-		}
 		return fmt.Errorf("failed to validate auction ownership: %w", err)
 	}
-
-	if sellerID != userID {
+	if facts == nil {
+		return fmt.Errorf("auction not found")
+	}
+	if facts.SellerID != userID {
 		return fmt.Errorf("user does not own this auction")
 	}
-
 	return nil
 }
 
@@ -576,64 +498,52 @@ func (c *OperabilityCheckerImpl) GetOperableTargetsForForSales(
 	if len(forSaleIDs) == 0 {
 		return map[uuid.UUID]bool{}, nil
 	}
+	if c.commerce == nil || c.identity == nil {
+		return nil, fmt.Errorf("promotion operability query authority is not configured")
+	}
 
 	result := make(map[uuid.UUID]bool)
-	now := time.Now()
 
-	// Query For Sale with seller governance join.
-	// Mirrors checkForSaleOperability + sellerIsDiscoveryEligible in one batch query.
-	// Visibility is persisted and must be public for discovery promotion.
-	query := `
-		SELECT
-			fps.id, fps.status, fps.quantity_available, fps.visibility,
-			COALESCE(u.account_status::text, ''),
-			(u.deleted_at IS NOT NULL),
-			EXISTS(SELECT 1 FROM seller_profiles sp WHERE sp.user_id = fps.seller_id),
-			COALESCE(ss.status::text, ''),
-			ss.started_at,
-			ss.expires_at
-		FROM for_sales fps
-		LEFT JOIN users u ON u.id = fps.seller_id
-		LEFT JOIN LATERAL (
-			SELECT status, started_at, expires_at
-			FROM seller_subscriptions
-			WHERE user_id = fps.seller_id
-			ORDER BY created_at DESC
-			LIMIT 1
-		) ss ON true
-		WHERE fps.id = ANY($1)
-	`
-
-	rows, err := c.db.Pool().Query(ctx, query, forSaleIDs)
+	targets, err := c.commerce.GetForSaleOperabilityFactsBatch(ctx, forSaleIDs)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query For Sale operability: %w", err)
 	}
-	defer rows.Close()
+	sellerIDs := make([]uuid.UUID, 0, len(targets))
+	seenSellers := make(map[uuid.UUID]struct{}, len(targets))
+	for _, target := range targets {
+		if _, ok := seenSellers[target.SellerID]; !ok {
+			seenSellers[target.SellerID] = struct{}{}
+			sellerIDs = append(sellerIDs, target.SellerID)
+		}
+	}
+	governance, err := c.commerce.GetSellerGovernanceFacts(ctx, nil, sellerIDs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query For Sale seller governance: %w", err)
+	}
+	identityFacts, err := c.identity.GetUsersFacts(ctx, sellerIDs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query For Sale seller identity: %w", err)
+	}
 
-	for rows.Next() {
-		var id uuid.UUID
-		var status forsaleEntity.ForSaleStatus
-		var quantityAvailable int
-		var visibility string
-		var accountStatus string
-		var isDeleted bool
-		var hasSellerProfile bool
-		var subscriptionStatus string
-		var startedAt, expiresAt time.Time
-
-		err := rows.Scan(&id, &status, &quantityAvailable, &visibility,
-			&accountStatus, &isDeleted, &hasSellerProfile, &subscriptionStatus, &startedAt, &expiresAt)
-		if err != nil {
+	for _, id := range forSaleIDs {
+		target, ok := targets[id]
+		if !ok {
+			result[id] = false
 			continue
 		}
+		targetOk := target.Status == string(forsaleEntity.ForSaleStatusActive) &&
+			target.Visibility == string(forsaleEntity.ForSaleVisibilityPublic) &&
+			target.QuantityAvailable > 0
 
-		// Target operability
-		targetOk := status == forsaleEntity.ForSaleStatusActive &&
-			visibility == string(forsaleEntity.ForSaleVisibilityPublic) &&
-			quantityAvailable > 0
-
-		// Seller governance (canonical pure function)
-		sellerOk, _ := sellerGovernanceEligible(accountStatus, isDeleted, hasSellerProfile, subscriptionStatus, startedAt, expiresAt, now)
+		sellerFacts := governance[target.SellerID]
+		idFacts := identityFacts[target.SellerID]
+		sellerOk := seller.EvaluateSellerAuthority(
+			seller.ActionMarketEntry,
+			idFacts.AccountStatus,
+			idFacts.IsDeleted,
+			sellerFacts.HasSellerProfile,
+			sellerFacts.HasActiveSubscription,
+		).Allowed
 
 		result[id] = targetOk && sellerOk
 	}
@@ -657,60 +567,54 @@ func (c *OperabilityCheckerImpl) GetOperableTargetsForAuction(
 	if len(auctionIDs) == 0 {
 		return map[uuid.UUID]bool{}, nil
 	}
+	if c.commerce == nil || c.identity == nil {
+		return nil, fmt.Errorf("promotion operability query authority is not configured")
+	}
 
 	result := make(map[uuid.UUID]bool)
 
-	query := `
-		SELECT
-			a.id, a.status, a.end_at,
-			COALESCE(u.account_status::text, ''),
-			(u.deleted_at IS NOT NULL),
-			EXISTS(SELECT 1 FROM seller_profiles sp WHERE sp.user_id = a.seller_id),
-			COALESCE(ss.status::text, ''),
-			ss.started_at,
-			ss.expires_at
-		FROM auctions a
-		LEFT JOIN users u ON u.id = a.seller_id
-		LEFT JOIN LATERAL (
-			SELECT status, started_at, expires_at
-			FROM seller_subscriptions
-			WHERE user_id = a.seller_id
-			ORDER BY created_at DESC
-			LIMIT 1
-		) ss ON true
-		WHERE a.id = ANY($1)
-	`
-
-	rows, err := c.db.Pool().Query(ctx, query, auctionIDs)
+	targets, err := c.commerce.GetAuctionOperabilityFactsBatch(ctx, auctionIDs)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query auction operability: %w", err)
 	}
-	defer rows.Close()
+	sellerIDs := make([]uuid.UUID, 0, len(targets))
+	seenSellers := make(map[uuid.UUID]struct{}, len(targets))
+	for _, target := range targets {
+		if _, ok := seenSellers[target.SellerID]; !ok {
+			seenSellers[target.SellerID] = struct{}{}
+			sellerIDs = append(sellerIDs, target.SellerID)
+		}
+	}
+	governance, err := c.commerce.GetSellerGovernanceFacts(ctx, nil, sellerIDs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query auction seller governance: %w", err)
+	}
+	identityFacts, err := c.identity.GetUsersFacts(ctx, sellerIDs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query auction seller identity: %w", err)
+	}
 
 	now := time.Now()
 
-	for rows.Next() {
-		var id uuid.UUID
-		var status auctionEntity.Status
-		var endAt time.Time
-		var accountStatus string
-		var isDeleted bool
-		var hasSellerProfile bool
-		var subscriptionStatus string
-		var startedAt, expiresAt time.Time
-
-		err := rows.Scan(&id, &status, &endAt,
-			&accountStatus, &isDeleted, &hasSellerProfile, &subscriptionStatus, &startedAt, &expiresAt)
-		if err != nil {
+	for _, id := range auctionIDs {
+		target, ok := targets[id]
+		if !ok {
+			result[id] = false
 			continue
 		}
-
-		// Target operability
+		status := auctionEntity.Status(target.Status)
 		targetOk := (status == auctionEntity.StatusScheduled || status == auctionEntity.StatusActive) &&
-			(status != auctionEntity.StatusActive || now.Before(endAt))
+			(status != auctionEntity.StatusActive || now.Before(target.EndAt))
 
-		// Seller governance (canonical pure function)
-		sellerOk, _ := sellerGovernanceEligible(accountStatus, isDeleted, hasSellerProfile, subscriptionStatus, startedAt, expiresAt, now)
+		sellerFacts := governance[target.SellerID]
+		idFacts := identityFacts[target.SellerID]
+		sellerOk := seller.EvaluateSellerAuthority(
+			seller.ActionMarketEntry,
+			idFacts.AccountStatus,
+			idFacts.IsDeleted,
+			sellerFacts.HasSellerProfile,
+			sellerFacts.HasActiveSubscription,
+		).Allowed
 
 		result[id] = targetOk && sellerOk
 	}

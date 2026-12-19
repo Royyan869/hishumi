@@ -28,6 +28,7 @@ import (
 	"github.com/hishumi/backend/internal/governance/viewercontext"
 	addressEntity "github.com/hishumi/backend/internal/identity/address/entity"
 	"github.com/hishumi/backend/internal/identity/auth"
+	identityquery "github.com/hishumi/backend/internal/identity/query"
 	"github.com/hishumi/backend/internal/middleware"
 	"github.com/hishumi/backend/internal/pkg/blockcheck"
 	"github.com/hishumi/backend/internal/pkg/publiccard"
@@ -57,7 +58,14 @@ type ForSaleHandler struct {
 	createForSale *for_saleApp.CreateForSaleUseCase
 	// promotion is the canonical Commerce promotion bridge for the Marketplace
 	// For Sale tab. Nil = no promoted sidecar (organic page served unchanged).
-	promotion *commercepromotion.Injector
+	promotion     *commercepromotion.Injector
+	identityQuery identityquery.Reader
+}
+
+// SetIdentityQuery wires the Identity owner query contract used to resolve
+// viewer geography for promotion eligibility.
+func (h *ForSaleHandler) SetIdentityQuery(reader identityquery.Reader) {
+	h.identityQuery = reader
 }
 
 // SetPromotionInjector wires the canonical Commerce promotion bridge. Optional:
@@ -143,6 +151,24 @@ func (h *ForSaleHandler) recordProductView(
 			zap.String("product_id", productID.String()),
 			zap.Error(err),
 		)
+	}
+}
+
+// writeForSaleAuthorityGateError maps the two separate seller-side gate axes
+// to their canonical HTTP contracts: seller authority -> MARKET_AUTHORITY_REQUIRED
+// and Commerce restriction -> COMMERCE_RESTRICTED (both 403). Returns false when
+// err is neither, so the caller keeps its own mapping.
+func writeForSaleAuthorityGateError(c *gin.Context, err error, action string) bool {
+	switch {
+	case errors.Is(err, auth.ErrCommerceRestricted):
+		response.Error(c, http.StatusForbidden, "COMMERCE_RESTRICTED",
+			"Your account has an active commerce restriction. Please wait for the restriction to expire.")
+		return true
+	case errors.Is(err, auth.ErrMarketAuthorityRequired):
+		response.MarketAuthorityRequired(c, "Active seller subscription required to "+action)
+		return true
+	default:
+		return false
 	}
 }
 
@@ -451,9 +477,8 @@ func (h *ForSaleHandler) CreateForSale(c *gin.Context) {
 		)
 		// The create transaction applies the canonical market/publish gates,
 		// so the typed gate errors must surface as machine-readable codes
-		// (never 500).
-		if err == auth.ErrMarketAuthorityRequired {
-			response.MarketAuthorityRequired(c, "Active seller subscription required to create for_sales")
+		// (never 400/500).
+		if writeForSaleAuthorityGateError(c, err, "create for_sales") {
 			return
 		}
 		if errors.Is(err, for_saleApp.ErrSellerOriginNotConfigured) {
@@ -616,8 +641,7 @@ func (h *ForSaleHandler) UpdateForSale(c *gin.Context) {
 			response.Forbidden(c, "You can only update your own for_sales")
 			return
 		}
-		if err == auth.ErrMarketAuthorityRequired {
-			response.MarketAuthorityRequired(c, "Active seller subscription required to publish for_sales")
+		if writeForSaleAuthorityGateError(c, err, "update for_sales") {
 			return
 		}
 		if strings.Contains(errMsg, "cannot update for_sale with status") {
@@ -900,11 +924,8 @@ func (h *ForSaleHandler) PublishForSale(c *gin.Context) {
 		case errors.Is(err, entity.ErrForSalePublishConflict):
 			response.Error(c, http.StatusConflict, "CONFLICT",
 				"ForSale is not a private listing and cannot be published")
-		case errors.Is(err, auth.ErrMarketAuthorityRequired):
-			response.MarketAuthorityRequired(c, "Active seller subscription required to publish for_sales")
-		case errors.Is(err, auth.ErrCommerceRestricted):
-			response.Error(c, http.StatusForbidden, "COMMERCE_RESTRICTED",
-				"Your account has an active commerce restriction. Please wait for the restriction to expire.")
+		case errors.Is(err, auth.ErrMarketAuthorityRequired), errors.Is(err, auth.ErrCommerceRestricted):
+			writeForSaleAuthorityGateError(c, err, "publish for_sales")
 		default:
 			h.log.Error("Failed to publish for_sale",
 				zap.String("for_sale_id", for_saleID.String()),
@@ -968,11 +989,8 @@ func (h *ForSaleHandler) RelistForSale(c *gin.Context) {
 		case errors.Is(err, entity.ErrForSalePublishConflict):
 			response.Error(c, http.StatusConflict, "CONFLICT",
 				"ForSale cannot be relisted in its current state")
-		case errors.Is(err, auth.ErrMarketAuthorityRequired):
-			response.MarketAuthorityRequired(c, "Active seller subscription required to relist for_sales")
-		case errors.Is(err, auth.ErrCommerceRestricted):
-			response.Error(c, http.StatusForbidden, "COMMERCE_RESTRICTED",
-				"Your account has an active commerce restriction. Please wait for the restriction to expire.")
+		case errors.Is(err, auth.ErrMarketAuthorityRequired), errors.Is(err, auth.ErrCommerceRestricted):
+			writeForSaleAuthorityGateError(c, err, "relist for_sales")
 		default:
 			h.log.Error("Failed to relist for_sale",
 				zap.String("for_sale_id", for_saleID.String()),
@@ -1196,7 +1214,7 @@ func (h *ForSaleHandler) ListForSales(c *gin.Context) {
 	// nationwide.
 	var geo viewercontext.GeographyOverlay
 	if viewerID != uuid.Nil {
-		geo = viewercontext.ResolveViewerGeography(ctx, h.db.Pool(), viewerID)
+		geo = viewercontext.ResolveViewerGeography(ctx, h.identityQuery, nil, viewerID)
 	}
 	promoted := h.promotion.Inject(
 		ctx,

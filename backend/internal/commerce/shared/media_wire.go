@@ -1,6 +1,7 @@
 package shared
 
 import (
+	"errors"
 	"net/url"
 	"strings"
 	"time"
@@ -30,6 +31,9 @@ func ResolveReadableMediaReference(value string) string {
 	}
 	resolved, err := mediaresolve.ResolveMediaReadURL(trimmed)
 	if err != nil {
+		if errors.Is(err, mediaresolve.ErrSensitiveMediaReference) {
+			return ""
+		}
 		return trimmed
 	}
 	return resolved
@@ -50,6 +54,8 @@ func ResolveReadableMediaReferences(references []string) []string {
 		}
 		if resolved, err := mediaresolve.ResolveMediaReadURL(trimmed); err == nil {
 			out = append(out, resolved)
+		} else if errors.Is(err, mediaresolve.ErrSensitiveMediaReference) {
+			continue
 		} else {
 			out = append(out, trimmed)
 		}
@@ -125,6 +131,9 @@ func ResolveReadableVariantURL(reference, variant string) string {
 	}
 	resolved, err := mediaresolve.ResolveMediaReadURL(key)
 	if err != nil {
+		if errors.Is(err, mediaresolve.ErrSensitiveMediaReference) {
+			return ""
+		}
 		return strings.TrimSpace(reference)
 	}
 	return resolved
@@ -187,6 +196,9 @@ func ResolveReadablePosterURL(reference string) string {
 	}
 	resolved, err := mediaresolve.ResolveMediaReadURL(key)
 	if err != nil {
+		if errors.Is(err, mediaresolve.ErrSensitiveMediaReference) {
+			return ""
+		}
 		return strings.TrimSpace(reference)
 	}
 	return resolved

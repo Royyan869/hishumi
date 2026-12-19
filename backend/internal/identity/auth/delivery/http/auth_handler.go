@@ -23,6 +23,7 @@ import (
 	"github.com/hishumi/backend/internal/platform/logger"
 	"github.com/hishumi/backend/internal/platform/response"
 	"github.com/hishumi/backend/internal/util"
+	"github.com/hishumi/backend/pkg/db"
 	"github.com/hishumi/backend/pkg/firebase"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -30,16 +31,24 @@ import (
 	"go.uber.org/zap"
 )
 
+// ActiveTermsVersionReader is the Platform Config owner contract consumed by
+// Identity auth for Terms enforcement. It reads the platform_configs row via
+// the Platform repository, never through direct SQL in this handler.
+type ActiveTermsVersionReader interface {
+	GetActiveTermsVersion(ctx context.Context, tx db.Tx) (string, error)
+}
+
 // AuthHandler handles Firebase authentication and token generation
 type AuthHandler struct {
-	pool               *pgxpool.Pool
-	firebase           *firebase.Client
-	tokenService       *application.TokenService
-	logoutService      *application.LogoutCurrentSessionService
-	refreshSessionRepo *authrepo.RefreshSessionRepository
-	evictor            application.SessionEvictor
-	log                *zap.Logger
-	jwtConfig          *config.JWTConfig
+	pool                     *pgxpool.Pool
+	firebase                 *firebase.Client
+	tokenService             *application.TokenService
+	logoutService            *application.LogoutCurrentSessionService
+	refreshSessionRepo       *authrepo.RefreshSessionRepository
+	evictor                  application.SessionEvictor
+	activeTermsVersionReader ActiveTermsVersionReader
+	log                      *zap.Logger
+	jwtConfig                *config.JWTConfig
 }
 
 // NewAuthHandler creates a new auth handler
@@ -70,12 +79,18 @@ func (h *AuthHandler) SetSessionEvictor(evictor application.SessionEvictor) {
 	}
 }
 
+// SetActiveTermsVersionReader wires the Platform Config owner contract used to
+// read the Owner-approved active Terms version. Production composition must
+// supply it explicitly; when absent the handler fails closed.
+func (h *AuthHandler) SetActiveTermsVersionReader(reader ActiveTermsVersionReader) {
+	if h == nil {
+		return
+	}
+	h.activeTermsVersionReader = reader
+}
+
 // Canonical Terms document type recorded in terms_acceptances.
 const termsAcceptanceDocType = "terms"
-
-// platform_configs key holding the Owner-approved active Terms version.
-// NULL/empty = dormant: no version approved yet, enforcement inactive.
-const termsActiveVersionConfigKey = "terms_active_version"
 
 // normalizeTermsVersion trims and validates a client-supplied Terms version.
 // Versions are short opaque labels (e.g. "2026-01-05"); the backend never
@@ -93,27 +108,25 @@ func normalizeTermsVersion(raw string) (string, bool) {
 	return v, true
 }
 
-// getActiveTermsVersion reads the Owner-approved active Terms version.
-// Returns "" when dormant (key missing or value NULL/blank): enforcement
-// stays off until the Owner approves the Terms and sets this key.
+// getActiveTermsVersion reads the Owner-approved active Terms version through
+// the Platform Config owner contract. Returns "" when dormant (key missing or
+// value NULL/blank): enforcement stays off until the Owner approves the Terms
+// and sets this key. A missing reader fails closed.
 func (h *AuthHandler) getActiveTermsVersion(ctx context.Context, tx pgx.Tx) (string, error) {
-	var value sql.NullString
-	if err := tx.QueryRow(ctx, `
-		SELECT NULLIF(BTRIM(value_text), '')
-		FROM platform_configs
-		WHERE key = $1
-	`, termsActiveVersionConfigKey).Scan(&value); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", nil
-		}
+	if h.activeTermsVersionReader == nil {
+		return "", errors.New("active terms version reader is not configured")
+	}
+	raw, err := h.activeTermsVersionReader.GetActiveTermsVersion(ctx, tx)
+	if err != nil {
 		return "", fmt.Errorf("read active terms version: %w", err)
 	}
-	if !value.Valid {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
 		return "", nil
 	}
-	v, ok := normalizeTermsVersion(value.String)
+	v, ok := normalizeTermsVersion(raw)
 	if !ok {
-		return "", fmt.Errorf("active terms version %q is malformed", value.String)
+		return "", fmt.Errorf("active terms version %q is malformed", raw)
 	}
 	return v, nil
 }

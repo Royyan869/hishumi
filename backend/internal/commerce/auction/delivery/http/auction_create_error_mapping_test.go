@@ -124,6 +124,31 @@ func TestWriteRelistAuctionError_SellerOriginNotConfigured_Is400(t *testing.T) {
 	require.Equal(t, "SELLER_ORIGIN_NOT_CONFIGURED", resp.Error.Code)
 }
 
+// Relist uses the same canonical mapping: market authority and commerce
+// restriction are distinct 403 codes when wrapped.
+func TestWriteRelistAuctionError_MarketAndRestrictionAreDistinct403(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		code string
+	}{
+		{"market authority", errors.Join(errors.New("tx"), auth.ErrMarketAuthorityRequired), response.ErrCodeMarketAuthorityRequired},
+		{"commerce restriction", errors.Join(errors.New("tx"), auth.ErrCommerceRestricted), "COMMERCE_RESTRICTED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gin.SetMode(gin.TestMode)
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			writeRelistAuctionError(c, tc.err)
+			require.Equal(t, http.StatusForbidden, w.Code)
+			var resp response.Response
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+			require.NotNil(t, resp.Error)
+			require.Equal(t, tc.code, resp.Error.Code)
+		})
+	}
+}
+
 // PlaceBid: market-authority denial stays 403 with the bid message.
 func TestWritePlaceBidError_MarketAuthorityRequired_Is403(t *testing.T) {
 	code, resp := invokePlaceBidError(t, auth.ErrMarketAuthorityRequired)

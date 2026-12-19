@@ -41,7 +41,7 @@ func newSelectionHandoff(h *contractHarness, op *selectionOperability) *applicat
 		contractRepoImpl.NewContractRepository(),
 		contractRepoImpl.NewContractTargetRepository(),
 		op,
-		h.config,
+		h.flags,
 	)
 }
 
@@ -51,7 +51,7 @@ func newSelectionChainHandoff(h *chainHarness, op *selectionOperability) *applic
 		contractRepoImpl.NewContractRepository(),
 		contractRepoImpl.NewContractTargetRepository(),
 		op,
-		h.config,
+		h.flags,
 	)
 }
 

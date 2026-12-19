@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	financeapp "github.com/hishumi/backend/internal/finance/application"
-	configapp "github.com/hishumi/backend/internal/platform/config/application"
+	"github.com/hishumi/backend/internal/platform/featureflag"
 	"github.com/hishumi/backend/internal/pricing/promotion/contract/entity"
 	contractRepoImpl "github.com/hishumi/backend/internal/pricing/promotion/contract/infrastructure/repository"
 	contractRepo "github.com/hishumi/backend/internal/pricing/promotion/contract/repository"
@@ -56,6 +56,12 @@ type SelectionOperabilityChecker interface {
 	CheckOperability(ctx context.Context, targetType string, targetID *uuid.UUID) (bool, string, error)
 }
 
+// SelectionFinanceQuery is the explicit Finance query contract used by
+// selection to read the holder-scoped allocation balance.
+type SelectionFinanceQuery interface {
+	PromotionAllocationBalanceByAccount(ctx context.Context, accountID uuid.UUID) (int64, error)
+}
+
 // DeliveryHandoffService is the canonical contract-based delivery selection
 // boundary: it turns "which promotion contracts should be considered for
 // delivery right now?" into a concrete candidate list â€” and nothing more.
@@ -77,13 +83,13 @@ type SelectionOperabilityChecker interface {
 // Qualification re-validate contract status, pacing, geography, target
 // eligibility and allocation inside their own locked transactions.
 type DeliveryHandoffService struct {
-	db          *db.DB
-	contracts   contractRepo.Repository
-	targets     contractRepo.ContractTargetRepository
-	creatives   contractRepo.CreativeRepository
-	operability SelectionOperabilityChecker
-	config      *configapp.ConfigService
-	finance     *financeapp.FinanceService
+	db           *db.DB
+	contracts    contractRepo.Repository
+	targets      contractRepo.ContractTargetRepository
+	creatives    contractRepo.CreativeRepository
+	operability  SelectionOperabilityChecker
+	featureFlags featureflag.Evaluator
+	finance      SelectionFinanceQuery
 }
 
 // NewDeliveryHandoffService wires the canonical contract selection boundary.
@@ -94,18 +100,18 @@ func NewDeliveryHandoffService(
 	contracts contractRepo.Repository,
 	targets contractRepo.ContractTargetRepository,
 	operability SelectionOperabilityChecker,
-	configService *configapp.ConfigService,
+	featureFlags featureflag.Evaluator,
 ) *DeliveryHandoffService {
 	financeSvc := financeapp.NewFinanceService()
 	financeSvc.SetDB(dbConn)
 	return &DeliveryHandoffService{
-		db:          dbConn,
-		contracts:   contracts,
-		targets:     targets,
-		creatives:   contractRepoImpl.NewCreativeRepository(),
-		operability: operability,
-		config:      configService,
-		finance:     financeSvc,
+		db:           dbConn,
+		contracts:    contracts,
+		targets:      targets,
+		creatives:    contractRepoImpl.NewCreativeRepository(),
+		operability:  operability,
+		featureFlags: featureFlags,
+		finance:      financeSvc,
 	}
 }
 
@@ -176,7 +182,10 @@ func (s *DeliveryHandoffService) SelectForDeliveryTargets(
 		// is disabled at platform level, selection produces nothing, so the
 		// feed/search bridges cannot distribute promoted cards, no Delivery
 		// Ticket can be issued and no Qualified Impression can bill.
-		enabled, err := s.config.IsPromotionDeliveryEnabledResult(ctx, tx)
+		if s.featureFlags == nil {
+			return fmt.Errorf("promotion delivery gate: %w", errors.New("feature flag evaluator is not configured"))
+		}
+		enabled, err := s.featureFlags.Evaluate(ctx, tx, featureflag.FlagPromotionDeliveryEnabled)
 		if err != nil {
 			return fmt.Errorf("promotion delivery gate: %w", err)
 		}

@@ -13,6 +13,9 @@ import (
 	ledgerepo "github.com/hishumi/backend/internal/finance/repository"
 	configapp "github.com/hishumi/backend/internal/platform/config/application"
 	configrepo "github.com/hishumi/backend/internal/platform/config/infrastructure/repository"
+	"github.com/hishumi/backend/internal/platform/featureflag"
+	"github.com/hishumi/backend/internal/platform/geography"
+	outboxRepo "github.com/hishumi/backend/internal/platform/outbox/infrastructure/repository"
 	promoApp "github.com/hishumi/backend/internal/pricing/promotion/application"
 	contractApp "github.com/hishumi/backend/internal/pricing/promotion/contract/application"
 	contractEntity "github.com/hishumi/backend/internal/pricing/promotion/contract/entity"
@@ -68,15 +71,17 @@ func newHarness(t *testing.T) *harness {
 		db.NewFromPool(tdb.Pool()),
 		financeSvc,
 		cfgSvc,
+		featureflag.NewService(configrepo.NewPlatformConfigRepository()),
 		allowAllGate{},
 		deliveryRepoImpl.NewDeliveryRepository(db.NewFromPool(tdb.Pool())),
+		geography.NewRepository(tdb.Pool()),
 	)
 	deliver := deliveryApp.NewDeliveryService(
 		db.NewFromPool(tdb.Pool()),
 		contractRepoImpl.NewContractRepository(),
 		deliveryRepoImpl.NewDeliveryRepository(db.NewFromPool(tdb.Pool())),
 		financeSvc,
-		cfgSvc,
+		featureflag.NewService(configrepo.NewPlatformConfigRepository()),
 		promoApp.NewOperabilityCheckerImpl(db.NewFromPool(tdb.Pool())),
 	)
 	// Production wires the geography repository (dependencies.go). Without it
@@ -87,6 +92,7 @@ func newHarness(t *testing.T) *harness {
 	measure := deliveryApp.NewDeliveryMeasurementService(
 		db.NewFromPool(tdb.Pool()),
 		deliveryRepoImpl.NewMeasurementRepository(),
+		outboxRepo.NewOutboxRepository(db.NewFromPool(tdb.Pool())),
 	)
 
 	return &harness{tdb: tdb, svc: svc, deliver: deliver, measure: measure, finance: financeSvc, config: cfgSvc}

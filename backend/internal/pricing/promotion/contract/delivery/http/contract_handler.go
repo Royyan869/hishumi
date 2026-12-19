@@ -1112,6 +1112,9 @@ func (h *ContractHandler) writeError(c *gin.Context, op string, err error) {
 		response.Error(c, http.StatusConflict, "PROMOTION_STORAGE_KEY_IMMUTABLE", "Storage key is already attached to a creative asset")
 	case errors.Is(err, contractApp.ErrPromotionMediaValidationUnavailable):
 		response.Error(c, http.StatusServiceUnavailable, "MEDIA_PROCESSING_STATUS_UNAVAILABLE", "Media validation authority is unavailable")
+	case errors.Is(err, auth.ErrCommerceRestricted):
+		response.Error(c, http.StatusForbidden, "COMMERCE_RESTRICTED",
+			"Your account has an active commerce restriction. Please wait for the restriction to expire.")
 	case errors.Is(err, auth.ErrMarketAuthorityRequired):
 		response.MarketAuthorityRequired(c, "Active seller subscription required to create a promotion contract")
 	case errors.Is(err, contractApp.ErrPromotionDisabled):

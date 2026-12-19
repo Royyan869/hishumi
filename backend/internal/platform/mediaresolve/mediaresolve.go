@@ -1,6 +1,7 @@
 package mediaresolve
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"path"
@@ -13,6 +14,56 @@ import (
 
 	"github.com/hishumi/backend/internal/platform/s3presign"
 )
+
+// ErrSensitiveMediaReference marks a reference in a private/sensitive
+// namespace (KYC or private evidence). The general media resolver must never
+// turn such a reference into a public/CDN URL or pass it through as a fallback.
+var ErrSensitiveMediaReference = errors.New("sensitive media reference")
+
+var sensitiveStorageKeyPrefixes = []string{
+	"kyc/",
+	"evidence/",
+	"images/evidence/",
+	"videos/evidence/",
+}
+
+// IsSensitiveStorageKey reports whether key is in a private KYC or evidence
+// namespace. Matching is case-insensitive and requires a namespace boundary.
+func IsSensitiveStorageKey(key string) bool {
+	k := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(key)), "/")
+	if k == "" {
+		return false
+	}
+	for _, prefix := range sensitiveStorageKeyPrefixes {
+		base := strings.TrimSuffix(prefix, "/")
+		if k == base || strings.HasPrefix(k, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsSensitiveMediaReference reports whether a persisted reference (storage key,
+// bucket URL, CDN URL, or external URL path) points at a private namespace.
+func IsSensitiveMediaReference(reference string) bool {
+	trimmed := strings.TrimSpace(reference)
+	if trimmed == "" {
+		return false
+	}
+	if u, err := url.Parse(trimmed); err == nil && u.IsAbs() {
+		return sensitiveURLPath(u.Path)
+	}
+	return IsSensitiveStorageKey(trimmed)
+}
+
+func sensitiveURLPath(rawPath string) bool {
+	p := strings.TrimPrefix(strings.TrimSpace(rawPath), "/")
+	lower := strings.ToLower(p)
+	if strings.HasPrefix(lower, "media/") {
+		p = p[len("media/"):]
+	}
+	return IsSensitiveStorageKey(p)
+}
 
 // Config controls how media references are projected for read paths.
 //
@@ -35,10 +86,9 @@ type MediaReferenceError struct {
 }
 
 func (e *MediaReferenceError) Error() string {
-	if e.Reference == "" {
-		return fmt.Sprintf("invalid media reference: %s", e.Reason)
-	}
-	return fmt.Sprintf("invalid media reference %q: %s", e.Reference, e.Reason)
+	// Never echo the raw reference: it can be a storage key or a presigned URL
+	// carrying credentials/signatures that must not reach logs or public errors.
+	return fmt.Sprintf("invalid media reference: %s", e.Reason)
 }
 
 var (
@@ -74,6 +124,9 @@ func ResolveMediaReadURLWithConfig(reference string, cfg Config) (string, error)
 	ref := strings.TrimSpace(reference)
 	if ref == "" {
 		return "", &MediaReferenceError{Reason: "empty reference"}
+	}
+	if IsSensitiveMediaReference(ref) {
+		return "", fmt.Errorf("%w", ErrSensitiveMediaReference)
 	}
 
 	if u, err := url.Parse(ref); err == nil && u.IsAbs() {
@@ -122,10 +175,133 @@ func ResolveOptional(ref *string) *string {
 	if trimmed == "" {
 		return nil
 	}
+	if IsSensitiveMediaReference(trimmed) {
+		return nil
+	}
 	if resolved, err := ResolveMediaReadURL(trimmed); err == nil {
 		return &resolved
+	} else if errors.Is(err, ErrSensitiveMediaReference) {
+		return nil
 	}
 	return &trimmed
+}
+
+// ResolvePrivateMediaReadURL resolves an owner-authorized private/sensitive
+// evidence reference through the package default configuration. It never
+// returns a CDN/public URL for a storage key: private objects resolve only to
+// short-lived presigned GET URLs from the configured private bucket. KYC keys
+// are rejected (they belong to a separate private bucket and authority).
+func ResolvePrivateMediaReadURL(reference string) (string, error) {
+	defaultMu.RLock()
+	cfg := defaultCfg
+	defaultMu.RUnlock()
+	return ResolvePrivateMediaReadURLWithConfig(reference, cfg)
+}
+
+// ResolvePrivateMediaReadURLWithConfig resolves a private evidence reference.
+// Resolution errors fail closed; external absolute URLs keep pass-through
+// behavior, while storage keys/bucket/CDN URLs become fresh presigned GET URLs.
+func ResolvePrivateMediaReadURLWithConfig(reference string, cfg Config) (string, error) {
+	ref := strings.TrimSpace(reference)
+	if ref == "" {
+		return "", &MediaReferenceError{Reason: "empty reference"}
+	}
+
+	if u, err := url.Parse(ref); err == nil && u.IsAbs() {
+		if key, ok := extractStorageKeyFromURL(u, cfg); ok {
+			return resolvePrivateStorageKey(key, cfg)
+		}
+		if key, ok := cdnStorageKeyFromURL(u, cfg); ok {
+			return resolvePrivateStorageKey(key, cfg)
+		}
+		// KYC keys belong to the separate private bucket authority.
+		normalizedPath := strings.TrimPrefix(strings.ToLower(u.Path), "/")
+		if normalizedPath == "kyc" || strings.HasPrefix(normalizedPath, "kyc/") {
+			return "", fmt.Errorf("%w", ErrSensitiveMediaReference)
+		}
+		// Never pass through an S3/presigned URL that could not be parsed
+		// against the configured private bucket: it may carry credentials or
+		// stale signatures. Fail closed instead.
+		if isAWSStorageURL(u) || u.Query().Get("X-Amz-Signature") != "" || u.Query().Get("X-Amz-Credential") != "" {
+			return "", &MediaReferenceError{Reason: "unresolvable private storage reference"}
+		}
+		return ref, nil
+	}
+
+	if looksLikeStorageKey(ref) {
+		return resolvePrivateStorageKey(ref, cfg)
+	}
+
+	return "", &MediaReferenceError{Reason: "expected storage key or absolute URL"}
+}
+
+// ResolvePrivateOptional is the nil-safe, fail-closed counterpart used by
+// authorized private-evidence read surfaces. Unlike ResolveOptional it never
+// falls back to the raw persisted reference on resolution failure.
+func ResolvePrivateOptional(ref *string) *string {
+	if ref == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(*ref)
+	if trimmed == "" {
+		return nil
+	}
+	resolved, err := ResolvePrivateMediaReadURL(trimmed)
+	if err != nil {
+		return nil
+	}
+	return &resolved
+}
+
+// ResolvePrivateOptionalValue is the string-typed form of ResolvePrivateOptional.
+func ResolvePrivateOptionalValue(s string) string {
+	if resolved := ResolvePrivateOptional(&s); resolved != nil {
+		return *resolved
+	}
+	return ""
+}
+
+func resolvePrivateStorageKey(key string, cfg Config) (string, error) {
+	key = strings.TrimSpace(key)
+	if !looksLikeStorageKey(key) {
+		return "", &MediaReferenceError{Reason: "invalid storage key"}
+	}
+	// KYC objects live in a separate private bucket and authority; the general
+	// media presigner must never mint URLs for them.
+	normalized := strings.TrimPrefix(strings.ToLower(key), "/")
+	if normalized == "kyc" || strings.HasPrefix(normalized, "kyc/") {
+		return "", fmt.Errorf("%w", ErrSensitiveMediaReference)
+	}
+	if err := cfg.PresignCfg.Validate(); err != nil {
+		return "", &MediaReferenceError{Reason: err.Error()}
+	}
+	return s3presign.PresignGET(cfg.PresignCfg, key, cfg.ReadTTL)
+}
+
+func isAWSStorageURL(u *url.URL) bool {
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return false
+	}
+	return strings.HasSuffix(host, ".amazonaws.com") ||
+		(strings.HasPrefix(host, "s3.") && strings.HasSuffix(host, ".amazonaws.com"))
+}
+
+func cdnStorageKeyFromURL(u *url.URL, cfg Config) (string, bool) {
+	if !isAbsoluteCDNURL(u, cfg.CDNBaseURL) {
+		return "", false
+	}
+	cdn, err := url.Parse(strings.TrimSpace(cfg.CDNBaseURL))
+	if err != nil {
+		return "", false
+	}
+	basePath := strings.TrimRight(cdn.Path, "/")
+	key := strings.TrimPrefix(u.Path, basePath)
+	key = strings.TrimPrefix(key, "/")
+	if key == "" {
+		return "", false
+	}
+	return key, true
 }
 
 var versionedIdentityFileRE = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}\.(jpg|png)$`)
@@ -182,6 +358,9 @@ func NormalizeStorageReferenceWithConfig(reference string, cfg Config) (string, 
 	if ref == "" {
 		return "", &MediaReferenceError{Reason: "empty reference"}
 	}
+	if IsSensitiveMediaReference(ref) {
+		return "", fmt.Errorf("%w", ErrSensitiveMediaReference)
+	}
 
 	if u, err := url.Parse(ref); err == nil && u.IsAbs() {
 		if key, ok := extractStorageKeyFromURL(u, cfg); ok {
@@ -208,6 +387,9 @@ func resolveStorageKey(key string, cfg Config) (string, error) {
 	key = strings.TrimSpace(key)
 	if !looksLikeStorageKey(key) {
 		return "", &MediaReferenceError{Reference: key, Reason: "invalid storage key"}
+	}
+	if IsSensitiveStorageKey(key) {
+		return "", fmt.Errorf("%w", ErrSensitiveMediaReference)
 	}
 
 	if cfg.CDNBaseURL != "" {

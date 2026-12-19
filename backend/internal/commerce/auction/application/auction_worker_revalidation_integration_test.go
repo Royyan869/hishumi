@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/hishumi/backend/internal/commerce/auction/entity"
+	commercegovrepo "github.com/hishumi/backend/internal/commerce/governance/commercegov/infrastructure/repository"
 	productRepoImpl "github.com/hishumi/backend/internal/commerce/product/infrastructure/repository"
 	shippingRepo "github.com/hishumi/backend/internal/commerce/shipping/infrastructure/repository"
 	outboxRepo "github.com/hishumi/backend/internal/platform/outbox/infrastructure/repository"
@@ -71,6 +72,8 @@ func newRevalidationService(prodRepo *productRepoImpl.ProductRepositoryImpl) *Au
 	if prodRepo != nil {
 		svc.SetProductRepo(prodRepo)
 	}
+	// COMMERCE RESTRICTION: canonical authority, exactly as production wires it.
+	svc.SetCommerceGovRepository(commercegovrepo.NewRepository())
 	// BLOCK ENFORCEMENT: canonical authority, exactly as production wires it.
 	wireTestBlockGuard(svc)
 	return svc

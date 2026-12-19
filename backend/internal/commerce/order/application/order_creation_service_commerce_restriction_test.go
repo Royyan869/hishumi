@@ -19,8 +19,9 @@ import (
 // commerceRestrictionFakeRepo is a minimal commercegov.Repository stub that
 // returns a configurable restriction state.
 type commerceRestrictionFakeRepo struct {
-	restricted bool
-	until      *time.Time
+	restricted     bool
+	restrictedUser *uuid.UUID
+	until          *time.Time
 }
 
 func (f *commerceRestrictionFakeRepo) InsertViolation(_ context.Context, _ db.Tx, _ *commercegov.Violation) error {
@@ -32,7 +33,11 @@ func (f *commerceRestrictionFakeRepo) GetRestriction(ctx context.Context, tx db.
 }
 
 func (f *commerceRestrictionFakeRepo) GetRestrictionForUpdate(_ context.Context, _ db.Tx, userID uuid.UUID) (*commercegov.Restriction, error) {
-	if f.restricted {
+	restricted := f.restricted
+	if f.restrictedUser != nil {
+		restricted = *f.restrictedUser == userID
+	}
+	if restricted {
 		until := time.Now().Add(7 * 24 * time.Hour)
 		if f.until != nil {
 			until = *f.until
@@ -87,6 +92,18 @@ func TestRequireBuyerNotRestricted_NilRepo_FailClosed(t *testing.T) {
 	err := svc.requireBuyerNotRestricted(context.Background(), nil, uuid.New())
 	require.Error(t, err, "nil restriction authority must fail closed")
 	assert.NotErrorIs(t, err, auth.ErrCommerceRestricted)
+	assert.Contains(t, err.Error(), "commerce restriction authority not configured")
+}
+
+func TestRequireSellerNotRestricted_SeparateSellerAxis(t *testing.T) {
+	svc := &OrderCreationService{commerceGovRepo: &commerceRestrictionFakeRepo{restricted: true}}
+	err := svc.requireSellerNotRestricted(context.Background(), nil, uuid.New())
+	require.ErrorIs(t, err, auth.ErrCommerceRestricted)
+
+	svc = &OrderCreationService{}
+	err = svc.requireSellerNotRestricted(context.Background(), nil, uuid.New())
+	require.Error(t, err)
+	require.NotErrorIs(t, err, auth.ErrCommerceRestricted)
 	assert.Contains(t, err.Error(), "commerce restriction authority not configured")
 }
 

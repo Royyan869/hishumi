@@ -13,6 +13,8 @@ import (
 	billingapp "github.com/hishumi/backend/internal/finance/billing/application"
 	configapp "github.com/hishumi/backend/internal/platform/config/application"
 	configrepo "github.com/hishumi/backend/internal/platform/config/infrastructure/repository"
+	"github.com/hishumi/backend/internal/platform/featureflag"
+	"github.com/hishumi/backend/internal/platform/geography"
 	outboxRepo "github.com/hishumi/backend/internal/platform/outbox/infrastructure/repository"
 	"github.com/hishumi/backend/internal/pricing/promotion/contract/application"
 	"github.com/hishumi/backend/internal/pricing/promotion/contract/entity"
@@ -42,6 +44,7 @@ type chainHarness struct {
 	svc     *application.PromotionContractService
 	deliver *deliveryApp.DeliveryService
 	config  *configapp.ConfigService
+	flags   featureflag.Evaluator
 	billing *billingapp.BillingService
 }
 
@@ -57,12 +60,15 @@ func newChainHarness(t *testing.T) *chainHarness {
 
 	financeSvc := financeapp.NewFinanceService()
 	cfgSvc := configapp.NewConfigService(configrepo.NewPlatformConfigRepository())
+	flags := featureflag.NewService(configrepo.NewPlatformConfigRepository())
 	svc := application.NewPromotionContractService(
 		db.NewFromPool(tdb.Pool()),
 		financeSvc,
 		cfgSvc,
+		flags,
 		allowAllGate{},
 		deliveryRepoImpl.NewDeliveryRepository(db.NewFromPool(tdb.Pool())),
+		geography.NewRepository(tdb.Pool()),
 	)
 	svc.SetOutbox(outboxRepo.NewOutboxRepository(db.NewFromPool(tdb.Pool())))
 	deliver := deliveryApp.NewDeliveryService(
@@ -70,10 +76,10 @@ func newChainHarness(t *testing.T) *chainHarness {
 		contractRepoImpl.NewContractRepository(),
 		deliveryRepoImpl.NewDeliveryRepository(db.NewFromPool(tdb.Pool())),
 		financeSvc,
-		cfgSvc,
+		flags,
 		stubAllOperable{},
 	)
-	return &chainHarness{tdb: tdb, finance: financeSvc, svc: svc, deliver: deliver, config: cfgSvc}
+	return &chainHarness{tdb: tdb, finance: financeSvc, svc: svc, deliver: deliver, config: cfgSvc, flags: flags}
 }
 
 func (h *chainHarness) seedConfig(t *testing.T, cpm, minDaily int64) {

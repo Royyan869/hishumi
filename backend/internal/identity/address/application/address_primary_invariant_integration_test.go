@@ -29,8 +29,9 @@ func setupPrimaryInvariantTest(t *testing.T) (*testdb.TestDB, *AddressService, f
 		repo: addressRepo.NewAddressRepository(),
 		// The address write gate is fail-closed: integration tests must wire
 		// the same canonical validator production does.
-		geo: geography.NewValidator(),
-		log: zap.NewNop(),
+		geo:    geography.NewValidator(),
+		log:    zap.NewNop(),
+		outbox: &recordingAddressOutbox{},
 	}
 
 	return tdb, svc, cleanup

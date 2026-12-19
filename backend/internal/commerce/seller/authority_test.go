@@ -78,3 +78,36 @@ func TestSellerAuthorityVerdict_UnknownActionFailsClosed(t *testing.T) {
 		t.Fatal("unknown authority action must fail closed")
 	}
 }
+
+func TestEvaluateSellerAuthority_ReasonMatrix(t *testing.T) {
+	cases := []struct {
+		name         string
+		action       AuthorityAction
+		status       string
+		deleted      bool
+		profile      bool
+		subscription bool
+		wantAllowed  bool
+		wantReason   DenyReason
+	}{
+		{"market entry allows active+profile+subscription", ActionMarketEntry, "active", false, true, true, true, ReasonNone},
+		{"deleted account", ActionMarketEntry, "active", true, true, true, false, ReasonSellerRemoved},
+		{"suspended account", ActionMarketEntry, "suspended", false, true, true, false, ReasonAccountInactive},
+		{"missing profile", ActionMarketEntry, "active", false, false, true, false, ReasonSellerProfileMissing},
+		{"expired subscription", ActionMarketEntry, "active", false, true, false, false, ReasonSubscriptionInactive},
+		{"continuation ignores subscription", ActionActiveAuctionContinuation, "active", false, true, false, true, ReasonNone},
+		{"continuation requires account", ActionActiveAuctionContinuation, "banned", false, true, true, false, ReasonAccountInactive},
+		{"continuation requires profile", ActionActiveAuctionContinuation, "active", false, false, true, false, ReasonSellerProfileMissing},
+		{"obligation bypasses seller authority facts", ActionTransactionObligation, "banned", true, false, false, true, ReasonNone},
+		{"unknown action fails closed", AuthorityAction("unknown"), "active", false, true, true, false, ReasonUnknownAction},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := EvaluateSellerAuthority(tc.action, tc.status, tc.deleted, tc.profile, tc.subscription)
+			if got.Allowed != tc.wantAllowed || got.Reason != tc.wantReason {
+				t.Fatalf("EvaluateSellerAuthority = (%v, %q), want (%v, %q)",
+					got.Allowed, got.Reason, tc.wantAllowed, tc.wantReason)
+			}
+		})
+	}
+}

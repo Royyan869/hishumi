@@ -6,8 +6,11 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/hishumi/backend/internal/governance/viewercontext"
+	identityquery "github.com/hishumi/backend/internal/identity/query"
 	capabilityctx "github.com/hishumi/backend/internal/platform/capability"
 	feedentity "github.com/hishumi/backend/internal/social/feed/entity"
+	graphquery "github.com/hishumi/backend/internal/social/graph/query"
+	postquery "github.com/hishumi/backend/internal/social/post/query"
 	"github.com/hishumi/backend/pkg/db"
 )
 
@@ -56,7 +59,7 @@ import (
 //
 // Per viewer-context-contract.md §4.1, email is FORBIDDEN as identity
 // overlay content. PublicHandle is left empty.
-func constructFeedViewerContext(c *gin.Context, tx db.Tx) *viewercontext.ViewerContext {
+func constructFeedViewerContext(c *gin.Context, tx db.Tx, identityReader identityquery.Reader) *viewercontext.ViewerContext {
 	// TASK04: user_id is the sole identity key. Absent key → anonymous.
 	userIDVal, userIDPresent := c.Get("user_id")
 	if !userIDPresent {
@@ -93,7 +96,7 @@ func constructFeedViewerContext(c *gin.Context, tx db.Tx) *viewercontext.ViewerC
 	if c.Request != nil {
 		reqCtx = c.Request.Context()
 	}
-	lifecycle := hydrateFeedViewerLifecycle(reqCtx, tx, userID)
+	lifecycle := hydrateFeedViewerLifecycle(reqCtx, tx, identityReader, userID)
 
 	capability := viewercontext.CapabilityOverlay{}
 	if v, exists := c.Get("is_admin"); exists {
@@ -117,25 +120,33 @@ func constructFeedViewerContext(c *gin.Context, tx db.Tx) *viewercontext.ViewerC
 	)
 }
 
-// hydrateFeedViewerLifecycle issues the canonical single-row lifecycle
-// query for the viewer's own users row and returns a LifecycleOverlay.
+// hydrateFeedViewerLifecycle resolves the viewer's own lifecycle through the
+// Identity owner query contract and returns a LifecycleOverlay.
 //
 // On success: State coarsened via viewercontext.CoarsenLifecycle,
-// hydrated=true. On nil tx / DB error / missing row: State=active,
-// hydrated=false (consumers emit UNKNOWN; feed adapter fail-OPENs).
+// hydrated=true. On nil tx / nil reader / query error / missing row:
+// State=active, hydrated=false (consumers emit UNKNOWN; feed adapter
+// fail-OPENs).
 //
 // Raw account_status and deleted_at do not leave this function.
-func hydrateFeedViewerLifecycle(ctx context.Context, tx db.Tx, viewerID uuid.UUID) viewercontext.LifecycleOverlay {
-	if tx == nil {
+func hydrateFeedViewerLifecycle(
+	ctx context.Context,
+	tx db.Tx,
+	identityReader identityquery.Reader,
+	viewerID uuid.UUID,
+) viewercontext.LifecycleOverlay {
+	if tx == nil || identityReader == nil {
 		return viewercontext.NewLifecycleOverlay(viewercontext.PublicLifecycleStateActive, false)
 	}
-	const q = `SELECT account_status, deleted_at FROM users WHERE id = $1`
-	var accountStatus string
-	var deletedAt interface{}
-	if err := tx.QueryRow(ctx, q, viewerID).Scan(&accountStatus, &deletedAt); err != nil {
+	factsByID, err := identityReader.GetUsersLifecycleFacts(ctx, tx, []uuid.UUID{viewerID})
+	if err != nil {
 		return viewercontext.NewLifecycleOverlay(viewercontext.PublicLifecycleStateActive, false)
 	}
-	state := viewercontext.CoarsenLifecycle(accountStatus, deletedAt != nil)
+	facts, ok := factsByID[viewerID]
+	if !ok {
+		return viewercontext.NewLifecycleOverlay(viewercontext.PublicLifecycleStateActive, false)
+	}
+	state := viewercontext.CoarsenLifecycle(facts.AccountStatus, facts.IsDeleted)
 	return viewercontext.NewLifecycleOverlay(state, true)
 }
 
@@ -158,6 +169,8 @@ func hydrateFeedViewerLifecycle(ctx context.Context, tx db.Tx, viewerID uuid.UUI
 func hydrateFeedTargetContext(
 	ctx context.Context,
 	tx db.Tx,
+	identityReader identityquery.Reader,
+	postReader postquery.Reader,
 	items []*feedentity.FeedItem,
 ) *viewercontext.TargetContext {
 	tc := viewercontext.NewTargetContext()
@@ -190,41 +203,32 @@ func hydrateFeedTargetContext(
 		postIDs = append(postIDs, id)
 	}
 
-	tc.WithAuthorLifecycle(batchHydrateFeedAuthorLifecycle(ctx, tx, authorIDs))
-	tc.WithPostModeration(batchHydrateFeedPostModeration(ctx, tx, postIDs))
+	tc.WithAuthorLifecycle(batchHydrateFeedAuthorLifecycle(ctx, tx, identityReader, authorIDs))
+	tc.WithPostModeration(batchHydrateFeedPostModeration(ctx, tx, postReader, postIDs))
 	return tc
 }
 
-// batchHydrateFeedAuthorLifecycle issues the canonical batched
-// lifecycle resolution against `users` for the given author IDs.
+// batchHydrateFeedAuthorLifecycle resolves author lifecycle through the
+// Identity owner query contract for the given author IDs.
 //
-// The query is read-only and additive; raw enum values do NOT leave
-// this function — coarsening goes through viewercontext.CoarsenLifecycle.
+// The contract is read-only; raw enum values do NOT leave this function —
+// coarsening goes through viewercontext.CoarsenLifecycle.
 func batchHydrateFeedAuthorLifecycle(
 	ctx context.Context,
 	tx db.Tx,
+	identityReader identityquery.Reader,
 	authorIDs []uuid.UUID,
 ) map[uuid.UUID]viewercontext.PublicLifecycleState {
 	out := make(map[uuid.UUID]viewercontext.PublicLifecycleState, len(authorIDs))
-	if tx == nil || len(authorIDs) == 0 {
+	if tx == nil || identityReader == nil || len(authorIDs) == 0 {
 		return out
 	}
-	const q = `SELECT id, account_status, deleted_at FROM users WHERE id = ANY($1)`
-	rows, err := tx.Query(ctx, q, authorIDs)
+	factsByID, err := identityReader.GetUsersLifecycleFacts(ctx, tx, authorIDs)
 	if err != nil {
 		return out
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var (
-			id            uuid.UUID
-			accountStatus string
-			deletedAt     interface{}
-		)
-		if err := rows.Scan(&id, &accountStatus, &deletedAt); err != nil {
-			continue
-		}
-		out[id] = viewercontext.CoarsenLifecycle(accountStatus, deletedAt != nil)
+	for id, facts := range factsByID {
+		out[id] = viewercontext.CoarsenLifecycle(facts.AccountStatus, facts.IsDeleted)
 	}
 	return out
 }
@@ -240,26 +244,18 @@ func batchHydrateFeedAuthorLifecycle(
 func batchHydrateFeedPostModeration(
 	ctx context.Context,
 	tx db.Tx,
+	postReader postquery.Reader,
 	postIDs []uuid.UUID,
 ) map[uuid.UUID]viewercontext.PostModerationState {
 	out := make(map[uuid.UUID]viewercontext.PostModerationState, len(postIDs))
-	if tx == nil || len(postIDs) == 0 {
+	if tx == nil || postReader == nil || len(postIDs) == 0 {
 		return out
 	}
-	const q = `SELECT id, is_hidden FROM posts WHERE id = ANY($1)`
-	rows, err := tx.Query(ctx, q, postIDs)
+	moderationByID, err := postReader.GetPostModerationFacts(ctx, tx, postIDs)
 	if err != nil {
 		return out
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var (
-			id       uuid.UUID
-			isHidden bool
-		)
-		if err := rows.Scan(&id, &isHidden); err != nil {
-			continue
-		}
+	for id, isHidden := range moderationByID {
 		if isHidden {
 			out[id] = viewercontext.PostModerationStateHidden
 		} else {
@@ -282,10 +278,11 @@ func batchHydrateFeedPostModeration(
 func hydrateOriginalAuthorLifecycles(
 	ctx context.Context,
 	tx db.Tx,
+	identityReader identityquery.Reader,
 	items []*feedentity.FeedItem,
 ) map[uuid.UUID]string {
 	out := make(map[uuid.UUID]string)
-	if tx == nil || len(items) == 0 {
+	if tx == nil || identityReader == nil || len(items) == 0 {
 		return out
 	}
 
@@ -305,22 +302,12 @@ func hydrateOriginalAuthorLifecycles(
 		origIDs = append(origIDs, id)
 	}
 
-	const q = `SELECT id, account_status, deleted_at FROM users WHERE id = ANY($1)`
-	rows, err := tx.Query(ctx, q, origIDs)
+	factsByID, err := identityReader.GetUsersLifecycleFacts(ctx, tx, origIDs)
 	if err != nil {
 		return out
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var (
-			id            uuid.UUID
-			accountStatus string
-			deletedAt     interface{}
-		)
-		if err := rows.Scan(&id, &accountStatus, &deletedAt); err != nil {
-			continue
-		}
-		out[id] = string(viewercontext.CoarsenLifecycle(accountStatus, deletedAt != nil))
+	for id, facts := range factsByID {
+		out[id] = string(viewercontext.CoarsenLifecycle(facts.AccountStatus, facts.IsDeleted))
 	}
 	return out
 }
@@ -342,6 +329,7 @@ func hydrateOriginalAuthorLifecycles(
 func hydrateFeedRelationship(
 	ctx context.Context,
 	tx db.Tx,
+	graphReader graphquery.Reader,
 	vc *viewercontext.ViewerContext,
 	items []*feedentity.FeedItem,
 ) *viewercontext.ViewerContext {
@@ -377,31 +365,15 @@ func hydrateFeedRelationship(
 		authorIDs = append(authorIDs, id)
 	}
 
-	if tx == nil {
+	if tx == nil || graphReader == nil {
 		return vc
 	}
-	const q = `
-		SELECT DISTINCT
-			CASE
-				WHEN blocker_id = $1 THEN blocked_id
-				ELSE blocker_id
-			END AS other_id
-		FROM user_blocks
-		WHERE (blocker_id = $1 AND blocked_id = ANY($2))
-		   OR (blocked_id = $1 AND blocker_id = ANY($2))
-	`
-	rows, err := tx.Query(ctx, q, viewerID, authorIDs)
+	blockedSet, err := graphReader.GetBidirectionalBlockedUserIDs(ctx, tx, viewerID, authorIDs)
 	if err != nil {
 		return vc
 	}
-	defer rows.Close()
-
-	blocked := make([]uuid.UUID, 0)
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			continue
-		}
+	blocked := make([]uuid.UUID, 0, len(blockedSet))
+	for id := range blockedSet {
 		if id == uuid.Nil {
 			continue
 		}

@@ -11,12 +11,12 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"go.uber.org/zap/zaptest"
 
 	"github.com/hishumi/backend/internal/platform/capability"
 	capabilityEntity "github.com/hishumi/backend/internal/platform/capability/entity"
+	platformconfigCatalog "github.com/hishumi/backend/internal/platform/config/catalog"
 	"github.com/hishumi/backend/pkg/db"
 )
 
@@ -213,64 +213,35 @@ func TestUpdateConfig_FutureOnlyKeys_Rejected(t *testing.T) {
 }
 
 // ============================================================================
-// Unit tests for standalone validator functions
+// Legacy non-editable keys
 // ============================================================================
 
-func TestValidatePercent(t *testing.T) {
-	ok := []string{"0", "5", "50", "100"}
-	for _, v := range ok {
-		d, _ := decimal.NewFromString(v)
-		assert.NoError(t, validatePercent(d), "expected %s to be valid", v)
-	}
-
-	bad := []string{"-0.01", "100.01", "200"}
-	for _, v := range bad {
-		d, _ := decimal.NewFromString(v)
-		assert.Error(t, validatePercent(d), "expected %s to be invalid", v)
-	}
-}
-
-func TestValidatePositiveAmount(t *testing.T) {
-	ok := []string{"0.01", "1", "500000"}
-	for _, v := range ok {
-		d, _ := decimal.NewFromString(v)
-		assert.NoError(t, validatePositiveAmount(d), "expected %s to be valid", v)
-	}
-
-	bad := []string{"0", "-1", "-0.01"}
-	for _, v := range bad {
-		d, _ := decimal.NewFromString(v)
-		assert.Error(t, validatePositiveAmount(d), "expected %s to be invalid", v)
-	}
-}
-
-func TestValidatePositiveInt(t *testing.T) {
-	ok := []string{"1", "365", "1000"}
-	for _, v := range ok {
-		d, _ := decimal.NewFromString(v)
-		assert.NoError(t, validatePositiveInt(d), "expected %s to be valid", v)
-	}
-
-	bad := []string{"0", "-1", "1.5", "365.9"}
-	for _, v := range bad {
-		d, _ := decimal.NewFromString(v)
-		assert.Error(t, validatePositiveInt(d), "expected %s to be invalid", v)
-	}
-}
-
-// TestNotEditableConfigKeys_CompleteCoverage is a regression lock — any key
-// added to notEditableConfigKeys must remain rejected by the handler.
+// TestNotEditableConfigKeys_CompleteCoverage locks the legacy keys as
+// registered-but-non-editable in the single Platform config catalog.
 func TestNotEditableConfigKeys_CompleteCoverage(t *testing.T) {
 	expected := []string{
-		"min_withdrawal",
-		"max_withdrawal",
-		"withdrawal_threshold",
+		platformconfigCatalog.KeyMinWithdrawal,
+		platformconfigCatalog.KeyMaxWithdrawal,
+		platformconfigCatalog.KeyWithdrawalThreshold,
 	}
 	for _, key := range expected {
-		_, inMap := notEditableConfigKeys[key]
-		assert.True(t, inMap, "key %q must be in notEditableConfigKeys", key)
+		def, ok := platformconfigCatalog.Lookup(key)
+		assert.True(t, ok, "key %q must be registered in the catalog", key)
+		assert.False(t, def.Editable, "key %q must remain non-editable", key)
 	}
-	assert.Len(t, notEditableConfigKeys, len(expected), "notEditableConfigKeys size changed — update this test")
+}
+
+// TestConfigCatalog_OnlyExistingPublicFeatureFlag proves the public feature
+// flag allowlist is derived from the catalog and has not been expanded while
+// OQ-P1A-13 remains open.
+func TestConfigCatalog_OnlyExistingPublicFeatureFlag(t *testing.T) {
+	var public []string
+	for _, def := range platformconfigCatalog.All() {
+		if def.PublicFeatureFlag {
+			public = append(public, def.Key)
+		}
+	}
+	assert.Equal(t, []string{platformconfigCatalog.KeyPromotionDeliveryEnabled}, public)
 }
 
 // ============================================================================
@@ -409,4 +380,52 @@ func TestValidatePromotionConfigValues(t *testing.T) {
 	for _, v := range []string{"", "true", "1", "ENABLED", "Enabled"} {
 		assert.Error(t, h.validateConfigValue("promotion_delivery_enabled", v), "delivery %s", v)
 	}
+}
+
+// ============================================================================
+// Public feature-flag endpoint unit tests (no DB required)
+// ============================================================================
+
+func makeFeatureFlagCtx(t *testing.T, key string) (*gin.Context, *httptest.ResponseRecorder) {
+	t.Helper()
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/config/feature/"+key, nil)
+	c.Request = req
+	c.Params = gin.Params{{Key: "key", Value: key}}
+	return c, w
+}
+
+func TestGetFeatureFlag_RejectsMissingMalformedAndNonAllowlistedKeys(t *testing.T) {
+	h := newTestHandler(t)
+
+	t.Run("empty key", func(t *testing.T) {
+		c, w := makeFeatureFlagCtx(t, "")
+		h.GetFeatureFlag(c)
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+	})
+
+	for _, key := range []string{
+		"promotion_cpm",
+		"seller_withdrawal_fee_rupiah",
+		"for_sale_commission_percent",
+		"unknown_flag",
+		"BAD-NAME",
+	} {
+		t.Run(key, func(t *testing.T) {
+			c, w := makeFeatureFlagCtx(t, key)
+			h.GetFeatureFlag(c)
+			assert.Equal(t, http.StatusNotFound, w.Code)
+			assert.Contains(t, w.Body.String(), "FEATURE_FLAG_NOT_FOUND")
+		})
+	}
+}
+
+func TestGetFeatureFlag_MissingEvaluatorFailsClosedUnavailable(t *testing.T) {
+	h := newTestHandler(t)
+	c, w := makeFeatureFlagCtx(t, platformconfigCatalog.KeyPromotionDeliveryEnabled)
+	h.GetFeatureFlag(c)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+	assert.Contains(t, w.Body.String(), "FEATURE_FLAG_UNAVAILABLE")
+	assert.NotContains(t, w.Body.String(), `"enabled":true`)
 }

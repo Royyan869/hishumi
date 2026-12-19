@@ -1,6 +1,7 @@
 package http
 
 import (
+	"errors"
 	"strings"
 	"time"
 
@@ -397,6 +398,8 @@ func resolveSearchPostMediaReadURLs(urls []string) []string {
 		value := trimmed
 		if readURL, err := mediaresolve.ResolveMediaReadURL(trimmed); err == nil {
 			value = readURL
+		} else if errors.Is(err, mediaresolve.ErrSensitiveMediaReference) {
+			value = ""
 		}
 		resolved = append(resolved, value)
 	}

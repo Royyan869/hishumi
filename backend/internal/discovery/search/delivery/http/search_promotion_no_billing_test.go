@@ -10,7 +10,7 @@ import (
 )
 
 func TestSearchPromotionV1ServesNoBillableSidecar(t *testing.T) {
-	inj := NewSearchPromotionInjector(nil, nil, nil, nil)
+	inj := NewSearchPromotionInjector(nil, nil, nil, nil, nil, nil, nil)
 	got := inj.GetPromotedSidecarWithGeography(
 		context.Background(),
 		[]uuid.UUID{uuid.New(), uuid.New(), uuid.New()},

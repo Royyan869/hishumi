@@ -124,21 +124,24 @@ func TestRelist_ExpiredSellerDenied(t *testing.T) {
 	assert.Equal(t, entity.StatusEnded, auction.Status, "denied relist must not mutate the auction")
 }
 
-// Relist is the create form's second run and must enforce the SAME 72-hour
-// initial-duration authority as create.
+// Relist is the create form's second run and must enforce the SAME 96-hour
+// initial-duration authority as create. Bind the run to an explicit future
+// scheduled start so the exactly-96h duration is measured against the fixed
+// start instant, not two independent wall-clock reads.
 func TestRelist_AcceptsExactly96Hours(t *testing.T) {
 	sellerID := uuid.New()
 	auction := newConvergenceAuction(entity.StatusEnded, sellerID)
 	svc, tx := newRelistTimingService(auction)
 
-	now := time.Now()
+	scheduledStart := time.Now().Add(time.Hour)
 	relisted, err := svc.Relist(context.Background(), tx, RelistInput{
-		AuctionID:    auction.ID,
-		CallerID:     sellerID,
-		StartMode:    entity.StartModeNow,
-		EndAt:        now.Add(entity.MaxAuctionDuration),
-		StartPrice:   1_000_000,
-		BidIncrement: 100_000,
+		AuctionID:        auction.ID,
+		CallerID:         sellerID,
+		StartMode:        entity.StartModeScheduled,
+		ScheduledStartAt: &scheduledStart,
+		EndAt:            scheduledStart.Add(entity.MaxAuctionDuration),
+		StartPrice:       1_000_000,
+		BidIncrement:     100_000,
 	})
 
 	require.NoError(t, err)

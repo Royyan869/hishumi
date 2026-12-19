@@ -21,7 +21,7 @@ func (issueOnlyTicketIssuer) IssueTicket(context.Context, deliveryApp.IssueTicke
 
 func TestFeedInjectorTicketAuthorityIsIssueOnly(t *testing.T) {
 	var _ deliveryApp.TicketIssuer = issueOnlyTicketIssuer{}
-	_ = NewFeedPromotionInjector(nil, nil, issueOnlyTicketIssuer{}, nil, nil)
+	_ = NewFeedPromotionInjector(nil, nil, issueOnlyTicketIssuer{}, nil, nil, nil, nil, nil)
 
 	raw, err := os.ReadFile("feed_promotion_injector.go")
 	if err != nil {

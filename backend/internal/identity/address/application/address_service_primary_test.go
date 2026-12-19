@@ -2,6 +2,8 @@ package application
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -518,4 +520,76 @@ func TestCreateAddress_FailsClosedWithoutGeographyValidator(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "validator is not configured")
 	require.Empty(t, repo.addresses, "nothing is persisted when the gate is unavailable")
+}
+
+func TestAddressService_EmitsUniqueEventPerMutation(t *testing.T) {
+	userID := uuid.New()
+	repo := newFakeAddressRepository()
+	outbox := &recordingAddressOutbox{}
+	svc := &AddressService{repo: repo, geo: passthroughGeography{}, log: zap.NewNop(), outbox: outbox}
+
+	created, err := svc.CreateAddress(context.Background(), addressServiceTx{}, func() CreateAddressInput {
+		input := validAddressInput()
+		input.UserID = userID
+		input.StreetAddress = "Jl. Rahasia 99"
+		return input
+	}())
+	require.NoError(t, err)
+
+	_, err = svc.UpdateAddress(context.Background(), addressServiceTx{}, UpdateAddressInput{
+		AddressID:     created.ID,
+		UserID:        userID,
+		Nickname:      "Home",
+		ProvinceID:    "34",
+		CityID:        "3404",
+		DistrictID:    "340401",
+		VillageID:     "3404012001",
+		StreetAddress: "Jl. Rahasia 99",
+	})
+	require.NoError(t, err)
+	require.Len(t, outbox.envelopes, 2)
+
+	firstKey := outbox.envelopes[0].IdempotencyKey
+	secondKey := outbox.envelopes[1].IdempotencyKey
+	require.NotEqual(t, firstKey, secondKey, "each committed address mutation must have its own outbox occurrence key")
+	require.Contains(t, firstKey, "identity.address.changed."+userID.String()+".")
+	require.Contains(t, secondKey, "identity.address.changed."+userID.String()+".")
+
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal(outboxpkg.PayloadBytes(outbox.envelopes[1]), &payload))
+	require.Equal(t, userID.String(), payload["user_id"])
+	require.Equal(t, true, payload["has_primary"])
+	require.Equal(t, "34", payload["province_id"])
+	require.Equal(t, "3404", payload["city_id"])
+	require.NotContains(t, payload, "street_address")
+	require.NotContains(t, payload, "nickname")
+}
+
+func TestAddressService_FailsClosedWithoutOutbox(t *testing.T) {
+	userID := uuid.New()
+	repo := newFakeAddressRepository()
+	svc := &AddressService{repo: repo, geo: passthroughGeography{}, log: zap.NewNop()}
+
+	input := validAddressInput()
+	input.UserID = userID
+
+	_, err := svc.CreateAddress(context.Background(), addressServiceTx{}, input)
+
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "outbox is not configured")
+}
+
+func TestAddressService_OutboxFailureReturnsError(t *testing.T) {
+	userID := uuid.New()
+	repo := newFakeAddressRepository()
+	outbox := &recordingAddressOutbox{err: errors.New("outbox unavailable")}
+	svc := &AddressService{repo: repo, geo: passthroughGeography{}, log: zap.NewNop(), outbox: outbox}
+
+	input := validAddressInput()
+	input.UserID = userID
+
+	_, err := svc.CreateAddress(context.Background(), addressServiceTx{}, input)
+
+	require.Error(t, err)
+	require.ErrorIs(t, err, outbox.err)
 }

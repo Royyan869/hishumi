@@ -143,7 +143,7 @@ func TestPause_PreventsTicketIssuance(t *testing.T) {
 		contractRepoImpl.NewContractRepository(),
 		deliveryRepoImpl.NewDeliveryRepository(db.NewFromPool(h.tdb.Pool())),
 		h.finance,
-		h.config,
+		h.flags,
 		nil,
 	)
 	_, err := deliverySvc.IssueTicket(ctx, deliveryapp.IssueTicketInput{

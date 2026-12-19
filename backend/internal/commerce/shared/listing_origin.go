@@ -22,18 +22,18 @@ var ErrListingOriginNotConfigured = errors.New("seller requires a valid primary 
 //
 // GEO-1 (owner-approved: listing location mirrors the seller's primary
 // address). The listing tables carry a denormalized copy (province_id,
-// city_id) that Search filters on; the addresses trigger keeps that copy in
-// sync on subsequent address changes but never fires at listing creation, so
-// the create path must stamp the copy itself.
+// city_id) that Search filters on. The create path stamps that copy itself;
+// subsequent primary-address mutations propagate through the Identity
+// identity.address.changed outbox event and the Commerce-local projection
+// consumer.
 //
 // Concurrency: the seller's address book is locked first via
 // LockAddressBook — the SAME advisory lock every address-book mutation
 // (create / update / delete / set-primary) takes — so the read-then-insert
 // cannot race a concurrent primary switch inside the listing transaction.
 // If the primary changes immediately after this transaction commits, the
-// addresses trigger overwrites the copy: the trigger remains the single
-// authority for subsequent changes. No second address authority is
-// introduced.
+// Commerce projection consumer overwrites the copy from current Identity
+// state. No second address authority is introduced.
 //
 // Error taxonomy (callers branch on this):
 //   - Business-invalid origin (no primary, unavailable, blank province/city):

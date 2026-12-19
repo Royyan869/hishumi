@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -36,19 +35,28 @@ func (r *MeasurementRepositoryImpl) GetDBTime(ctx context.Context, tx db.Tx) (ti
 }
 
 func (r *MeasurementRepositoryImpl) RecordDeliveryEvent(ctx context.Context, tx db.Tx, event *deliveryentity.DeliveryEvent) error {
-	_, err := tx.Exec(ctx, `
+	tag, err := tx.Exec(ctx, `
 		INSERT INTO canonical_promotion_delivery_events
 			(id, contract_id, target_type, target_id, viewer_id, event_type, exposure_id, server_occurred_at, created_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+		ON CONFLICT DO NOTHING
 	`, event.ID, event.ContractID, event.TargetType, event.TargetID, event.ViewerID, string(event.EventType), event.ExposureID, event.ServerOccurredAt, event.CreatedAt)
 	if err != nil {
-		if strings.Contains(err.Error(), "canonical_delivery_events_impression_exposure_unique") {
-			return deliveryRepo.ErrImpressionAlreadyRecorded
-		}
-		if strings.Contains(err.Error(), "canonical_delivery_events_click_exposure_unique") {
-			return deliveryRepo.ErrClickAlreadyRecorded
-		}
 		return fmt.Errorf("record delivery event: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		// Partial unique indexes enforce one impression and one click per
+		// exposure. Conflict-ignore keeps the transaction usable so the
+		// caller's idempotent retry branch completes cleanly with no duplicate
+		// observation and no duplicate outbox event.
+		switch event.EventType {
+		case deliveryentity.EventTypeImpression:
+			return deliveryRepo.ErrImpressionAlreadyRecorded
+		case deliveryentity.EventTypeClick:
+			return deliveryRepo.ErrClickAlreadyRecorded
+		default:
+			return fmt.Errorf("record delivery event: duplicate %s event", event.EventType)
+		}
 	}
 	return nil
 }
@@ -58,6 +66,7 @@ func (r *MeasurementRepositoryImpl) GetDeliveryEventByExposure(ctx context.Conte
 		SELECT id, contract_id, target_type, target_id, viewer_id, event_type, exposure_id, server_occurred_at, created_at
 		FROM canonical_promotion_delivery_events
 		WHERE exposure_id = $1
+		  AND event_type = 'included'
 		LIMIT 1
 	`, exposureID)
 	var ev deliveryentity.DeliveryEvent

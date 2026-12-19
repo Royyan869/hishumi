@@ -281,17 +281,7 @@ func (s *AuctionService) SetShippingQuoteInvalidator(invalidator ShippingQuoteIn
 // Fail-closed: an unwired restriction authority denies every restricted-path
 // operation instead of silently skipping the check.
 func (s *AuctionService) requireSellerNotRestricted(ctx context.Context, tx db.Tx, sellerID uuid.UUID) error {
-	if s.commerceGovRepo == nil {
-		return fmt.Errorf("commerce restriction authority not configured")
-	}
-	restricted, _, err := commercegov.IsUserRestricted(ctx, tx, s.commerceGovRepo, sellerID)
-	if err != nil {
-		return fmt.Errorf("commerce restriction check failed: %w", err)
-	}
-	if restricted {
-		return auth.ErrCommerceRestricted
-	}
-	return nil
+	return commercegov.RequireNotRestricted(ctx, tx, s.commerceGovRepo, sellerID)
 }
 
 // requireSellerBidAuthorityTx is the canonical active-auction continuation
@@ -326,17 +316,7 @@ func (s *AuctionService) requireSellerBidAuthorityTx(ctx context.Context, tx db.
 // Must be called inside the same transaction as the commerce mutation.
 // Fail-closed when the restriction authority is not wired.
 func (s *AuctionService) requireUserNotRestricted(ctx context.Context, tx db.Tx, userID uuid.UUID) error {
-	if s.commerceGovRepo == nil {
-		return fmt.Errorf("commerce restriction authority not configured")
-	}
-	restricted, _, err := commercegov.IsUserRestricted(ctx, tx, s.commerceGovRepo, userID)
-	if err != nil {
-		return fmt.Errorf("commerce restriction check failed: %w", err)
-	}
-	if restricted {
-		return auth.ErrCommerceRestricted
-	}
-	return nil
+	return commercegov.RequireNotRestricted(ctx, tx, s.commerceGovRepo, userID)
 }
 
 // buildAuctionPayload creates a JSON payload for auction events.
@@ -570,12 +550,10 @@ func (s *AuctionService) Create(
 		return nil, fmt.Errorf("seller account not active: %w", err)
 	}
 
-	// COMMERCE RESTRICTION: Reject restricted seller before any auction creation.
-	// Checked at the creation boundary; scheduleAuctionInternal re-checks inside
-	// the same transaction for activation paths.
-	if err := s.requireSellerNotRestricted(ctx, tx, input.SellerID); err != nil {
-		return nil, err
-	}
+	// COMMERCE RESTRICTION + MARKET AUTHORITY: the shared market-entry gate
+	// (validateScheduleGates) runs later in this same transaction before the
+	// auction can enter the market. It is the single enforcement point for
+	// Create and Relist, so there is no duplicate pre-check here.
 
 	// Resolve start_at from the seller's chosen start mode and validate the
 	// seller-chosen end_at. Server time is the only trustworthy "now" — this is

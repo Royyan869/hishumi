@@ -15,7 +15,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	commerceQuery "github.com/hishumi/backend/internal/commerce/query"
+	identityQuery "github.com/hishumi/backend/internal/identity/query"
+	"github.com/hishumi/backend/internal/platform/mediastaging"
 	"github.com/hishumi/backend/internal/platform/s3presign"
+	promotionQuery "github.com/hishumi/backend/internal/pricing/promotion/query"
+	postQuery "github.com/hishumi/backend/internal/social/post/query"
 	"github.com/hishumi/backend/pkg/db"
 	"github.com/hishumi/backend/pkg/testdb"
 	"github.com/stretchr/testify/assert"
@@ -65,6 +70,24 @@ func stagingClaimed(t *testing.T, ctx context.Context, tdb *testdb.TestDB, key s
 	return claimed
 }
 
+func newMediaOrphanTestWorker(t *testing.T, tdb *testdb.TestDB) *MediaOrphanReconciliationWorker {
+	t.Helper()
+	appDB := db.NewFromPool(tdb.Pool())
+	identityReader := identityQuery.NewPostgresReader(appDB)
+	return NewMediaOrphanReconciliationWorker(
+		mediastaging.NewStore(appDB),
+		MediaReferenceSources{
+			Posts:     postQuery.NewPostgresReader(appDB),
+			Products:  commerceQuery.NewPostgresReader(appDB, identityReader),
+			Creatives: promotionQuery.NewPostgresReader(appDB),
+		},
+		s3presign.Config{
+			Region: "test-region", AccessKey: "a", SecretKey: "s", Bucket: "test-bucket",
+		},
+		zap.NewNop(),
+	)
+}
+
 // newIntegrationWorker wires a MediaOrphanReconciliationWorker against the
 // real test database and a fake S3 server (via rewriteTransport).
 func newMediaOrphanIntegrationWorker(t *testing.T, tdb *testdb.TestDB, s3srv *httptest.Server) *MediaOrphanReconciliationWorker {
@@ -72,14 +95,7 @@ func newMediaOrphanIntegrationWorker(t *testing.T, tdb *testdb.TestDB, s3srv *ht
 	target, err := url.Parse(s3srv.URL)
 	require.NoError(t, err)
 
-	appDB := db.NewFromPool(tdb.Pool())
-	w := NewMediaOrphanReconciliationWorker(
-		appDB,
-		s3presign.Config{
-			Region: "test-region", AccessKey: "a", SecretKey: "s", Bucket: "test-bucket",
-		},
-		zap.NewNop(),
-	)
+	w := newMediaOrphanTestWorker(t, tdb)
 	w.SetHTTPClient(&http.Client{Transport: &rewriteTransport{target: target}})
 	return w
 }
@@ -232,13 +248,7 @@ func TestConcurrent_ReclaimWins_CreateRejectedAfterClaim(t *testing.T) {
 	seedStagingRow(t, ctx, tdb, key, userID, intentID, time.Now().Add(-1*time.Hour))
 
 	appDB := db.NewFromPool(tdb.Pool())
-	w := NewMediaOrphanReconciliationWorker(
-		appDB,
-		s3presign.Config{
-			Region: "test-region", AccessKey: "a", SecretKey: "s", Bucket: "test-bucket",
-		},
-		zap.NewNop(),
-	)
+	w := newMediaOrphanTestWorker(t, tdb)
 
 	// Worker claims the expired staging (production path).
 	claimed, err := w.claimExpiredStaging(ctx, key)
@@ -712,14 +722,7 @@ func TestWorkerE2E_CrashAfterClaim_RetryAfterTimeout(t *testing.T) {
 	intentID := uuid.New().String()
 	seedStagingRow(t, ctx, tdb, key, userID, intentID, time.Now().Add(-2*time.Hour))
 
-	appDB := db.NewFromPool(tdb.Pool())
-	w := NewMediaOrphanReconciliationWorker(
-		appDB,
-		s3presign.Config{
-			Region: "test-region", AccessKey: "a", SecretKey: "s", Bucket: "test-bucket",
-		},
-		zap.NewNop(),
-	)
+	w := newMediaOrphanTestWorker(t, tdb)
 
 	// Simulate crash-after-claim: claim succeeds, then process "dies"
 	// (we just don't call deleteObject or finalizeStagingClaim).
@@ -786,12 +789,7 @@ func TestIsReferenced_ExactMatching(t *testing.T) {
 	tdb, cleanup := testdb.SetupDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	appDB := db.NewFromPool(tdb.Pool())
-	w := NewMediaOrphanReconciliationWorker(
-		appDB,
-		s3presign.Config{Region: "r", AccessKey: "a", SecretKey: "s", Bucket: "b"},
-		zap.NewNop(),
-	)
+	w := newMediaOrphanTestWorker(t, tdb)
 
 	t.Run("exact raw key matches", func(t *testing.T) {
 		key := "images/content/exact-raw.jpg"
@@ -1042,6 +1040,54 @@ func TestConcurrentWorkers_FailureThenRetry(t *testing.T) {
 // F. SQL wildcard safety and URL encoding
 // ─────────────────────────────────────────────────────────────────────────────
 
+// TestIsReferenced_OwnerDomainContracts proves the worker consults every
+// owner-domain query contract (Commerce products + Promotion creative assets),
+// not only post/comment media.
+func TestIsReferenced_OwnerDomainContracts(t *testing.T) {
+	tdb, cleanup := testdb.SetupDB(t)
+	defer cleanup()
+	ctx := context.Background()
+	w := newMediaOrphanTestWorker(t, tdb)
+
+	userID := uuid.New()
+	require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO users (id, firebase_uid, email, email_verified_at, phone_verified, account_status, created_at, updated_at)
+			VALUES ($1, $2, $3, NOW(), true, 'active', NOW(), NOW())
+		`, userID, userID.String(), userID.String()+"@owner.invalid")
+		return err
+	}))
+
+	t.Run("product media reference", func(t *testing.T) {
+		key := "images/commerce/owner-product.jpg"
+		require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
+			_, err := tx.Exec(ctx, `
+				INSERT INTO products (id, seller_id, title, description, media_urls, variety_custom, gender, preparation_time, created_at, updated_at)
+				VALUES ($1, $2, 'Owner Koi', 'desc', $3::jsonb, 'Kohaku', 'unknown', '1_3_days', NOW(), NOW())
+			`, uuid.New(), userID, `[{"url":"https://cdn.example.com/media/`+key+`","type":"image"}]`)
+			return err
+		}))
+		referenced, err := w.isReferenced(ctx, key)
+		require.NoError(t, err)
+		assert.True(t, referenced, "product media reference must be found via Commerce owner contract")
+	})
+
+	t.Run("promotion creative media reference", func(t *testing.T) {
+		key := "images/commerce/owner-creative.jpg"
+		require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
+			_, err := tx.Exec(ctx, `
+				INSERT INTO promotion_creative_media_assets
+					(id, owner_user_id, media_type, storage_key, url, origin, created_at)
+				VALUES ($1, $2, 'image', $3, $4, 'upload', NOW())
+			`, uuid.New(), userID, key, "https://cdn.example.com/media/"+key)
+			return err
+		}))
+		referenced, err := w.isReferenced(ctx, key)
+		require.NoError(t, err)
+		assert.True(t, referenced, "creative media reference must be found via Promotion owner contract")
+	})
+}
+
 // TestIsReferenced_SQLWildcardSafety proves that keys containing SQL LIKE
 // metacharacters (`%` and `_`) are matched literally, never as wildcards.
 // Each subtest uses a unique key to avoid cross-contamination.
@@ -1049,12 +1095,7 @@ func TestIsReferenced_SQLWildcardSafety(t *testing.T) {
 	tdb, cleanup := testdb.SetupDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	appDB := db.NewFromPool(tdb.Pool())
-	w := NewMediaOrphanReconciliationWorker(
-		appDB,
-		s3presign.Config{Region: "r", AccessKey: "a", SecretKey: "s", Bucket: "b"},
-		zap.NewNop(),
-	)
+	w := newMediaOrphanTestWorker(t, tdb)
 
 	t.Run("key with % matches exactly", func(t *testing.T) {
 		key := "images/content/pct-exact-100%_photo.jpg"
@@ -1119,12 +1160,7 @@ func TestIsReferenced_URLEncoding(t *testing.T) {
 	tdb, cleanup := testdb.SetupDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	appDB := db.NewFromPool(tdb.Pool())
-	w := NewMediaOrphanReconciliationWorker(
-		appDB,
-		s3presign.Config{Region: "r", AccessKey: "a", SecretKey: "s", Bucket: "b"},
-		zap.NewNop(),
-	)
+	w := newMediaOrphanTestWorker(t, tdb)
 
 	t.Run("encoded key does not match decoded form", func(t *testing.T) {
 		// Seed a reference to the URL-ENCODED form.

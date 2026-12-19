@@ -24,6 +24,7 @@ import (
 	auctionHTTP "github.com/hishumi/backend/internal/commerce/auction/delivery/http"
 	auctionRepo "github.com/hishumi/backend/internal/commerce/auction/infrastructure/repository"
 	commercegovRepo "github.com/hishumi/backend/internal/commerce/governance/commercegov/infrastructure/repository"
+	commerceQuery "github.com/hishumi/backend/internal/commerce/query"
 	commerceResponse "github.com/hishumi/backend/internal/commerce/response"
 	"github.com/hishumi/backend/internal/config"
 	bankaccountApp "github.com/hishumi/backend/internal/finance/bankaccount/application"
@@ -76,6 +77,7 @@ import (
 	billingrepo "github.com/hishumi/backend/internal/finance/billing/infrastructure/repository"
 	financePayoutHTTP "github.com/hishumi/backend/internal/finance/delivery/http"
 	financeRepo "github.com/hishumi/backend/internal/finance/infrastructure/repository"
+	financeQuery "github.com/hishumi/backend/internal/finance/query"
 	financeWorker "github.com/hishumi/backend/internal/finance/worker"
 	"github.com/hishumi/backend/internal/governance/evaluator"
 	moderationApp "github.com/hishumi/backend/internal/governance/moderation/application"
@@ -88,6 +90,7 @@ import (
 	addressApp "github.com/hishumi/backend/internal/identity/address/application"
 	addressHTTP "github.com/hishumi/backend/internal/identity/address/delivery/http"
 	addressRepoImpl "github.com/hishumi/backend/internal/identity/address/infrastructure/repository"
+	identityQuery "github.com/hishumi/backend/internal/identity/query"
 	userApp "github.com/hishumi/backend/internal/identity/user/application"
 	userHTTP "github.com/hishumi/backend/internal/identity/user/delivery/http"
 	userRepoImpl "github.com/hishumi/backend/internal/identity/user/infrastructure/repository"
@@ -106,11 +109,13 @@ import (
 	platformconfigApp "github.com/hishumi/backend/internal/platform/config/application"
 	platformconfigHTTP "github.com/hishumi/backend/internal/platform/config/delivery/http"
 	platformconfigRepo "github.com/hishumi/backend/internal/platform/config/infrastructure/repository"
+	"github.com/hishumi/backend/internal/platform/featureflag"
 	geographyPlatform "github.com/hishumi/backend/internal/platform/geography"
 	geographyHTTP "github.com/hishumi/backend/internal/platform/geography/delivery/http"
 	idempotencyRepoPkg "github.com/hishumi/backend/internal/platform/idempotency/repository"
 	"github.com/hishumi/backend/internal/platform/logger"
 	"github.com/hishumi/backend/internal/platform/mediaresolve"
+	"github.com/hishumi/backend/internal/platform/mediastaging"
 	mediauploadHTTP "github.com/hishumi/backend/internal/platform/mediaupload"
 	ogHTTP "github.com/hishumi/backend/internal/platform/og/delivery/http"
 	outboxApp "github.com/hishumi/backend/internal/platform/outbox/application"
@@ -129,9 +134,11 @@ import (
 	socialApp "github.com/hishumi/backend/internal/social/graph/application"
 	socialhttp "github.com/hishumi/backend/internal/social/graph/delivery/http"
 	socialRepo "github.com/hishumi/backend/internal/social/graph/infrastructure/repository"
+	graphQuery "github.com/hishumi/backend/internal/social/graph/query"
 	likeApp "github.com/hishumi/backend/internal/social/like/application"
 	likeHTTP "github.com/hishumi/backend/internal/social/like/delivery/http"
 	postrepo "github.com/hishumi/backend/internal/social/post/infrastructure/repository"
+	postQuery "github.com/hishumi/backend/internal/social/post/query"
 	"github.com/hishumi/backend/internal/worker"
 	"github.com/hishumi/backend/pkg/database"
 	"github.com/hishumi/backend/pkg/db"
@@ -166,6 +173,7 @@ import (
 	promotionEntity "github.com/hishumi/backend/internal/pricing/promotion/entity"
 	promotionMonitoringHTTP "github.com/hishumi/backend/internal/pricing/promotion/monitoring/delivery/http"
 	promotionMonitoringRepoImpl "github.com/hishumi/backend/internal/pricing/promotion/monitoring/infrastructure/repository"
+	promotionQuery "github.com/hishumi/backend/internal/pricing/promotion/query"
 
 	// Billing domain - for promotion contract funding
 	billingApp "github.com/hishumi/backend/internal/finance/billing/application"
@@ -568,10 +576,19 @@ func InitServices(
 	// ===== PLATFORM CONFIG MODULE =====
 	platformConfigRepo := platformconfigRepo.NewPlatformConfigRepository()
 	configService := platformconfigApp.NewConfigService(platformConfigRepo)
+	// Single Platform feature-flag evaluation boundary: reads the same
+	// platform_configs store through the Platform repository, no cache
+	// (OQ-P1A-13 cache/invalidation policy remains OPEN).
+	featureFlagService := featureflag.NewService(platformConfigRepo)
+
+	// Identity auth consumes Platform Config through the explicit owner
+	// contract for Terms enforcement; no direct platform_configs SQL.
+	authHandler.SetActiveTermsVersionReader(configService)
 
 	// MANAGEMENT PRE-FIX M1: Platform Config handler with audit logging
 	platformConfigHandler := platformconfigHTTP.NewPlatformConfigHandler(
 		configService,
+		featureFlagService,
 		db.Pgx(),
 		log.Logger,
 	)
@@ -1339,6 +1356,14 @@ func InitServices(
 
 	// 4. Outbox Worker
 	//
+	// Identity owner query contract is shared by the address-change Commerce
+	// projection consumer and downstream read-model consumers.
+	identityQueryReader := identityQuery.NewPostgresReader(db.Pgx())
+	// Owner-domain read contracts for Feed/Search viewer-context hydration:
+	// post moderation (Social/Post) and block relationships (Social/Graph).
+	postQueryReader := postQuery.NewPostgresReader(db.Pgx())
+	graphQueryReader := graphQuery.NewPostgresReader(db.Pgx())
+	//
 	// OUTBOX_MAX_ATTEMPTS env override lowers the canonical retry cap (default
 	// 20) so corpus-generation runs can reach dead_letter through the natural
 	// retry-exhaustion path in handleFailureInTx within a bounded time
@@ -1373,7 +1398,7 @@ func InitServices(
 		outboxWorker.Start()
 		log.Info("OutboxWorker ENABLED - Safe activation mode")
 	})
-	outboxWorker.SetupIdentityAddressChangedHandler(db.Pgx(), forSaleService, auctionService)
+	outboxWorker.SetupIdentityAddressChangedHandler(db.Pgx(), forSaleService, auctionService, identityQueryReader)
 
 	// =============================================================================
 	// OUTBOX WORKER ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â SAFE ACTIVATION PLAN
@@ -1657,7 +1682,13 @@ func InitServices(
 	// 1. Operability checker (validates forSale/auction/external state) ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â
 	//    canonical target/seller authority, shared by queue management,
 	//    selection and delivery qualification.
-	operabilityChecker := promotionApp.NewOperabilityCheckerImpl(db.Pgx())
+	commerceQueryReader := commerceQuery.NewPostgresReader(db.Pgx(), identityQueryReader)
+	promotionQueryReader := promotionQuery.NewPostgresReader(db.Pgx())
+	forSaleHandler.SetIdentityQuery(identityQueryReader)
+	auctionHandler.SetIdentityQuery(identityQueryReader)
+	operabilityChecker := promotionApp.NewOperabilityCheckerWithQueries(
+		db.Pgx(), commerceQueryReader, identityQueryReader,
+	)
 
 	// 2. Canonical contract-based delivery selection: active contracts inside
 	//    their planned window with positive allocation balance and a resolved
@@ -1673,7 +1704,7 @@ func InitServices(
 		contractRepoImpl.NewContractRepository(),
 		contractRepoImpl.NewContractTargetRepository(),
 		&canonicalPromotionOperabilityAdapterForContract{checker: operabilityChecker},
-		configService,
+		featureFlagService,
 	)
 
 	// 3. Canonical delivery measurement: the truthful server-side observation
@@ -1684,6 +1715,7 @@ func InitServices(
 	canonicalDeliveryMeasurementService := deliveryApp.NewDeliveryMeasurementService(
 		db.Pgx(),
 		deliveryRepoImpl.NewMeasurementRepository(),
+		outboxRepository,
 	)
 
 	// 3b. Canonical DeliveryService ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â THE single production delivery/billing
@@ -1696,10 +1728,11 @@ func InitServices(
 		contractRepoImpl.NewContractRepository(),
 		deliveryRepoImpl.NewDeliveryRepository(db.Pgx()),
 		settlementFinanceService,
-		configService,
+		featureFlagService,
 		operabilityChecker, // canonical target/seller authority (same OperabilityCheckerImpl as queue + selection)
 	)
 	canonicalDeliveryService.SetGeographyRepository(contractRepoImpl.NewContractGeographyRepository())
+	canonicalDeliveryService.SetIdentityQuery(identityQueryReader)
 	canonicalDeliveryService.SetOutbox(outboxRepository)
 
 	// 4. Client-explicit impression/click acknowledgement surface.
@@ -2539,13 +2572,7 @@ func InitServices(
 	}
 	mediaUploadHandler.SetAttachedCreativeMediaKeyChecker(
 		func(ctx context.Context, storageKey string) (bool, error) {
-			var attached bool
-			err := db.Pgx().Pool().QueryRow(ctx, `
-				SELECT EXISTS(
-					SELECT 1 FROM promotion_creative_media_assets WHERE storage_key = $1
-				)
-			`, storageKey).Scan(&attached)
-			return attached, err
+			return promotionQueryReader.IsCreativeMediaAttached(ctx, storageKey)
 		},
 	)
 	// The attached-key checker is REQUIRED: a fixed-key upload must never
@@ -2606,18 +2633,33 @@ func InitServices(
 
 	// ===== MEDIA ORPHAN RECONCILIATION WORKER =====
 	// Reclaims S3 objects under images/content, videos/content,
-	// images/commerce, videos/commerce that are older than the safety TTL
-	// and referenced by NO valid entity (post_media / comment_media /
-	// products.media_urls / promotion_creative_media_assets). This is the orphan
-	// cleanup authority that replaces the Owner-locked (rejected) client
-	// /media/delete-url endpoint: cleanup is server-side only, and media
+	// images/commerce, videos/commerce that are older than the safety TTL,
+	// covered by an expired staging row, and referenced by NO owner-domain
+	// entity. Metadata references are read only through the owner-domain query
+	// contracts (Social/Content, Commerce, Pricing/Promotion); staging rows are
+	// accessed only through the Platform mediastaging owner contract. This is
+	// the orphan cleanup authority that replaces the Owner-locked (rejected)
+	// client /media/delete-url endpoint: cleanup is server-side only, and media
 	// still cited by a valid entity is NEVER deleted.
 	// Default ON. Disable: DISABLE_MEDIA_ORPHAN_RECONCILIATION_WORKER=true
 	mediaOrphanReconciliationWorker := worker.NewMediaOrphanReconciliationWorker(
-		db.Pgx(),
+		mediastaging.NewStore(db.Pgx()),
+		worker.MediaReferenceSources{
+			Posts:     postQuery.NewPostgresReader(db.Pgx()),
+			Products:  commerceQueryReader,
+			Creatives: promotionQueryReader,
+		},
 		awsPresignCfg,
 		log.Logger,
 	)
+	if mediaOrphanReconciliationWorker.Enabled() {
+		if err := mediaOrphanReconciliationWorker.Validate(); err != nil {
+			log.Fatal("media orphan reconciliation worker setup failed: required owner-domain contract missing",
+				zap.Error(err),
+				zap.String("gate", "MEDIA-OWNERSHIP-BOUNDARY"),
+			)
+		}
+	}
 	if mediaOrphanReconciliationWorker.Enabled() &&
 		!strings.EqualFold(os.Getenv("DISABLE_MEDIA_ORPHAN_RECONCILIATION_WORKER"), "true") {
 		addWorkerLifecycle(&workerLifecycle, mediaOrphanReconciliationWorker, 37, func() {
@@ -2652,9 +2694,15 @@ func InitServices(
 		canonicalDeliveryMeasurementService,
 		canonicalDeliveryService,
 		db.Pgx().Pool(),
+		commerceQueryReader,
+		identityQueryReader,
+		promotionQueryReader,
 		log.Logger,
 	)
 	feedHandler := feedHTTP.NewFeedHandler(feedService, db.Pgx(), log.Logger, feedShadowRunner, feedPromotionInjector)
+	feedHandler.SetIdentityQuery(identityQueryReader)
+	feedHandler.SetPostQuery(postQueryReader)
+	feedHandler.SetGraphQuery(graphQueryReader)
 
 	// COMMERCE PROMOTION BRIDGE (Marketplace For Sale + Auction tabs).
 	//
@@ -2669,6 +2717,9 @@ func InitServices(
 		canonicalDeliveryService,
 		canonicalDeliveryMeasurementService,
 		db.Pgx().Pool(),
+		commerceQueryReader,
+		identityQueryReader,
+		promotionQueryReader,
 		log.Logger,
 	)
 	// REQUIRED DEPENDENCY INVARIANT: a missing canonical authority is a
@@ -3000,8 +3051,10 @@ func InitServices(
 		db.Pgx(),
 		settlementFinanceService, // canonical shared FinanceService instance
 		configService,
-		contractApp.NewRoleCheckerSellerEligibilityGate(roleChecker), // real seller-capability authority
-		deliveryRepoImpl.NewDeliveryRepository(db.Pgx()),             // canonical ticket persistence (no trigger)
+		featureFlagService,
+		contractApp.NewRoleCheckerSellerEligibilityGate(roleChecker, commercegovRepository), // canonical seller authority + restriction
+		deliveryRepoImpl.NewDeliveryRepository(db.Pgx()),                                    // canonical ticket persistence (no trigger)
+		geographyRepo, // canonical Platform Geography read contract
 	)
 	canonicalContractService.SetBillingService(billingService)
 	canonicalContractService.SetOutbox(outboxRepository)
@@ -3035,7 +3088,9 @@ func InitServices(
 	paymentWebhookService.SetBillingService(billingService)
 	// Queue operability wiring: canonical For Sale / Auction authority delegation.
 	{
-		opChecker := promotionApp.NewOperabilityCheckerImpl(db.Pgx())
+		opChecker := promotionApp.NewOperabilityCheckerWithQueries(
+			db.Pgx(), commerceQueryReader, identityQueryReader,
+		)
 		adapter := &canonicalPromotionOperabilityAdapterForContract{checker: opChecker}
 		canonicalContractService.SetTargetOperability(adapter)
 	}
@@ -3047,7 +3102,11 @@ func InitServices(
 	// contract/QVI/ticket/ledger rows and owns no lifecycle or financial
 	// authority.
 	promotionMonitoringHandler := promotionMonitoringHTTP.NewAdminMonitoringHandler(
-		promotionMonitoringRepoImpl.NewAdminMonitoringRepository(db.Pgx().Pool()),
+		promotionMonitoringRepoImpl.NewAdminMonitoringRepository(
+			db.Pgx().Pool(),
+			identityQueryReader,
+			financeQuery.NewPostgresReader(db.Pgx()),
+		),
 		log.Logger,
 	)
 
@@ -3222,7 +3281,13 @@ func InitServices(
 	// feed. Anonymous search viewers receive no promoted delivery (viewer
 	// binding is required by the ticket authority).
 	searchPromotionInjector := searchHTTP.NewSearchPromotionInjector(
-		canonicalDeliveryHandoffService, canonicalDeliveryService, db.Pgx().Pool(), log.Logger,
+		canonicalDeliveryHandoffService,
+		canonicalDeliveryService,
+		db.Pgx().Pool(),
+		commerceQueryReader,
+		identityQueryReader,
+		promotionQueryReader,
+		log.Logger,
 	)
 
 	// Initialize search handler ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â /search/posts enforcement is
@@ -3234,6 +3299,9 @@ func InitServices(
 		searchPostShadowRunner,
 		searchPromotionInjector,
 	)
+	searchHandler.SetIdentityQuery(identityQueryReader)
+	searchHandler.SetPostQuery(postQueryReader)
+	searchHandler.SetGraphQuery(graphQueryReader)
 
 	// GEO-2.2A: wire the canonical address repository into order completion
 	// so stock restoration stamps the latest primary origin onto reactivated

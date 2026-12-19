@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/hishumi/backend/internal/identity/auth"
 	"github.com/hishumi/backend/pkg/db"
 )
 
@@ -217,6 +218,37 @@ func IsUserRestricted(
 	}
 	until := existing.RestrictedUntil
 	return true, &until, nil
+}
+
+// RequireNotRestricted is the ONE enforcement guard for the Commerce
+// restriction axis. Consumer services (ForSale, Auction, Order, Promotion
+// eligibility) compose it at the relevant market-entry/transaction boundary
+// inside their local transaction instead of re-implementing nil/error/decision
+// handling. It is intentionally separate from seller authority: a restricted
+// user still passes/fails seller authority solely on account/profile/
+// subscription facts (DC-24), and callers decide which boundary applies the
+// restriction axis.
+//
+// Fail-closed: an unwired repository returns an error wrapping
+// ErrRepositoryNotConfigured (never allows the action); a read failure
+// propagates; an active restriction returns auth.ErrCommerceRestricted.
+func RequireNotRestricted(
+	ctx context.Context,
+	tx db.Tx,
+	repo Repository,
+	userID uuid.UUID,
+) error {
+	if repo == nil {
+		return fmt.Errorf("commerce restriction authority not configured: %w", ErrRepositoryNotConfigured)
+	}
+	restricted, _, err := IsUserRestricted(ctx, tx, repo, userID)
+	if err != nil {
+		return fmt.Errorf("commerce restriction check failed: %w", err)
+	}
+	if restricted {
+		return auth.ErrCommerceRestricted
+	}
+	return nil
 }
 
 // GetRestrictionStatus loads the user's restriction row with a NON-LOCKING

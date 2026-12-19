@@ -15,6 +15,8 @@ import (
 	"github.com/hishumi/backend/internal/finance/verifier"
 	configapp "github.com/hishumi/backend/internal/platform/config/application"
 	configrepo "github.com/hishumi/backend/internal/platform/config/infrastructure/repository"
+	"github.com/hishumi/backend/internal/platform/featureflag"
+	"github.com/hishumi/backend/internal/platform/geography"
 	legacyapp "github.com/hishumi/backend/internal/pricing/promotion/application"
 	contractapp "github.com/hishumi/backend/internal/pricing/promotion/contract/application"
 	contractentity "github.com/hishumi/backend/internal/pricing/promotion/contract/entity"
@@ -84,8 +86,10 @@ func setupDeliveryHarnessBase(t *testing.T) (*testdb.TestDB, *financeapp.Finance
 		db.NewFromPool(tdb.Pool()),
 		financeSvc,
 		cfgSvc,
+		featureflag.NewService(configrepo.NewPlatformConfigRepository()),
 		allowAllGate{},
 		deliveryRepo,
+		geography.NewRepository(tdb.Pool()),
 	)
 	// Phase 4C: seed/enable the promotion config for canonical enabled-path
 	// tests. Migration 000064 seeds it as disabled, but test cleanup truncates
@@ -119,13 +123,12 @@ func newDeliveryHarnessWithEligibility(
 	eligibility deliveryapp.TargetEligibility,
 ) *deliveryHarness {
 	t.Helper()
-	cfgSvc := configapp.NewConfigService(configrepo.NewPlatformConfigRepository())
 	deliverySvc := deliveryapp.NewDeliveryService(
 		db.NewFromPool(tdb.Pool()),
 		contractRepoImpl.NewContractRepository(),
 		deliveryRepo,
 		financeSvc,
-		cfgSvc,
+		featureflag.NewService(configrepo.NewPlatformConfigRepository()),
 		eligibility,
 	)
 	return &deliveryHarness{tdb: tdb, finance: financeSvc, contracts: contractSvc, delivery: deliverySvc}

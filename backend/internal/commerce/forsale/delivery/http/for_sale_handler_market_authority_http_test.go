@@ -2,6 +2,7 @@ package http
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -87,4 +88,37 @@ func TestUpdateForSale_MarketAuthority_ErrorEquals(t *testing.T) {
 func TestUpdateForSale_MarketAuthority_ErrorIs(t *testing.T) {
 	// errors.Is should work even for sentinel errors
 	require.True(t, auth.ErrMarketAuthorityRequired == auth.ErrMarketAuthorityRequired)
+}
+
+func TestWriteForSaleAuthorityGateError_MapsBothSeparateAxes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("seller authority", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		handled := writeForSaleAuthorityGateError(c, errors.Join(errors.New("wrapped"), auth.ErrMarketAuthorityRequired), "create for_sales")
+		require.True(t, handled)
+		require.Equal(t, http.StatusForbidden, w.Code)
+		var resp response.Response
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		require.Equal(t, response.ErrCodeMarketAuthorityRequired, resp.Error.Code)
+	})
+
+	t.Run("commerce restriction", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		handled := writeForSaleAuthorityGateError(c, errors.Join(errors.New("wrapped"), auth.ErrCommerceRestricted), "create for_sales")
+		require.True(t, handled)
+		require.Equal(t, http.StatusForbidden, w.Code)
+		var resp response.Response
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		require.Equal(t, "COMMERCE_RESTRICTED", resp.Error.Code)
+	})
+
+	t.Run("unrelated error stays unhandled", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		require.False(t, writeForSaleAuthorityGateError(c, errors.New("boom"), "create for_sales"))
+		require.Equal(t, 0, w.Body.Len())
+	})
 }

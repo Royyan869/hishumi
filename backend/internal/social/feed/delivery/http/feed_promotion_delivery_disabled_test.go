@@ -2,18 +2,18 @@ package http
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+	commercequery "github.com/hishumi/backend/internal/commerce/query"
+	identityquery "github.com/hishumi/backend/internal/identity/query"
 	contractApp "github.com/hishumi/backend/internal/pricing/promotion/contract/application"
 	deliveryApp "github.com/hishumi/backend/internal/pricing/promotion/delivery/application"
 	deliveryentity "github.com/hishumi/backend/internal/pricing/promotion/delivery/entity"
+	promotionquery "github.com/hishumi/backend/internal/pricing/promotion/query"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
@@ -72,81 +72,65 @@ func (panicPool) QueryRow(context.Context, string, ...any) pgx.Row {
 	panic("promotion DB accessed while delivery is disabled")
 }
 
-// fixturePool serves the hydration queries used by an enabled delivery path.
+// fixturePool serves the owner-domain query contracts used by an enabled
+// delivery path. It also satisfies the relationship pool interface but panics
+// if anything queries through it directly, proving hydration no longer issues
+// cross-domain SQL from the injector.
 type fixturePool struct {
 	forSaleIDs []uuid.UUID
 	sellerIDs  []uuid.UUID
 }
 
-func (p *fixturePool) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
-	switch {
-	case strings.Contains(sql, "FROM for_sales"):
-		return &fixtureForSaleRows{ids: p.forSaleIDs}, nil
-	case strings.Contains(sql, "FROM users"):
-		return &fixtureSellerRows{ids: p.sellerIDs}, nil
-	default:
-		return &emptyRows{}, nil
+func (p *fixturePool) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	panic("promotion injector issued direct SQL during hydration")
+}
+
+func (p *fixturePool) QueryRow(context.Context, string, ...any) pgx.Row {
+	panic("promotion injector issued direct SQL during hydration")
+}
+
+func (p *fixturePool) GetPublicForSaleCards(_ context.Context, _ []uuid.UUID) (map[uuid.UUID]commercequery.ForSaleCard, error) {
+	out := make(map[uuid.UUID]commercequery.ForSaleCard, len(p.forSaleIDs))
+	for _, id := range p.forSaleIDs {
+		out[id] = commercequery.ForSaleCard{
+			ID:           id,
+			Title:        "Promoted For Sale",
+			PricePerUnit: 5000,
+			ImageURL:     "https://example.com/card.jpg",
+		}
 	}
+	return out, nil
 }
 
-func (p *fixturePool) QueryRow(context.Context, string, ...any) pgx.Row { return nil }
-
-type fixtureForSaleRows struct {
-	emptyRows
-	ids  []uuid.UUID
-	next int
+func (p *fixturePool) GetAuctionCards(context.Context, []uuid.UUID) (map[uuid.UUID]commercequery.AuctionCard, error) {
+	return map[uuid.UUID]commercequery.AuctionCard{}, nil
 }
 
-func (r *fixtureForSaleRows) Next() bool {
-	if r.next >= len(r.ids) {
-		return false
+func (p *fixturePool) GetSellerStoreNames(context.Context, []uuid.UUID) (map[uuid.UUID]string, error) {
+	out := make(map[uuid.UUID]string, len(p.sellerIDs))
+	for _, id := range p.sellerIDs {
+		out[id] = "Farm"
 	}
-	r.next++
-	return true
+	return out, nil
 }
 
-func (r *fixtureForSaleRows) Scan(dest ...any) error {
-	*dest[0].(*uuid.UUID) = r.ids[r.next-1]
-	*dest[1].(*string) = "Promoted For Sale"
-	*dest[2].(*int64) = 5000
-	*dest[3].(*json.RawMessage) = json.RawMessage(`["https://example.com/card.jpg"]`)
-	return nil
+func (p *fixturePool) GetExternalAdCards(context.Context, []uuid.UUID) (map[uuid.UUID]promotionquery.ExternalAdCard, error) {
+	return map[uuid.UUID]promotionquery.ExternalAdCard{}, nil
 }
 
-type fixtureSellerRows struct {
-	emptyRows
-	ids  []uuid.UUID
-	next int
-}
-
-func (r *fixtureSellerRows) Next() bool {
-	if r.next >= len(r.ids) {
-		return false
+func (p *fixturePool) GetUsersFacts(context.Context, []uuid.UUID) (map[uuid.UUID]identityquery.UserFacts, error) {
+	out := make(map[uuid.UUID]identityquery.UserFacts, len(p.sellerIDs))
+	for _, id := range p.sellerIDs {
+		username := "seller"
+		out[id] = identityquery.UserFacts{
+			UserID:        id,
+			Username:      &username,
+			AccountStatus: "active",
+			IsDeleted:     false,
+		}
 	}
-	r.next++
-	return true
+	return out, nil
 }
-
-func (r *fixtureSellerRows) Scan(dest ...any) error {
-	*dest[0].(*uuid.UUID) = r.ids[r.next-1]
-	*dest[1].(*string) = "seller"
-	*dest[2].(*string) = "Farm"
-	*dest[3].(*string) = "active"
-	*dest[4].(*bool) = false
-	return nil
-}
-
-type emptyRows struct{}
-
-func (*emptyRows) Next() bool                                   { return false }
-func (*emptyRows) Scan(...any) error                            { return nil }
-func (*emptyRows) Close()                                       {}
-func (*emptyRows) Err() error                                   { return nil }
-func (*emptyRows) CommandTag() pgconn.CommandTag                { return pgconn.NewCommandTag("SELECT 0") }
-func (*emptyRows) FieldDescriptions() []pgconn.FieldDescription { return nil }
-func (*emptyRows) Values() ([]any, error)                       { return nil, nil }
-func (*emptyRows) RawValues() [][]byte                          { return nil }
-func (*emptyRows) Conn() *pgx.Conn                              { return nil }
 
 // TestFeedPromotion_DisabledSwitchIsExpectedSkipNotHandoffFailure proves the
 // intentional Disabled switch yields a normal skip: organic feed unchanged, no
@@ -157,7 +141,7 @@ func TestFeedPromotion_DisabledSwitchIsExpectedSkipNotHandoffFailure(t *testing.
 	issuer := &recordingIssuer{}
 	measure := &recordingMeasurement{}
 	core, logs := observer.New(zap.DebugLevel)
-	inj := NewFeedPromotionInjector(handoff, measure, issuer, panicPool{}, zap.New(core))
+	inj := NewFeedPromotionInjector(handoff, measure, issuer, panicPool{}, nil, nil, nil, zap.New(core))
 
 	organic := makeOrganic(5)
 	got := inj.InjectPromotionsWithGeography(context.Background(), uuid.New(), "", false, organic)
@@ -177,7 +161,7 @@ func TestFeedPromotion_GenuineHandoffFailureWarnsAndFailsOpen(t *testing.T) {
 	handoff := &scriptedHandoff{err: errors.New("promotion contract repository unavailable")}
 	issuer := &recordingIssuer{}
 	core, logs := observer.New(zap.DebugLevel)
-	inj := NewFeedPromotionInjector(handoff, nil, issuer, panicPool{}, zap.New(core))
+	inj := NewFeedPromotionInjector(handoff, nil, issuer, panicPool{}, nil, nil, nil, zap.New(core))
 
 	organic := makeOrganic(5)
 	got := inj.InjectPromotionsWithGeography(context.Background(), uuid.New(), "", false, organic)
@@ -197,7 +181,7 @@ func TestFeedPromotion_ConfigReadFailureIsObservableAndFailsClosed(t *testing.T)
 	handoff := &scriptedHandoff{err: configErr}
 	issuer := &recordingIssuer{}
 	core, logs := observer.New(zap.DebugLevel)
-	inj := NewFeedPromotionInjector(handoff, nil, issuer, panicPool{}, zap.New(core))
+	inj := NewFeedPromotionInjector(handoff, nil, issuer, panicPool{}, nil, nil, nil, zap.New(core))
 
 	organic := makeOrganic(5)
 	got := inj.InjectPromotionsWithGeography(context.Background(), uuid.New(), "", false, organic)
@@ -226,9 +210,8 @@ func TestFeedPromotion_EnabledSwitchPreservesCanonicalHandoff(t *testing.T) {
 	ticket := &deliveryentity.DeliveryTicket{ID: uuid.New()}
 	issuer := &recordingIssuer{ticket: ticket}
 	core, logs := observer.New(zap.DebugLevel)
-	inj := NewFeedPromotionInjector(handoff, nil, issuer,
-		&fixturePool{forSaleIDs: []uuid.UUID{targetID}, sellerIDs: []uuid.UUID{sellerID}},
-		zap.New(core))
+	fixture := &fixturePool{forSaleIDs: []uuid.UUID{targetID}, sellerIDs: []uuid.UUID{sellerID}}
+	inj := NewFeedPromotionInjector(handoff, nil, issuer, fixture, fixture, fixture, fixture, zap.New(core))
 
 	organic := makeOrganic(5)
 	got := inj.InjectPromotionsWithGeography(context.Background(), uuid.Nil, "", false, organic)
@@ -254,12 +237,11 @@ func TestFeedPromotion_DisabledAtTicketIssuanceStopsWithoutWarning(t *testing.T)
 	}}
 	issuer := &recordingIssuer{err: deliveryApp.ErrDeliveryDisabled}
 	core, logs := observer.New(zap.DebugLevel)
-	inj := NewFeedPromotionInjector(handoff, nil, issuer,
-		&fixturePool{
-			forSaleIDs: []uuid.UUID{target1, target2},
-			sellerIDs:  []uuid.UUID{seller1, seller2},
-		},
-		zap.New(core))
+	fixture := &fixturePool{
+		forSaleIDs: []uuid.UUID{target1, target2},
+		sellerIDs:  []uuid.UUID{seller1, seller2},
+	}
+	inj := NewFeedPromotionInjector(handoff, nil, issuer, fixture, fixture, fixture, fixture, zap.New(core))
 
 	organic := makeOrganic(8)
 	got := inj.InjectPromotionsWithGeography(context.Background(), uuid.Nil, "", false, organic)

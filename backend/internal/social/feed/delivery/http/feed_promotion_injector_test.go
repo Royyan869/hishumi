@@ -9,26 +9,24 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	commercequery "github.com/hishumi/backend/internal/commerce/query"
 	promoentity "github.com/hishumi/backend/internal/pricing/promotion/entity"
 )
 
-func TestFeedPromotedForSaleCards_UseCanonicalPublicDiscoveryPredicate(t *testing.T) {
+func TestFeedPromotedForSaleCards_UseCanonicalPublicDiscoveryContract(t *testing.T) {
 	_, thisFile, _, _ := runtime.Caller(0)
 	source, err := os.ReadFile(filepath.Join(filepath.Dir(thisFile), "feed_promotion_injector.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := string(source)
-	start := strings.Index(text, "func (inj *FeedPromotionInjector) fetchForSaleCards")
-	if start < 0 {
-		t.Fatal("fetchForSaleCards function not found")
+	if !strings.Contains(text, "inj.commerceListings.GetPublicForSaleCards") {
+		t.Fatal("feed For Sale promotion hydration must use the canonical Commerce discovery query contract")
 	}
-	region := text[start:]
-	if end := strings.Index(region[len("func "):], "\nfunc "); end >= 0 {
-		region = region[:len("func ")+end]
-	}
-	if !strings.Contains(region, `commerceshared.ForSalePublicDiscoveryPredicateSQL("fps", "u")`) {
-		t.Fatal("feed For Sale promotion hydration must use the canonical public-discovery predicate")
+	for _, forbidden := range []string{"FROM for_sales", "JOIN products", "JOIN users", "FROM users"} {
+		if strings.Contains(text, forbidden) {
+			t.Fatalf("feed promotion injector must not query cross-domain tables directly (%q)", forbidden)
+		}
 	}
 }
 
@@ -221,7 +219,7 @@ func TestInjectPromotions_TooFewOrganic(t *testing.T) {
 
 func TestBuildPromotedForSaleResponse_AddsSplitIdentity(t *testing.T) {
 	view := &promotedTargetView{DeliveryItemID: uuid.New()}
-	card := &forSaleCardData{ID: uuid.New(), Title: "t", PricePerUnit: 1000, ImageURL: "https://example.com/a.jpg"}
+	card := &commercequery.ForSaleCard{ID: uuid.New(), Title: "t", PricePerUnit: 1000, ImageURL: "https://example.com/a.jpg"}
 	resp := buildPromotedForSaleResponse(view, card, "seller-user", "Farm Name", "active")
 
 	if _, ok := resp["seller_name"]; ok {
@@ -238,35 +236,6 @@ func TestBuildPromotedForSaleResponse_AddsSplitIdentity(t *testing.T) {
 	}
 }
 
-// ---------- extractFirstMediaURL tests ----------
-
-func TestExtractFirstMediaURL_StringArray(t *testing.T) {
-	raw := []byte(`["https://img.example.com/1.jpg", "https://img.example.com/2.jpg"]`)
-	url := extractFirstMediaURL(raw)
-	if url != "https://img.example.com/1.jpg" {
-		t.Errorf("expected first URL, got %q", url)
-	}
-}
-
-func TestExtractFirstMediaURL_ObjectArray(t *testing.T) {
-	raw := []byte(`[{"url":"https://img.example.com/1.jpg","type":"image"}]`)
-	url := extractFirstMediaURL(raw)
-	if url != "https://img.example.com/1.jpg" {
-		t.Errorf("expected first URL, got %q", url)
-	}
-}
-
-func TestExtractFirstMediaURL_Empty(t *testing.T) {
-	url := extractFirstMediaURL(nil)
-	if url != "" {
-		t.Errorf("expected empty, got %q", url)
-	}
-	url = extractFirstMediaURL([]byte("[]"))
-	if url != "" {
-		t.Errorf("expected empty for empty array, got %q", url)
-	}
-}
-
 func TestHydratePromotedItems_ExcludesExternalProduct(t *testing.T) {
 	// Legacy PromotionInstance hydrate path purged — canonical-only injector has no hydratePromotedItems.
 }
@@ -275,7 +244,7 @@ func TestBuildPromotedAuctionResponse_IncludesCanonicalStartAt(t *testing.T) {
 	startAt := time.Date(2026, 7, 2, 17, 0, 0, 0, time.UTC)
 	endAt := startAt.Add(48 * time.Hour)
 	view := &promotedTargetView{DeliveryItemID: uuid.New()}
-	card := &auctionCardData{
+	card := &commercequery.AuctionCard{
 		ID:      uuid.New(),
 		Title:   "Scheduled Auction",
 		StartAt: startAt,

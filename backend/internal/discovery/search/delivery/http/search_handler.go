@@ -16,10 +16,13 @@ import (
 	"github.com/hishumi/backend/internal/discovery/search/entity"
 	"github.com/hishumi/backend/internal/governance/evaluator"
 	"github.com/hishumi/backend/internal/governance/viewercontext"
+	identityquery "github.com/hishumi/backend/internal/identity/query"
 	"github.com/hishumi/backend/internal/pkg/blockcheck"
 	"github.com/hishumi/backend/internal/pkg/sellerdisplay"
 	"github.com/hishumi/backend/internal/platform/response"
+	graphquery "github.com/hishumi/backend/internal/social/graph/query"
 	postApp "github.com/hishumi/backend/internal/social/post/application"
+	postquery "github.com/hishumi/backend/internal/social/post/query"
 	"github.com/hishumi/backend/pkg/db"
 	"go.uber.org/zap"
 )
@@ -38,6 +41,28 @@ type SearchHandler struct {
 	// promoted_items sidecar to forSale and auction search responses.
 	// Nil disables injection entirely.
 	promotionInjector *SearchPromotionInjector
+	identityQuery     identityquery.Reader
+	postQuery         postquery.Reader
+	graphQuery        graphquery.Reader
+}
+
+// SetIdentityQuery wires the Identity owner query contract used to resolve
+// viewer geography and viewer/author lifecycle facts. It is required for
+// viewer-context overlay hydration; no direct users SQL is issued by Search.
+func (h *SearchHandler) SetIdentityQuery(reader identityquery.Reader) {
+	h.identityQuery = reader
+}
+
+// SetPostQuery wires the Social/Post owner query contract used to resolve
+// post moderation facts (is_hidden) without direct posts SQL.
+func (h *SearchHandler) SetPostQuery(reader postquery.Reader) {
+	h.postQuery = reader
+}
+
+// SetGraphQuery wires the Social/Graph owner query contract used to resolve
+// bidirectional block relationship facts without direct user_blocks SQL.
+func (h *SearchHandler) SetGraphQuery(reader graphquery.Reader) {
+	h.graphQuery = reader
 }
 
 // NewSearchHandler creates a new SearchHandler. /search/posts
@@ -236,7 +261,7 @@ func (h *SearchHandler) SearchForSales(c *gin.Context) {
 		organicIDs = append(organicIDs, l.ID)
 		organicSellerIDs = append(organicSellerIDs, l.SellerID)
 	}
-	geo := viewercontext.ResolveViewerGeography(ctx, h.db.Pool(), viewerID)
+	geo := viewercontext.ResolveViewerGeography(ctx, h.identityQuery, nil, viewerID)
 	promotedSidecar := h.promotionInjector.GetPromotedSidecarWithGeography(ctx, organicIDs, organicSellerIDs, viewerID, geo.CityID, geo.HasPrimary)
 
 	var nextCursorWire *string
@@ -337,7 +362,7 @@ func (h *SearchHandler) SearchPost(c *gin.Context) {
 		// scope so the lifecycle DB query reuses the existing tx per
 		// docs/05-rollout/search-content-viewer-lifecycle-hydration-runtime-
 		// task-design.md §5.2 / §5.3.
-		vc = constructSearchPostViewerContext(c, tx)
+		vc = constructSearchPostViewerContext(c, tx, h.identityQuery)
 
 		var err error
 		posts, total, err = h.searchService.SearchPost(ctx, tx, vc, filters)
@@ -348,15 +373,15 @@ func (h *SearchHandler) SearchPost(c *gin.Context) {
 		// Caller-batched target-side overlay hydration per task-design
 		// §6.2. Hydration runs at the handler boundary; the repository
 		// signature remains unchanged per §6.4.
-		targetCtx = hydrateSearchPostTargetContext(ctx, tx, posts)
+		targetCtx = hydrateSearchPostTargetContext(ctx, tx, h.identityQuery, h.postQuery, posts)
 
 		// Caller-batched viewer × per-row author relationship hydration
 		// per task-design §5.4. The hydrated relationship overlay is
 		// attached to the ViewerContext via WithRelationship (immutability-
 		// preserving copy per viewer-context-contract.md §8.3).
-		vc = hydrateSearchPostRelationship(ctx, tx, vc, posts)
+		vc = hydrateSearchPostRelationship(ctx, tx, h.graphQuery, vc, posts)
 		// E9.1 — batch-hydrate content author lifecycle inside tx scope.
-		authorLifecycleByID = hydratePostAuthorLifecycle(ctx, tx, posts)
+		authorLifecycleByID = hydratePostAuthorLifecycle(ctx, tx, h.identityQuery, posts)
 		resourceProjections = hydrateSearchPostResourceProjections(ctx, tx, vc, posts)
 
 		return nil
@@ -706,7 +731,7 @@ func (h *SearchHandler) SearchAuctions(c *gin.Context) {
 		organicAuctionIDs = append(organicAuctionIDs, a.ID)
 		organicAuctionSellerIDs = append(organicAuctionSellerIDs, a.SellerID)
 	}
-	geo2 := viewercontext.ResolveViewerGeography(ctx, h.db.Pool(), viewerID)
+	geo2 := viewercontext.ResolveViewerGeography(ctx, h.identityQuery, nil, viewerID)
 	auctionPromotedSidecar := h.promotionInjector.GetPromotedSidecarWithGeography(ctx, organicAuctionIDs, organicAuctionSellerIDs, viewerID, geo2.CityID, geo2.HasPrimary)
 
 	auctionResponseData := gin.H{
@@ -924,9 +949,14 @@ func hydrateSellerUserLifecycleFromAuctions(ctx context.Context, tx db.Tx, aucti
 // authors surface as lifecycle="removed" rather than falling through to the
 // anonymous nil-lifecycle path. Mirrors E4.2 / E6 / E8.1 slot-persistence
 // doctrine.
-func hydratePostAuthorLifecycle(ctx context.Context, tx db.Tx, posts []*entity.PostPreview) map[uuid.UUID]string {
+func hydratePostAuthorLifecycle(
+	ctx context.Context,
+	tx db.Tx,
+	identityReader identityquery.Reader,
+	posts []*entity.PostPreview,
+) map[uuid.UUID]string {
 	out := make(map[uuid.UUID]string, len(posts))
-	if len(posts) == 0 {
+	if tx == nil || identityReader == nil || len(posts) == 0 {
 		return out
 	}
 	ids := make([]uuid.UUID, 0, len(posts))
@@ -944,27 +974,12 @@ func hydratePostAuthorLifecycle(ctx context.Context, tx db.Tx, posts []*entity.P
 	if len(ids) == 0 {
 		return out
 	}
-	rows, err := tx.Query(ctx, `
-		SELECT u.id,
-		       u.account_status,
-		       (u.deleted_at IS NOT NULL) AS is_deleted
-		FROM users u
-		WHERE u.id = ANY($1)
-	`, ids)
+	factsByID, err := identityReader.GetUsersLifecycleFacts(ctx, tx, ids)
 	if err != nil {
 		return out
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var (
-			id            uuid.UUID
-			accountStatus string
-			isDeleted     bool
-		)
-		if err := rows.Scan(&id, &accountStatus, &isDeleted); err != nil {
-			return out
-		}
-		out[id] = string(viewercontext.CoarsenLifecycle(accountStatus, isDeleted))
+	for id, facts := range factsByID {
+		out[id] = string(viewercontext.CoarsenLifecycle(facts.AccountStatus, facts.IsDeleted))
 	}
 	return out
 }

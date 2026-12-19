@@ -35,6 +35,7 @@ import (
 	fpsApp "github.com/hishumi/backend/internal/commerce/forsale/application"
 	fpsHTTP "github.com/hishumi/backend/internal/commerce/forsale/delivery/http"
 	forsaleRepo "github.com/hishumi/backend/internal/commerce/forsale/infrastructure/repository"
+	commercegovrepo "github.com/hishumi/backend/internal/commerce/governance/commercegov/infrastructure/repository"
 	productRepo "github.com/hishumi/backend/internal/commerce/product/infrastructure/repository"
 	shippingApp "github.com/hishumi/backend/internal/commerce/shipping/application"
 	shippingRepo "github.com/hishumi/backend/internal/commerce/shipping/infrastructure/repository"
@@ -203,6 +204,7 @@ func newAuctionIdemRouter(t *testing.T, appDB *db.DB) *gin.Engine {
 		zap.NewNop(),
 	)
 	svc.SetProductRepo(productRepo.NewProductRepository())
+	svc.SetCommerceGovRepository(commercegovrepo.NewRepository())
 
 	handler := auctionHTTP.NewAuctionHandler(
 		svc,
@@ -262,7 +264,7 @@ func auctionIdemBody(title string) []byte {
 		"media": []map[string]any{
 			{"type": "image", "url": "https://cdn.example.com/media/images/commerce/fixture-auction.jpg"},
 		},
-		"variety":            "Sanke",
+		"variety_custom":     "Sanke",
 		"size_cm":            40,
 		"gender":             "female",
 		"shipping_setup_ids": nil, // filled by caller

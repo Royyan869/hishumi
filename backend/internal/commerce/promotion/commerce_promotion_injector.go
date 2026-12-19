@@ -32,19 +32,20 @@ package commercepromotion
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
 	"time"
 
 	"github.com/google/uuid"
-	commerceshared "github.com/hishumi/backend/internal/commerce/shared"
+	commercequery "github.com/hishumi/backend/internal/commerce/query"
 	"github.com/hishumi/backend/internal/governance/viewercontext"
+	identityquery "github.com/hishumi/backend/internal/identity/query"
 	"github.com/hishumi/backend/internal/pkg/blockcheck"
 	contractApp "github.com/hishumi/backend/internal/pricing/promotion/contract/application"
 	deliveryApp "github.com/hishumi/backend/internal/pricing/promotion/delivery/application"
 	promoentity "github.com/hishumi/backend/internal/pricing/promotion/entity"
+	promotionquery "github.com/hishumi/backend/internal/pricing/promotion/query"
 	"github.com/jackc/pgx/v5"
 	"go.uber.org/zap"
 )
@@ -182,13 +183,36 @@ func ToWire(items []PromotedItem) []map[string]interface{} {
 	return out
 }
 
+// CommerceHydrationReader is the Commerce/Seller owner query contract surface
+// consumed for card hydration.
+type CommerceHydrationReader interface {
+	GetPublicForSaleCards(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]commercequery.ForSaleCard, error)
+	GetAuctionCards(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]commercequery.AuctionCard, error)
+	GetSellerStoreNames(ctx context.Context, sellerIDs []uuid.UUID) (map[uuid.UUID]string, error)
+}
+
+// IdentityHydrationReader is the Identity owner query contract surface
+// consumed for seller identity facts.
+type IdentityHydrationReader interface {
+	GetUsersFacts(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]identityquery.UserFacts, error)
+}
+
+// PromotionCreativeReader is the Pricing/Promotion owner query contract surface
+// consumed for external advertisement creative hydration.
+type PromotionCreativeReader interface {
+	GetExternalAdCards(ctx context.Context, creativeIDs []uuid.UUID) (map[uuid.UUID]promotionquery.ExternalAdCard, error)
+}
+
 // Injector is the canonical Commerce promotion bridge.
 type Injector struct {
-	handoff     Handoff
-	issuer      deliveryApp.TicketIssuer
-	measurement Measurement
-	db          queryPool
-	log         *zap.Logger
+	handoff            Handoff
+	issuer             deliveryApp.TicketIssuer
+	measurement        Measurement
+	db                 queryPool
+	commerceListings   CommerceHydrationReader
+	identityUsers      IdentityHydrationReader
+	promotionCreatives PromotionCreativeReader
+	log                *zap.Logger
 }
 
 // New builds the Commerce promotion bridge.
@@ -196,24 +220,30 @@ type Injector struct {
 // REQUIRED DEPENDENCIES (owner finding #5): `handoff` and `issuer` must both be
 // wired in production. A nil dependency fails CLOSED at injection time with an
 // explicit error log rather than silently serving an un-billable card or
-// loosening eligibility. `measurement` and `db` are optional (inclusion
-// analytics only); injection still works without them.
+// loosening eligibility. `measurement`, `db` (relationship authority), and the
+// owner-domain hydration query contracts are wired by the composition root.
 func New(
 	handoff Handoff,
 	issuer deliveryApp.TicketIssuer,
 	measurement Measurement,
 	database queryPool,
+	commerceListings CommerceHydrationReader,
+	identityUsers IdentityHydrationReader,
+	promotionCreatives PromotionCreativeReader,
 	log *zap.Logger,
 ) *Injector {
 	if log == nil {
 		log = zap.NewNop()
 	}
 	return &Injector{
-		handoff:     handoff,
-		issuer:      issuer,
-		measurement: measurement,
-		db:          database,
-		log:         log,
+		handoff:            handoff,
+		issuer:             issuer,
+		measurement:        measurement,
+		db:                 database,
+		commerceListings:   commerceListings,
+		identityUsers:      identityUsers,
+		promotionCreatives: promotionCreatives,
+		log:                log,
 	}
 }
 
@@ -231,7 +261,16 @@ func (inj *Injector) Validate() error {
 		return errors.New("commerce promotion: canonical ticket issuer is not wired")
 	}
 	if inj.db == nil {
-		return errors.New("commerce promotion: hydration database authority is not wired")
+		return errors.New("commerce promotion: relationship authority database is not wired")
+	}
+	if inj.commerceListings == nil {
+		return errors.New("commerce promotion: commerce listing query contract is not wired")
+	}
+	if inj.identityUsers == nil {
+		return errors.New("commerce promotion: identity query contract is not wired")
+	}
+	if inj.promotionCreatives == nil {
+		return errors.New("commerce promotion: promotion creative query contract is not wired")
 	}
 	return nil
 }
@@ -554,36 +593,6 @@ func (inj *Injector) recordIncluded(
 
 // ---------- Hydration ----------
 
-type forSaleCard struct {
-	ID           uuid.UUID
-	Title        string
-	PricePerUnit int64
-	ImageURL     string
-}
-
-type auctionCard struct {
-	ID          uuid.UUID
-	Title       string
-	StartPrice  int64
-	CurrentBid  *int64
-	BuyNowPrice *int64
-	EndAt       time.Time
-	BidCount    int
-	Status      string
-	ImageURL    string
-}
-
-type externalAdCard struct {
-	ID           uuid.UUID
-	Title        string
-	Description  *string
-	ExternalURL  string
-	CTAType      string
-	MediaURL     *string
-	MediaType    *string
-	ThumbnailURL *string
-}
-
 type sellerInfo struct {
 	UserID    uuid.UUID
 	Username  string
@@ -591,16 +600,17 @@ type sellerInfo struct {
 	Lifecycle viewercontext.PublicLifecycleState
 }
 
-// hydrate batch-loads the card data for every candidate. Only target types that
-// this placement accepts are hydrated; a candidate whose row cannot be loaded
-// (hidden, deleted, ineligible) is silently dropped.
+// hydrate batch-loads the card data for every candidate through the owner
+// domain query contracts. Only target types that this placement accepts are
+// hydrated; a candidate whose row cannot be loaded (hidden, deleted,
+// ineligible) is silently dropped.
 func (inj *Injector) hydrate(
 	ctx context.Context,
 	placement Placement,
 	views []promoTargetView,
 ) ([]hydratedPromotion, error) {
-	if inj.db == nil {
-		return nil, fmt.Errorf("commerce promotion hydration has no database authority")
+	if inj.commerceListings == nil || inj.identityUsers == nil || inj.promotionCreatives == nil {
+		return nil, fmt.Errorf("commerce promotion hydration query contracts are not wired")
 	}
 
 	var forSaleIDs, auctionIDs, externalIDs, sellerIDs []uuid.UUID
@@ -619,37 +629,64 @@ func (inj *Injector) hydrate(
 		}
 	}
 
-	forSaleByID := map[uuid.UUID]*forSaleCard{}
+	forSaleByID := map[uuid.UUID]*commercequery.ForSaleCard{}
 	if len(forSaleIDs) > 0 {
-		cards, err := inj.fetchForSaleCards(ctx, forSaleIDs)
+		cards, err := inj.commerceListings.GetPublicForSaleCards(ctx, forSaleIDs)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("commerce promotion: fetch for_sale cards: %w", err)
 		}
-		forSaleByID = cards
+		for id, card := range cards {
+			c := card
+			forSaleByID[id] = &c
+		}
 	}
-	auctionByID := map[uuid.UUID]*auctionCard{}
+	auctionByID := map[uuid.UUID]*commercequery.AuctionCard{}
 	if len(auctionIDs) > 0 {
-		cards, err := inj.fetchAuctionCards(ctx, auctionIDs)
+		cards, err := inj.commerceListings.GetAuctionCards(ctx, auctionIDs)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("commerce promotion: fetch auction cards: %w", err)
 		}
-		auctionByID = cards
+		for id, card := range cards {
+			c := card
+			auctionByID[id] = &c
+		}
 	}
-	externalByID := map[uuid.UUID]*externalAdCard{}
+	externalByID := map[uuid.UUID]*promotionquery.ExternalAdCard{}
 	if len(externalIDs) > 0 {
-		cards, err := inj.fetchExternalAdCards(ctx, externalIDs)
+		cards, err := inj.promotionCreatives.GetExternalAdCards(ctx, externalIDs)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("commerce promotion: fetch external creative cards: %w", err)
 		}
-		externalByID = cards
+		for id, card := range cards {
+			if card.MediaURL == nil || *card.MediaURL == "" {
+				continue
+			}
+			c := card
+			externalByID[id] = &c
+		}
 	}
 	sellers := map[uuid.UUID]*sellerInfo{}
 	if len(sellerIDs) > 0 {
-		infos, err := inj.fetchSellerInfos(ctx, sellerIDs)
+		idFacts, err := inj.identityUsers.GetUsersFacts(ctx, sellerIDs)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("commerce promotion: fetch seller infos: %w", err)
 		}
-		sellers = infos
+		storeNames, err := inj.commerceListings.GetSellerStoreNames(ctx, sellerIDs)
+		if err != nil {
+			return nil, fmt.Errorf("commerce promotion: fetch seller store names: %w", err)
+		}
+		for id, facts := range idFacts {
+			username := ""
+			if facts.Username != nil {
+				username = *facts.Username
+			}
+			sellers[id] = &sellerInfo{
+				UserID:    id,
+				Username:  username,
+				FarmName:  storeNames[id],
+				Lifecycle: viewercontext.CoarsenLifecycle(facts.AccountStatus, facts.IsDeleted),
+			}
+		}
 	}
 
 	out := make([]hydratedPromotion, 0, len(views))
@@ -692,164 +729,9 @@ func (inj *Injector) hydrate(
 	return out, nil
 }
 
-func (inj *Injector) fetchForSaleCards(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*forSaleCard, error) {
-	rows, err := inj.db.Query(ctx, `
-		SELECT fps.id, p.title, fps.price_per_unit, p.media_urls
-		FROM for_sales fps
-		JOIN products p ON p.id = fps.product_id
-		JOIN users u ON u.id = fps.seller_id
-		WHERE fps.id = ANY($1)
-		  AND `+commerceshared.ForSalePublicDiscoveryPredicateSQL("fps", "u")+`
-	`, ids)
-	if err != nil {
-		return nil, fmt.Errorf("commerce promotion: fetch for_sale cards: %w", err)
-	}
-	defer rows.Close()
-
-	out := make(map[uuid.UUID]*forSaleCard)
-	for rows.Next() {
-		var card forSaleCard
-		var mediaRaw json.RawMessage
-		if err := rows.Scan(&card.ID, &card.Title, &card.PricePerUnit, &mediaRaw); err != nil {
-			continue
-		}
-		card.ImageURL = firstMediaURL(mediaRaw)
-		out[card.ID] = &card
-	}
-	return out, rows.Err()
-}
-
-func (inj *Injector) fetchAuctionCards(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*auctionCard, error) {
-	rows, err := inj.db.Query(ctx, `
-		SELECT a.id, p.title, a.start_price, a.current_bid, a.buy_now_price,
-		       a.end_at, a.status, p.media_urls,
-		       (SELECT COUNT(*) FROM auction_bids ab WHERE ab.auction_id = a.id)
-		FROM auctions a
-		LEFT JOIN products p ON p.id = a.product_id
-		WHERE a.id = ANY($1)
-		  AND a.status IN ('scheduled', 'active')
-	`, ids)
-	if err != nil {
-		return nil, fmt.Errorf("commerce promotion: fetch auction cards: %w", err)
-	}
-	defer rows.Close()
-
-	out := make(map[uuid.UUID]*auctionCard)
-	for rows.Next() {
-		var card auctionCard
-		var mediaRaw json.RawMessage
-		if err := rows.Scan(
-			&card.ID, &card.Title, &card.StartPrice, &card.CurrentBid, &card.BuyNowPrice,
-			&card.EndAt, &card.Status, &mediaRaw, &card.BidCount,
-		); err != nil {
-			continue
-		}
-		card.ImageURL = firstMediaURL(mediaRaw)
-		out[card.ID] = &card
-	}
-	return out, rows.Err()
-}
-
-func (inj *Injector) fetchExternalAdCards(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*externalAdCard, error) {
-	rows, err := inj.db.Query(ctx, `
-		SELECT cc.id, cc.object_name, cc.description, cc.normalized_destination_url, cc.cta_type,
-		       a.url, a.media_type, a.thumbnail_url
-		FROM promotion_contract_creatives cc
-		LEFT JOIN LATERAL (
-			SELECT a2.url, a2.media_type, a2.thumbnail_url
-			FROM promotion_contract_creative_media m
-			JOIN promotion_creative_media_assets a2 ON a2.id = m.asset_id
-			WHERE m.creative_id = cc.id
-			  AND a2.media_type IN ('image', 'video')
-			ORDER BY m.sort_order ASC, m.created_at ASC
-			LIMIT 1
-		) a ON true
-		WHERE cc.id = ANY($1)
-		  AND cc.status = 'active'
-	`, ids)
-	if err != nil {
-		return nil, fmt.Errorf("commerce promotion: fetch external creative cards: %w", err)
-	}
-	defer rows.Close()
-
-	out := make(map[uuid.UUID]*externalAdCard)
-	for rows.Next() {
-		var card externalAdCard
-		var mediaURL, mediaType, thumbURL *string
-		if err := rows.Scan(
-			&card.ID, &card.Title, &card.Description, &card.ExternalURL, &card.CTAType,
-			&mediaURL, &mediaType, &thumbURL,
-		); err != nil {
-			continue
-		}
-		card.MediaURL = mediaURL
-		card.MediaType = mediaType
-		card.ThumbnailURL = thumbURL
-		if card.MediaURL == nil || *card.MediaURL == "" {
-			continue
-		}
-		out[card.ID] = &card
-	}
-	return out, rows.Err()
-}
-
-func (inj *Injector) fetchSellerInfos(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*sellerInfo, error) {
-	rows, err := inj.db.Query(ctx, `
-		SELECT u.id,
-		       COALESCE(up.username, '') AS seller_username,
-		       COALESCE(sp.store_name, '') AS seller_farm_name,
-		       u.account_status,
-		       (u.deleted_at IS NOT NULL)
-		FROM users u
-		LEFT JOIN user_profiles up ON up.user_id = u.id
-		LEFT JOIN seller_profiles sp ON sp.user_id = u.id
-		WHERE u.id = ANY($1)
-	`, ids)
-	if err != nil {
-		return nil, fmt.Errorf("commerce promotion: fetch seller infos: %w", err)
-	}
-	defer rows.Close()
-
-	out := make(map[uuid.UUID]*sellerInfo)
-	for rows.Next() {
-		var info sellerInfo
-		var accountStatus string
-		var deleted bool
-		if err := rows.Scan(&info.UserID, &info.Username, &info.FarmName, &accountStatus, &deleted); err != nil {
-			continue
-		}
-		info.Lifecycle = viewercontext.CoarsenLifecycle(accountStatus, deleted)
-		out[info.UserID] = &info
-	}
-	return out, rows.Err()
-}
-
-func firstMediaURL(raw json.RawMessage) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	var urls []string
-	if err := json.Unmarshal(raw, &urls); err == nil {
-		if len(urls) > 0 {
-			return urls[0]
-		}
-		return ""
-	}
-	var items []struct {
-		URL string `json:"url"`
-	}
-	if err := json.Unmarshal(raw, &items); err != nil {
-		return ""
-	}
-	if len(items) > 0 {
-		return items[0].URL
-	}
-	return ""
-}
-
 // ---------- Payload builders (wire contract) ----------
 
-func buildForSalePayload(v *promoTargetView, card *forSaleCard, username, farmName, lifecycle string) map[string]interface{} {
+func buildForSalePayload(v *promoTargetView, card *commercequery.ForSaleCard, username, farmName, lifecycle string) map[string]interface{} {
 	return map[string]interface{}{
 		"type":             "promoted_for_sale",
 		"contract_id":      v.ContractID.String(),
@@ -864,7 +746,7 @@ func buildForSalePayload(v *promoTargetView, card *forSaleCard, username, farmNa
 	}
 }
 
-func buildAuctionPayload(v *promoTargetView, card *auctionCard, username, farmName, lifecycle string) map[string]interface{} {
+func buildAuctionPayload(v *promoTargetView, card *commercequery.AuctionCard, username, farmName, lifecycle string) map[string]interface{} {
 	payload := map[string]interface{}{
 		"type":             "promoted_auction",
 		"contract_id":      v.ContractID.String(),
@@ -889,7 +771,7 @@ func buildAuctionPayload(v *promoTargetView, card *auctionCard, username, farmNa
 	return payload
 }
 
-func buildExternalAdPayload(v *promoTargetView, card *externalAdCard, username, farmName, lifecycle string) map[string]interface{} {
+func buildExternalAdPayload(v *promoTargetView, card *promotionquery.ExternalAdCard, username, farmName, lifecycle string) map[string]interface{} {
 	mediaURL := ""
 	if card != nil && card.MediaURL != nil {
 		mediaURL = *card.MediaURL

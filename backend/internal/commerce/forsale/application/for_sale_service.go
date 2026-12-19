@@ -148,17 +148,7 @@ func (s *ForSaleService) injectCreateFailure(stage string) error {
 // commerce mutation. Returns auth.ErrCommerceRestricted when restricted.
 // Fail-closed: an unwired restriction authority denies access.
 func (s *ForSaleService) requireSellerNotRestricted(ctx context.Context, tx db.Tx, sellerID uuid.UUID) error {
-	if s.commerceGovRepo == nil {
-		return fmt.Errorf("commerce restriction authority not configured")
-	}
-	restricted, _, err := commercegov.IsUserRestricted(ctx, tx, s.commerceGovRepo, sellerID)
-	if err != nil {
-		return fmt.Errorf("commerce restriction check failed: %w", err)
-	}
-	if restricted {
-		return auth.ErrCommerceRestricted
-	}
-	return nil
+	return commercegov.RequireNotRestricted(ctx, tx, s.commerceGovRepo, sellerID)
 }
 
 // ensureWorkspaceAuthorityTx enforces workspace authority for create:

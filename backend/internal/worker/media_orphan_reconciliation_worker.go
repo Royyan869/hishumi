@@ -19,15 +19,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	"go.uber.org/zap"
 
+	"github.com/hishumi/backend/internal/platform/mediastaging"
 	"github.com/hishumi/backend/internal/platform/s3presign"
-	"github.com/hishumi/backend/pkg/db"
 )
 
 // mediaOrphanPrefixes are the ONLY prefixes this worker scans — exactly the
@@ -51,11 +49,46 @@ const (
 	claimRetryTimeout = 1 * time.Hour
 )
 
+// MediaStagingAuthority is the Platform staging contract used by this worker.
+// All media_staging reads/mutations stay behind the platform/mediastaging owner.
+type MediaStagingAuthority interface {
+	LoadMeta(ctx context.Context, storageKey string) (mediastaging.Meta, error)
+	ClaimExpired(ctx context.Context, storageKey string) (bool, error)
+	ReleaseClaim(ctx context.Context, storageKey string) error
+	FinalizeClaim(ctx context.Context, storageKey string) error
+	ListDeadClaimedKeys(ctx context.Context) ([]string, error)
+}
+
+// PostMediaReferenceReader is the Social/Content owner-domain contract.
+type PostMediaReferenceReader interface {
+	IsMediaReferenced(ctx context.Context, storageKey string) (bool, error)
+}
+
+// ProductMediaReferenceReader is the Commerce owner-domain contract.
+type ProductMediaReferenceReader interface {
+	IsProductMediaReferenced(ctx context.Context, storageKey string) (bool, error)
+}
+
+// CreativeMediaReferenceReader is the Pricing/Promotion owner-domain contract.
+type CreativeMediaReferenceReader interface {
+	IsCreativeMediaReferenced(ctx context.Context, storageKey string) (bool, error)
+}
+
+// MediaReferenceSources bundles the owner-domain metadata contracts consulted
+// before an object may be reclaimed. Platform owns storage/staging only; it
+// never reads business metadata tables directly.
+type MediaReferenceSources struct {
+	Posts     PostMediaReferenceReader
+	Products  ProductMediaReferenceReader
+	Creatives CreativeMediaReferenceReader
+}
+
 // MediaOrphanReconciliationWorker periodically deletes S3 objects under the
-// general media prefixes that are older than the safety TTL and referenced
-// by NO valid entity row.
+// general media prefixes that are older than the safety TTL, covered by an
+// expired staging row, and referenced by NO owner-domain entity.
 type MediaOrphanReconciliationWorker struct {
-	db         *db.DB
+	staging    MediaStagingAuthority
+	references MediaReferenceSources
 	presignCfg s3presign.Config
 	httpClient *http.Client
 	log        *zap.Logger
@@ -69,9 +102,12 @@ type MediaOrphanReconciliationWorker struct {
 }
 
 // NewMediaOrphanReconciliationWorker constructs the worker. Zero cfg (no
-// AccessKey) disables it — Start becomes a no-op.
+// AccessKey) disables it — Start becomes a no-op. The owner-domain reference
+// contracts are required for cleanup; a missing contract fails closed (no
+// object is ever deleted without proof from every owner domain).
 func NewMediaOrphanReconciliationWorker(
-	database *db.DB,
+	staging MediaStagingAuthority,
+	references MediaReferenceSources,
 	presignCfg s3presign.Config,
 	log *zap.Logger,
 ) *MediaOrphanReconciliationWorker {
@@ -79,7 +115,8 @@ func NewMediaOrphanReconciliationWorker(
 		log = zap.NewNop()
 	}
 	return &MediaOrphanReconciliationWorker{
-		db:         database,
+		staging:    staging,
+		references: references,
 		presignCfg: presignCfg,
 		httpClient: &http.Client{Timeout: 30 * time.Second},
 		log:        log,
@@ -90,10 +127,29 @@ func NewMediaOrphanReconciliationWorker(
 	}
 }
 
+// Validate reports whether every owner-domain dependency needed for safe
+// cleanup is wired. Callers must fail startup instead of running a partially
+// configured worker.
+func (w *MediaOrphanReconciliationWorker) Validate() error {
+	if w.staging == nil {
+		return fmt.Errorf("media orphan worker: staging authority is required")
+	}
+	if w.references.Posts == nil {
+		return fmt.Errorf("media orphan worker: post media reference contract is required")
+	}
+	if w.references.Products == nil {
+		return fmt.Errorf("media orphan worker: product media reference contract is required")
+	}
+	if w.references.Creatives == nil {
+		return fmt.Errorf("media orphan worker: creative media reference contract is required")
+	}
+	return nil
+}
+
 // Enabled reports whether storage is configured (same gate as the store
 // photo reconciliation worker).
 func (w *MediaOrphanReconciliationWorker) Enabled() bool {
-	return w.presignCfg.AccessKey != "" && w.db != nil
+	return w.presignCfg.AccessKey != "" && w.staging != nil
 }
 
 // SetHTTPClient overrides the HTTP client used for S3 List/DELETE requests.
@@ -208,13 +264,13 @@ func (w *MediaOrphanReconciliationWorker) runOnce(ctx context.Context) (int, err
 			}
 			// Load staging meta BEFORE the claim mutates the row (for the
 			// staged bool). Missing row → unknown provenance → keep.
-			_, _, staged, err := w.loadStagingMeta(ctx, obj.Key)
+			meta, err := w.loadStagingMeta(ctx, obj.Key)
 			if err != nil {
 				w.log.Warn("media orphan: staging meta failed, skipping",
 					zap.String("key", obj.Key), zap.Error(err))
 				continue
 			}
-			if !staged {
+			if !meta.Exists {
 				// No positive abandonment authority — NEVER delete.
 				continue
 			}
@@ -262,27 +318,10 @@ func (w *MediaOrphanReconciliationWorker) runOnce(ctx context.Context) (int, err
 // whose S3 object is no longer listed (crash between S3 DELETE and finalize).
 // These rows have no live object to protect and no future reclaim to perform.
 func (w *MediaOrphanReconciliationWorker) recoverDeadStaging(ctx context.Context, seenKeys map[string]bool) (int, error) {
-	var deadKeys []string
-	err := w.db.WithTx(ctx, func(tx db.Tx) error {
-		rows, err := tx.Query(ctx, `
-			SELECT storage_key FROM media_staging
-			WHERE claimed_at IS NOT NULL
-			  AND expires_at < now()
-			  AND claimed_at < now() - INTERVAL '1 hour'
-		`)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var k string
-			if err := rows.Scan(&k); err != nil {
-				return err
-			}
-			deadKeys = append(deadKeys, k)
-		}
-		return rows.Err()
-	})
+	if w.staging == nil {
+		return 0, fmt.Errorf("staging authority is not configured")
+	}
+	deadKeys, err := w.staging.ListDeadClaimedKeys(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -325,63 +364,35 @@ func shouldDeleteMediaOrphan(lastModified, now time.Time, minAge time.Duration, 
 	return now.Sub(lastModified) >= minAge
 }
 
-// isReferenced reports whether ANY entity row still cites this storage key.
-//
-// Exact matching only, with NO SQL LIKE wildcard interpretation. A stored
-// reference matches the key when it is either:
-//
-//   - the raw storage key itself, or
-//   - an absolute URL whose path component ends with "/{key}" (no query), or
-//   - an absolute URL whose path contains "/{key}?" (followed by query params).
-//
-// The matching uses PostgreSQL `right()` and `position()` — exact string
-// operations that treat `%` and `_` in the key as literal characters, never
-// as wildcards. This prevents both substring false-positives (key "abc" vs
-// "xabc") AND wildcard false-positives (key "a%b.jpg" vs "axb.jpg").
-//
-// The live authorities are:
-//   - post_media.media_url
-//   - comment_media.media_url
-//   - promotion_creative_media_assets.url (campaign-owned creative media)
-//   - products.media_urls (jsonb array of {type,url,blurhash,...})
+// isReferenced reports whether ANY owner-domain entity row still cites this
+// storage key. It calls the explicit owner-domain query contracts; any missing
+// contract or query error fails closed (returns an error so the object is kept).
 func (w *MediaOrphanReconciliationWorker) isReferenced(ctx context.Context, key string) (bool, error) {
 	if key == "" {
 		return true, nil // never delete the empty key
 	}
-	var exists bool
-	err := w.db.WithTx(ctx, func(tx db.Tx) error {
-		return tx.QueryRow(ctx, `
-			SELECT EXISTS (
-				SELECT 1 FROM post_media
-				WHERE media_url = $1
-				   OR right(media_url, length($1) + 1) = '/' || $1
-				   OR position('/' || $1 || '?' in media_url) > 0
-				UNION ALL
-				SELECT 1 FROM comment_media
-				WHERE media_url = $1
-				   OR right(media_url, length($1) + 1) = '/' || $1
-				   OR position('/' || $1 || '?' in media_url) > 0
-				UNION ALL
-				SELECT 1 FROM promotion_creative_media_assets
-				WHERE url = $1
-				   OR right(url, length($1) + 1) = '/' || $1
-				   OR position('/' || $1 || '?' in url) > 0
-				UNION ALL
-				SELECT 1 FROM products,
-					LATERAL jsonb_array_elements(
-						CASE WHEN jsonb_typeof(media_urls) = 'array'
-							THEN media_urls ELSE '[]'::jsonb END
-					) AS elem
-				WHERE elem->>'url' = $1
-				   OR right(elem->>'url', length($1) + 1) = '/' || $1
-				   OR position('/' || $1 || '?' in elem->>'url') > 0
-			)
-		`, key).Scan(&exists)
-	})
-	if err != nil {
-		return false, err
+	if w.references.Posts == nil || w.references.Products == nil || w.references.Creatives == nil {
+		return false, fmt.Errorf("media reference contracts are not fully configured")
 	}
-	return exists, nil
+	referenced, err := w.references.Posts.IsMediaReferenced(ctx, key)
+	if err != nil {
+		return false, fmt.Errorf("post/comment media reference check: %w", err)
+	}
+	if referenced {
+		return true, nil
+	}
+	referenced, err = w.references.Products.IsProductMediaReferenced(ctx, key)
+	if err != nil {
+		return false, fmt.Errorf("product media reference check: %w", err)
+	}
+	if referenced {
+		return true, nil
+	}
+	referenced, err = w.references.Creatives.IsCreativeMediaReferenced(ctx, key)
+	if err != nil {
+		return false, fmt.Errorf("creative media reference check: %w", err)
+	}
+	return referenced, nil
 }
 
 // claimExpiredStaging atomically claims one staged key for reclaim.
@@ -400,68 +411,35 @@ func (w *MediaOrphanReconciliationWorker) isReferenced(ctx context.Context, key 
 // A claim older than claimRetryTimeout is treated as abandoned (crashed
 // worker) and may be re-claimed.
 func (w *MediaOrphanReconciliationWorker) claimExpiredStaging(ctx context.Context, key string) (bool, error) {
-	var claimed bool
-	err := w.db.WithTx(ctx, func(tx db.Tx) error {
-		tag, err := tx.Exec(ctx, `
-			UPDATE media_staging
-			SET claimed_at = now()
-			WHERE storage_key = $1
-			  AND expires_at < now()
-			  AND (claimed_at IS NULL OR claimed_at < now() - INTERVAL '1 hour')
-		`, key)
-		if err != nil {
-			return err
-		}
-		claimed = tag.RowsAffected() > 0
-		return nil
-	})
-	if err != nil {
-		return false, err
+	if w.staging == nil {
+		return false, fmt.Errorf("staging authority is not configured")
 	}
-	return claimed, nil
+	return w.staging.ClaimExpired(ctx, key)
 }
 
 // releaseStagingClaim clears claimed_at after a failed S3 delete so the next
 // run retries immediately — no silent orphan, no fake cleanup status.
 func (w *MediaOrphanReconciliationWorker) releaseStagingClaim(ctx context.Context, key string) error {
-	return w.db.WithTx(ctx, func(tx db.Tx) error {
-		_, err := tx.Exec(ctx,
-			`UPDATE media_staging SET claimed_at = NULL WHERE storage_key = $1`,
-			key,
-		)
-		return err
-	})
+	if w.staging == nil {
+		return fmt.Errorf("staging authority is not configured")
+	}
+	return w.staging.ReleaseClaim(ctx, key)
 }
 
 // finalizeStagingClaim removes the staging row after a confirmed S3 delete.
 func (w *MediaOrphanReconciliationWorker) finalizeStagingClaim(ctx context.Context, key string) error {
-	return w.db.WithTx(ctx, func(tx db.Tx) error {
-		_, err := tx.Exec(ctx,
-			`DELETE FROM media_staging WHERE storage_key = $1`,
-			key,
-		)
-		return err
-	})
+	if w.staging == nil {
+		return fmt.Errorf("staging authority is not configured")
+	}
+	return w.staging.FinalizeClaim(ctx, key)
 }
 
-// stagingRow loads the staging metadata needed before a claim (for
-// restore-on-failure). Called BEFORE claimExpiredStaging mutates the row.
-func (w *MediaOrphanReconciliationWorker) loadStagingMeta(ctx context.Context, key string) (uuid.UUID, string, bool, error) {
-	var userID uuid.UUID
-	var intentID string
-	err := w.db.WithTx(ctx, func(tx db.Tx) error {
-		return tx.QueryRow(ctx,
-			`SELECT user_id, intent_id FROM media_staging WHERE storage_key = $1`,
-			key,
-		).Scan(&userID, &intentID)
-	})
-	if err != nil {
-		if strings.Contains(err.Error(), "no rows") {
-			return uuid.Nil, "", false, nil
-		}
-		return uuid.Nil, "", false, err
+// loadStagingMeta loads the staging metadata needed before a claim.
+func (w *MediaOrphanReconciliationWorker) loadStagingMeta(ctx context.Context, key string) (mediastaging.Meta, error) {
+	if w.staging == nil {
+		return mediastaging.Meta{}, fmt.Errorf("staging authority is not configured")
 	}
-	return userID, intentID, true, nil
+	return w.staging.LoadMeta(ctx, key)
 }
 
 type mediaOrphanS3Object struct {

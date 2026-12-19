@@ -7,6 +7,9 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	commercequery "github.com/hishumi/backend/internal/commerce/query"
+	identityquery "github.com/hishumi/backend/internal/identity/query"
+	"github.com/hishumi/backend/pkg/db"
 	"github.com/hishumi/backend/pkg/testdb"
 	"github.com/stretchr/testify/require"
 )
@@ -53,8 +56,9 @@ func TestIntegration_FeedPromotedForSaleCardsExcludePrivate(t *testing.T) {
 	privateSeller, recipient := seedSeller(), seedUser()
 	privateID := seedForSale(privateSeller, "private", &recipient)
 
-	injector := NewFeedPromotionInjector(nil, nil, nil, tdb.Pool(), nil)
-	cards, err := injector.fetchForSaleCards(ctx, []uuid.UUID{validID, privateID})
+	identityReader := identityquery.NewPostgresReader(db.NewFromPool(tdb.Pool()))
+	commerceReader := commercequery.NewPostgresReader(db.NewFromPool(tdb.Pool()), identityReader)
+	cards, err := commerceReader.GetPublicForSaleCards(ctx, []uuid.UUID{validID, privateID})
 	require.NoError(t, err)
 	require.Contains(t, cards, validID, "valid Public listing remains eligible for feed promotion")
 	require.NotContains(t, cards, privateID, "Private listing must not appear in feed promotion cards")

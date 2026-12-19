@@ -29,7 +29,8 @@ import (
 	billingapp "github.com/hishumi/backend/internal/finance/billing/application"
 	billingentity "github.com/hishumi/backend/internal/finance/billing/entity"
 	"github.com/hishumi/backend/internal/identity/auth"
-	configapp "github.com/hishumi/backend/internal/platform/config/application"
+	"github.com/hishumi/backend/internal/platform/featureflag"
+	geographyPlatform "github.com/hishumi/backend/internal/platform/geography"
 	idemrepo "github.com/hishumi/backend/internal/platform/idempotency/repository"
 	"github.com/hishumi/backend/internal/pricing/promotion/contract/entity"
 	contractRepoImpl "github.com/hishumi/backend/internal/pricing/promotion/contract/infrastructure/repository"
@@ -348,25 +349,37 @@ type OutboxInserter interface {
 	Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error
 }
 
+// PromotionConfigAuthority is the explicit Platform Config contract consumed
+// by the contract lifecycle. Consumers read numeric policy only through these
+// owner-domain getters and never inspect platform_configs directly.
+type PromotionConfigAuthority interface {
+	GetPromotionMinDailyBudget(ctx context.Context, tx db.Tx) (int64, error)
+	GetPromotionCPM(ctx context.Context, tx db.Tx) (int64, error)
+}
+
 // PromotionContractService owns the canonical contract lifecycle.
 type PromotionContractService struct {
-	db          *db.DB
-	repo        contractRepo.Repository
-	targets     contractRepo.ContractTargetRepository
-	geographies contractRepo.ContractGeographyRepository
-	history     contractRepo.ReviewHistoryRepository
-	creatives   contractRepo.CreativeRepository
-	idempotency *idemrepo.Repository
+	db               *db.DB
+	repo             contractRepo.Repository
+	targets          contractRepo.ContractTargetRepository
+	geographies      contractRepo.ContractGeographyRepository
+	history          contractRepo.ReviewHistoryRepository
+	creatives        contractRepo.CreativeRepository
+	idempotency      *idemrepo.Repository
 	delivery         deliveryRepo.Repository
 	promotionFinance PromotionFinancePort
 	billing          *billingapp.BillingService
-	config      *configapp.ConfigService
-	gate        SellerEligibilityGate
-	operability TargetOperabilityAdapter
-	media       CreativeMediaValidator
-	outbox      OutboxInserter
-	auditPort   audit.Port
-	log         *zap.Logger
+	config           PromotionConfigAuthority
+	featureFlags     featureflag.Evaluator
+	// canonicalGeography is the Platform Geography owner read contract. It is
+	// the ONLY way this service resolves canonical city/regency vocabulary.
+	canonicalGeography geographyPlatform.Repository
+	gate               SellerEligibilityGate
+	operability        TargetOperabilityAdapter
+	media              CreativeMediaValidator
+	outbox             OutboxInserter
+	auditPort          audit.Port
+	log                *zap.Logger
 
 	// operabilitySweepMu guards operabilitySweepAfter, the keyset cursor for
 	// the no-operable-target safety sweep. The cursor makes the sweep walk
@@ -390,9 +403,11 @@ type TargetOperabilityAdapter interface {
 func NewPromotionContractService(
 	db *db.DB,
 	financeService *financeapp.FinanceService,
-	configService *configapp.ConfigService,
+	configService PromotionConfigAuthority,
+	featureFlags featureflag.Evaluator,
 	gate SellerEligibilityGate,
 	delivery deliveryRepo.Repository,
+	geographyRepo geographyPlatform.Repository,
 ) *PromotionContractService {
 	var promotionFinance PromotionFinancePort
 	if financeService != nil {
@@ -400,19 +415,21 @@ func NewPromotionContractService(
 		promotionFinance = financeService
 	}
 	return &PromotionContractService{
-		db:               db,
-		repo:             contractRepoImpl.NewContractRepository(),
-		targets:          contractRepoImpl.NewContractTargetRepository(),
-		geographies:      contractRepoImpl.NewContractGeographyRepository(),
-		history:          contractRepoImpl.NewReviewHistoryRepository(),
-		creatives:        contractRepoImpl.NewCreativeRepository(),
-		idempotency:      idemrepo.NewRepository(),
-		delivery:         delivery,
-		promotionFinance: promotionFinance,
-		config:           configService,
-		gate:             gate,
-		auditPort:        audit.NewSQLPortFromDB(db),
-		log:              zap.NewNop(),
+		db:                 db,
+		repo:               contractRepoImpl.NewContractRepository(),
+		targets:            contractRepoImpl.NewContractTargetRepository(),
+		geographies:        contractRepoImpl.NewContractGeographyRepository(),
+		history:            contractRepoImpl.NewReviewHistoryRepository(),
+		creatives:          contractRepoImpl.NewCreativeRepository(),
+		idempotency:        idemrepo.NewRepository(),
+		delivery:           delivery,
+		promotionFinance:   promotionFinance,
+		config:             configService,
+		featureFlags:       featureFlags,
+		canonicalGeography: geographyRepo,
+		gate:               gate,
+		auditPort:          audit.NewSQLPortFromDB(db),
+		log:                zap.NewNop(),
 	}
 }
 
@@ -579,7 +596,10 @@ func (s *PromotionContractService) Submit(
 
 	var result *SubmitResult
 	err = s.db.WithTx(ctx, func(tx db.Tx) error {
-		enabled, err := s.config.IsPromotionDeliveryEnabledResult(ctx, tx)
+		if s.featureFlags == nil {
+			return errors.New("promotion contract: feature flag evaluator is not configured")
+		}
+		enabled, err := s.featureFlags.Evaluate(ctx, tx, featureflag.FlagPromotionDeliveryEnabled)
 		if err != nil {
 			return fmt.Errorf("promotion platform gate: %w", err)
 		}
@@ -1291,7 +1311,7 @@ func (s *PromotionContractService) fundingEligible(
 ) (bool, error) {
 	if s.gate != nil {
 		if err := s.gate.EnsureCanPromote(ctx, tx, c.SellerID); err != nil {
-			if errors.Is(err, auth.ErrMarketAuthorityRequired) {
+			if errors.Is(err, auth.ErrMarketAuthorityRequired) || errors.Is(err, auth.ErrCommerceRestricted) {
 				return false, nil
 			}
 			return false, err
@@ -2128,29 +2148,39 @@ func (s *PromotionContractService) IsCityAllowed(ctx context.Context, tx db.Tx, 
 }
 
 // canonicalizeCityIDs resolves an already-validated, non-empty city selection
-// to canonical geography snapshots. Validation (non-empty, not nationwide) is
-// owned by validateGeographySelection above; this helper only
-// normalizes/dedupes and resolves IDs against the canonical_geographies
-// vocabulary. Viewer location authority (addresses) is NOT vocabulary.
+// to canonical geography snapshots through the Platform Geography owner read
+// contract. Validation (non-empty, not nationwide) is owned by
+// validateGeographySelection above; this helper normalizes/dedupes and asks
+// the Geography Master for the canonical name/parent of each regency. Viewer
+// location authority (addresses) is NOT vocabulary.
 func (s *PromotionContractService) canonicalizeCityIDs(ctx context.Context, tx db.Tx, cityIDs []string) ([]entity.ContractGeography, error) {
 	ids := normalizeCityIDs(cityIDs)
 	if len(ids) == 0 {
 		return nil, nil
 	}
+	if s.canonicalGeography == nil {
+		return nil, fmt.Errorf("canonical geography repository is not configured")
+	}
 	var out []entity.ContractGeography
 	for _, cid := range ids {
-		var cityName, provinceID string
-		err := tx.QueryRow(ctx,
-			`SELECT name, parent_code FROM canonical_geographies WHERE code = $1 AND level = 'regency'`,
-			cid,
-		).Scan(&cityName, &provinceID)
+		city, err := s.canonicalGeography.GetByCode(ctx, tx, cid)
 		if err != nil {
+			if errors.Is(err, geographyPlatform.ErrGeographyNotFound) {
+				return nil, fmt.Errorf("invalid city_id %s: not in canonical geography vocabulary", cid)
+			}
+			return nil, fmt.Errorf("resolve canonical geography %s: %w", cid, err)
+		}
+		if city == nil || city.Level != geographyPlatform.LevelRegency {
 			return nil, fmt.Errorf("invalid city_id %s: not in canonical geography vocabulary", cid)
 		}
-		if cityName == "" || provinceID == "" {
+		if city.Name == "" || city.ParentCode == nil || *city.ParentCode == "" {
 			return nil, fmt.Errorf("invalid city_id %s: canonical geography missing city_name or province_id", cid)
 		}
-		out = append(out, entity.ContractGeography{CityID: cid, CityName: cityName, ProvinceID: provinceID})
+		out = append(out, entity.ContractGeography{
+			CityID:     cid,
+			CityName:   city.Name,
+			ProvinceID: *city.ParentCode,
+		})
 	}
 	return out, nil
 }

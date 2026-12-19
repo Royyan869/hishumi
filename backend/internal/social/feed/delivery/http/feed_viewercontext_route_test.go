@@ -104,7 +104,7 @@ func TestFeedViewerContext_RouteActorChain(t *testing.T) {
 
 			var vc *viewercontext.ViewerContext
 			router.GET("/api/v1/feed", func(c *gin.Context) {
-				vc = constructFeedViewerContext(c, nil)
+				vc = constructFeedViewerContext(c, nil, nil)
 				c.Status(http.StatusOK)
 			})
 

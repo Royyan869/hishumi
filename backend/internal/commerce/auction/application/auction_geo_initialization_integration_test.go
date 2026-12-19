@@ -15,6 +15,7 @@ import (
 	"github.com/hishumi/backend/internal/commerce/auction/entity"
 	auctionRepo "github.com/hishumi/backend/internal/commerce/auction/infrastructure/repository"
 	forsaleEntity "github.com/hishumi/backend/internal/commerce/forsale/entity"
+	commercegovrepo "github.com/hishumi/backend/internal/commerce/governance/commercegov/infrastructure/repository"
 	productEntity "github.com/hishumi/backend/internal/commerce/product/entity"
 	productRepoImpl "github.com/hishumi/backend/internal/commerce/product/infrastructure/repository"
 	shippingRepoImpl "github.com/hishumi/backend/internal/commerce/shipping/infrastructure/repository"
@@ -73,6 +74,7 @@ func newGeoAuctionService() *AuctionService {
 		outboxRepo:           &outboxRepo.OutboxRepository{},
 		configService:        &platformconfigApp.ConfigService{},
 		roleChecker:          noopRoleChecker{},
+		commerceGovRepo:      commercegovrepo.NewRepository(),
 		ownership:            auth.NewOwnershipValidator(),
 		productRepo:          productRepoImpl.NewProductRepository(),
 		productShippingRepo:  shippingRepoImpl.NewProductShippingSetupRepository(optionRepo),

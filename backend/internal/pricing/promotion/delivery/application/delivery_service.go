@@ -13,8 +13,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/hishumi/backend/internal/audit"
 	financeapp "github.com/hishumi/backend/internal/finance/application"
+	identityquery "github.com/hishumi/backend/internal/identity/query"
 	"github.com/hishumi/backend/internal/pkg/blockcheck"
-	configapp "github.com/hishumi/backend/internal/platform/config/application"
+	"github.com/hishumi/backend/internal/platform/featureflag"
 	"github.com/hishumi/backend/internal/platform/outbox"
 	outboxRepo "github.com/hishumi/backend/internal/platform/outbox/infrastructure/repository"
 	contractapp "github.com/hishumi/backend/internal/pricing/promotion/contract/application"
@@ -227,16 +228,17 @@ type OutboxInserter interface {
 // DeliveryService owns the canonical ticket issuance and qualification
 // boundary.
 type DeliveryService struct {
-	db          *db.DB
-	contracts   contractRepo.Repository
-	tickets     deliveryRepo.Repository
-	geographies contractRepo.ContractGeographyRepository
-	finance     QualificationFinancePort
-	config      *configapp.ConfigService
-	eligibility TargetEligibility
-	outbox      OutboxInserter
-	auditPort   audit.Port
-	log         *zap.Logger
+	db           *db.DB
+	contracts    contractRepo.Repository
+	tickets      deliveryRepo.Repository
+	geographies  contractRepo.ContractGeographyRepository
+	finance      QualificationFinancePort
+	featureFlags featureflag.Evaluator
+	eligibility  TargetEligibility
+	identity     identityquery.Reader
+	outbox       OutboxInserter
+	auditPort    audit.Port
+	log          *zap.Logger
 }
 
 // TicketIssuer is the canonical Delivery Ticket issuance surface consumed by
@@ -254,7 +256,7 @@ func NewDeliveryService(
 	contracts contractRepo.Repository,
 	tickets deliveryRepo.Repository,
 	financeService *financeapp.FinanceService,
-	configService *configapp.ConfigService,
+	featureFlags featureflag.Evaluator,
 	eligibility TargetEligibility,
 ) *DeliveryService {
 	if financeService != nil {
@@ -262,21 +264,24 @@ func NewDeliveryService(
 	}
 	var outboxInserter OutboxInserter
 	var auditPort audit.Port
+	var identityReader identityquery.Reader
 	if dbConn != nil {
 		outboxInserter = outboxRepo.NewOutboxRepository(dbConn)
 		auditPort = audit.NewSQLPortFromDB(dbConn)
+		identityReader = identityquery.NewPostgresReader(dbConn)
 	}
 	return &DeliveryService{
-		db:          dbConn,
-		contracts:   contracts,
-		tickets:     tickets,
-		geographies: nil,
-		finance:     financeService,
-		config:      configService,
-		eligibility: eligibility,
-		outbox:      outboxInserter,
-		auditPort:   auditPort,
-		log:         zap.NewNop(),
+		db:           dbConn,
+		contracts:    contracts,
+		tickets:      tickets,
+		geographies:  nil,
+		finance:      financeService,
+		featureFlags: featureFlags,
+		eligibility:  eligibility,
+		identity:     identityReader,
+		outbox:       outboxInserter,
+		auditPort:    auditPort,
+		log:          zap.NewNop(),
 	}
 }
 
@@ -293,6 +298,12 @@ func (s *DeliveryService) SetAuditPort(port audit.Port) {
 	s.auditPort = port
 }
 
+// SetIdentityQuery overrides the Identity owner-domain query contract used for
+// viewer geography resolution.
+func (s *DeliveryService) SetIdentityQuery(reader identityquery.Reader) {
+	s.identity = reader
+}
+
 // SetGeographyRepository wires the geography repository for geo eligibility.
 func (s *DeliveryService) SetGeographyRepository(r contractRepo.ContractGeographyRepository) {
 	s.geographies = r
@@ -306,10 +317,10 @@ func (s *DeliveryService) SetLogger(logger *zap.Logger) {
 }
 
 func (s *DeliveryService) promotionDeliveryEnabled(ctx context.Context, tx db.Tx) (bool, error) {
-	if s.config == nil {
-		return false, errors.New("delivery service config authority is missing")
+	if s.featureFlags == nil {
+		return false, errors.New("delivery service feature flag evaluator is missing")
 	}
-	return s.config.IsPromotionDeliveryEnabledResult(ctx, tx)
+	return s.featureFlags.Evaluate(ctx, tx, featureflag.FlagPromotionDeliveryEnabled)
 }
 
 func (s *DeliveryService) isGeographicallyEligible(ctx context.Context, tx db.Tx, contractID uuid.UUID, viewerCityID string, viewerHasPrimary bool) (bool, error) {
@@ -330,15 +341,11 @@ func (s *DeliveryService) isGeographicallyEligible(ctx context.Context, tx db.Tx
 }
 
 func (s *DeliveryService) resolveViewerCityTx(ctx context.Context, tx db.Tx, viewerID uuid.UUID) (string, bool, error) {
-	if viewerID == uuid.Nil {
+	if viewerID == uuid.Nil || s.identity == nil {
 		return "", false, nil
 	}
-	var cityID string
-	err := tx.QueryRow(ctx, `SELECT city_id FROM addresses WHERE user_id = $1 AND is_primary = true AND is_available_for_checkout = true LIMIT 1`, viewerID).Scan(&cityID)
-	if err != nil {
-		return "", false, nil
-	}
-	if cityID == "" {
+	cityID, hasPrimary, err := s.identity.GetPrimaryCheckoutCity(ctx, tx, viewerID)
+	if err != nil || !hasPrimary || cityID == "" {
 		return "", false, nil
 	}
 	return cityID, true, nil

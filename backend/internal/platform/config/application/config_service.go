@@ -2,10 +2,13 @@ package application
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/google/uuid"
+	configcatalog "github.com/hishumi/backend/internal/platform/config/catalog"
 	"github.com/hishumi/backend/internal/platform/config/entity"
 	"github.com/hishumi/backend/internal/platform/config/infrastructure/repository"
 	"github.com/hishumi/backend/pkg/db"
@@ -26,22 +29,25 @@ func NewConfigService(repo repository.Repository) *ConfigService {
 	}
 }
 
-// Config keys - centralized to avoid typos
+// Config keys are aliases of the single Platform config catalog.
 const (
-	KeyForSaleCommissionPercent = "for_sale_commission_percent"
-	KeyAuctionCommissionPercent = "auction_commission_percent"
+	KeyForSaleCommissionPercent = configcatalog.KeyForSaleCommissionPercent
+	KeyAuctionCommissionPercent = configcatalog.KeyAuctionCommissionPercent
 
 	// KeySellerWithdrawalFeeRupiah is the canonical admin-configurable seller
 	// withdrawal fee, in Rupiah. Owner decision: default Rp5,000 baseline,
 	// Rp0 allowed, no hardcoded runtime authority.
-	KeySellerWithdrawalFeeRupiah = "seller_withdrawal_fee_rupiah"
+	KeySellerWithdrawalFeeRupiah = configcatalog.KeySellerWithdrawalFeeRupiah
 
 	// Promotion config keys (PROMOTION_FINANCIAL_FOUNDATION, migration 000064).
 	// Delivery is DISABLED by default: these values are inert until a later
 	// phase enables promotion delivery.
-	KeyPromotionCPM             = "promotion_cpm"
-	KeyPromotionMinDailyBudget  = "promotion_min_daily_budget"
-	KeyPromotionDeliveryEnabled = "promotion_delivery_enabled"
+	KeyPromotionCPM             = configcatalog.KeyPromotionCPM
+	KeyPromotionMinDailyBudget  = configcatalog.KeyPromotionMinDailyBudget
+	KeyPromotionDeliveryEnabled = configcatalog.KeyPromotionDeliveryEnabled
+
+	// KeyTermsActiveVersion is the Platform-owned active Terms version.
+	KeyTermsActiveVersion = configcatalog.KeyTermsActiveVersion
 )
 
 // ============================================================================
@@ -134,34 +140,23 @@ func positiveWholeRupiah(key string, value decimal.Decimal) (int64, error) {
 	return value.IntPart(), nil
 }
 
-// IsPromotionDeliveryEnabled reports whether platform promotion delivery is
-// enabled. Promotion delivery is DISABLED by default (migration 000064 seeds
-// value_text = 'disabled'); the flag gates delivery workers, never financial
-// accounting.
-//
-// It returns a controlled error (never panics) when the config is missing or
-// mistyped, so Create/selection/RecordQualifiedView can fail closed.
-func (s *ConfigService) IsPromotionDeliveryEnabled(ctx context.Context, tx db.Tx) (bool, error) {
-	return s.IsPromotionDeliveryEnabledResult(ctx, tx)
-}
-
-func (s *ConfigService) IsPromotionDeliveryEnabledResult(ctx context.Context, tx db.Tx) (bool, error) {
-	config, err := s.repo.Get(ctx, tx, KeyPromotionDeliveryEnabled)
+// GetActiveTermsVersion reads the Owner-approved active Terms version through
+// the Platform Config repository. Missing row, NULL, or blank text is dormant
+// ("" with nil error); read/type failures are controlled errors. The Identity
+// auth consumer validates the version token shape itself.
+func (s *ConfigService) GetActiveTermsVersion(ctx context.Context, tx db.Tx) (string, error) {
+	config, err := s.repo.Get(ctx, tx, KeyTermsActiveVersion)
 	if err != nil {
-		return false, fmt.Errorf("platform config %s: %w", KeyPromotionDeliveryEnabled, err)
+		var notFound *entity.ConfigNotFoundError
+		if errors.As(err, &notFound) {
+			return "", nil
+		}
+		return "", fmt.Errorf("platform config %s: %w", KeyTermsActiveVersion, err)
 	}
-	value, err := config.TextValue()
-	if err != nil {
-		return false, fmt.Errorf("platform config %s: %w", KeyPromotionDeliveryEnabled, err)
+	if config == nil || config.ValueText == nil {
+		return "", nil
 	}
-	switch value {
-	case "enabled":
-		return true, nil
-	case "disabled":
-		return false, nil
-	default:
-		return false, fmt.Errorf("platform config %s has invalid value %q (must be enabled or disabled)", KeyPromotionDeliveryEnabled, value)
-	}
+	return strings.TrimSpace(*config.ValueText), nil
 }
 
 // ============================================================================

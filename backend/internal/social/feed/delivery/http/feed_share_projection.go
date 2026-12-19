@@ -1,6 +1,7 @@
 package http
 
 import (
+	"errors"
 	"strings"
 	"time"
 
@@ -207,6 +208,9 @@ func resolveReadableFeedMediaReference(value string) string {
 	}
 	resolved, err := mediaresolve.ResolveMediaReadURL(trimmed)
 	if err != nil {
+		if errors.Is(err, mediaresolve.ErrSensitiveMediaReference) {
+			return ""
+		}
 		return trimmed
 	}
 	return resolved

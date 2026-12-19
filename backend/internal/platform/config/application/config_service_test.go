@@ -170,42 +170,56 @@ func TestGetPromotionMinDailyBudget_MissingReturnsErrorNotPanic(t *testing.T) {
 	})
 }
 
-func TestIsPromotionDeliveryEnabled_ValidAndInvalid(t *testing.T) {
-	enabled, err := NewConfigService(&stubConfigRepo{
-		repo: map[string]*entity.Config{
-			KeyPromotionDeliveryEnabled: textConfig(KeyPromotionDeliveryEnabled, "enabled"),
-		},
-	}).IsPromotionDeliveryEnabled(context.Background(), nil)
-	require.NoError(t, err)
-	require.True(t, enabled)
+// ============================================================================
+// Terms active version — Platform Config owner contract
+// ============================================================================
 
-	disabled, err := NewConfigService(&stubConfigRepo{
-		repo: map[string]*entity.Config{
-			KeyPromotionDeliveryEnabled: textConfig(KeyPromotionDeliveryEnabled, "disabled"),
-		},
-	}).IsPromotionDeliveryEnabled(context.Background(), nil)
-	require.NoError(t, err)
-	require.False(t, disabled)
+func TestGetActiveTermsVersion_ConfiguredAndDormant(t *testing.T) {
+	ctx := context.Background()
 
-	cases := map[string]*entity.Config{
-		"unknown_enum": textConfig(KeyPromotionDeliveryEnabled, "on"),
-		"wrong_type":   numericConfig(KeyPromotionDeliveryEnabled, 1),
-	}
-	for name, cfg := range cases {
+	configured, err := NewConfigService(&stubConfigRepo{
+		repo: map[string]*entity.Config{
+			KeyTermsActiveVersion: textConfig(KeyTermsActiveVersion, "  2026-01-05  "),
+		},
+	}).GetActiveTermsVersion(ctx, nil)
+	require.NoError(t, err)
+	require.Equal(t, "2026-01-05", configured)
+
+	for name, repo := range map[string]map[string]*entity.Config{
+		"missing": {},
+		"null":    {KeyTermsActiveVersion: {Key: KeyTermsActiveVersion}},
+		"blank":   {KeyTermsActiveVersion: textConfig(KeyTermsActiveVersion, "   ")},
+	} {
 		t.Run(name, func(t *testing.T) {
-			svc := NewConfigService(&stubConfigRepo{
-				repo: map[string]*entity.Config{KeyPromotionDeliveryEnabled: cfg},
-			})
-			require.NotPanics(t, func() {
-				_, err := svc.IsPromotionDeliveryEnabled(context.Background(), nil)
-				require.Error(t, err)
-			})
+			got, err := NewConfigService(&stubConfigRepo{repo: repo}).GetActiveTermsVersion(ctx, nil)
+			require.NoError(t, err)
+			require.Equal(t, "", got)
 		})
 	}
+}
 
-	svc := NewConfigService(&stubConfigRepo{repo: map[string]*entity.Config{}})
+type failingConfigRepo struct{ err error }
+
+func (f failingConfigRepo) Get(context.Context, db.Tx, string) (*entity.Config, error) {
+	return nil, f.err
+}
+func (f failingConfigRepo) GetAll(context.Context, db.Tx) ([]*entity.Config, error) {
+	return nil, f.err
+}
+func (f failingConfigRepo) SetNumeric(context.Context, db.Tx, string, decimal.Decimal, uuid.UUID) error {
+	return f.err
+}
+func (f failingConfigRepo) SetText(context.Context, db.Tx, string, string, uuid.UUID) error {
+	return f.err
+}
+
+func TestGetActiveTermsVersion_StorageErrorIsControlled(t *testing.T) {
+	svc := NewConfigService(failingConfigRepo{err: context.DeadlineExceeded})
+	var got string
+	var err error
 	require.NotPanics(t, func() {
-		_, err := svc.IsPromotionDeliveryEnabled(context.Background(), nil)
-		require.Error(t, err)
+		got, err = svc.GetActiveTermsVersion(context.Background(), nil)
 	})
+	require.Error(t, err)
+	require.Equal(t, "", got)
 }

@@ -8,12 +8,17 @@ import (
 
 	"github.com/google/uuid"
 	commercepromotion "github.com/hishumi/backend/internal/commerce/promotion"
+	commercequery "github.com/hishumi/backend/internal/commerce/query"
 	"github.com/hishumi/backend/internal/governance/viewercontext"
+	identityquery "github.com/hishumi/backend/internal/identity/query"
+	configrepo "github.com/hishumi/backend/internal/platform/config/infrastructure/repository"
+	"github.com/hishumi/backend/internal/platform/featureflag"
 	promoApp "github.com/hishumi/backend/internal/pricing/promotion/application"
 	contractApp "github.com/hishumi/backend/internal/pricing/promotion/contract/application"
 	contractEntity "github.com/hishumi/backend/internal/pricing/promotion/contract/entity"
 	contractRepoImpl "github.com/hishumi/backend/internal/pricing/promotion/contract/infrastructure/repository"
 	promoentity "github.com/hishumi/backend/internal/pricing/promotion/entity"
+	promotionquery "github.com/hishumi/backend/internal/pricing/promotion/query"
 	"github.com/hishumi/backend/pkg/db"
 	"github.com/stretchr/testify/require"
 )
@@ -156,7 +161,8 @@ func (h *harness) setViewerCity(t *testing.T, viewer uuid.UUID, cityID string) {
 // resolveGeo is the canonical resolver the handlers use.
 func (h *harness) resolveGeo(t *testing.T, viewer uuid.UUID) viewercontext.GeographyOverlay {
 	t.Helper()
-	return viewercontext.ResolveViewerGeography(context.Background(), h.tdb.Pool(), viewer)
+	reader := identityquery.NewPostgresReader(db.NewFromPool(h.tdb.Pool()))
+	return viewercontext.ResolveViewerGeography(context.Background(), reader, nil, viewer)
 }
 
 // selectionOperability adapts the canonical OperabilityCheckerImpl onto the
@@ -182,9 +188,12 @@ func (h *harness) buildInjector(t *testing.T) *commercepromotion.Injector {
 		contractRepoImpl.NewContractRepository(),
 		contractRepoImpl.NewContractTargetRepository(),
 		selectionOperability{checker: promoApp.NewOperabilityCheckerImpl(db.NewFromPool(h.tdb.Pool()))},
-		h.config,
+		featureflag.NewService(configrepo.NewPlatformConfigRepository()),
 	)
-	return commercepromotion.New(handoff, h.deliver, h.measure, h.tdb.Pool(), nil)
+	identityReader := identityquery.NewPostgresReader(db.NewFromPool(h.tdb.Pool()))
+	commerceReader := commercequery.NewPostgresReader(db.NewFromPool(h.tdb.Pool()), identityReader)
+	promotionReader := promotionquery.NewPostgresReader(db.NewFromPool(h.tdb.Pool()))
+	return commercepromotion.New(handoff, h.deliver, h.measure, h.tdb.Pool(), commerceReader, identityReader, promotionReader, nil)
 }
 
 // A viewer whose primary address city MATCHES the contract's target city

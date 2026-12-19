@@ -2,8 +2,8 @@ package application
 
 import (
 	"testing"
-	"time"
 
+	"github.com/hishumi/backend/internal/commerce/seller"
 	"github.com/hishumi/backend/internal/pricing/promotion/entity"
 )
 
@@ -189,228 +189,49 @@ func TestGovernanceDoctrineAlignment_ExternalProductUserReasons(t *testing.T) {
 }
 
 // ========================================================================
-// sellerGovernanceEligible PURE FUNCTION TESTS
+// CANONICAL COMMERCE/SELLER AUTHORITY CONSUMPTION TESTS
 //
-// These tests exercise the canonical eligibility predicate directly,
-// covering the full time-bounded subscription alignment matrix. No DB required.
+// Promotion owns no seller-authority predicate. These tests pin that the
+// canonical Commerce/Seller contract (seller.EvaluateSellerAuthority) yields
+// the doctrine matrix Promotion consumes: active account + profile + in-window
+// subscription is ALLOW; KYC is not an input; failure reasons map to the
+// seller-governance stop reason.
 // ========================================================================
 
-func ptr(s string) *string { return &s }
-
-// TestSellerGovernanceEligible_TimeBoundedAlignment pins the market authority
-// doctrine: active entitlement interval is ALLOW, expired interval is HIDE,
-// and KYC is ignored for selling authority.
-func TestSellerGovernanceEligible_TimeBoundedAlignment(t *testing.T) {
-	now := time.Now()
-	activeStart := now.Add(-1 * time.Hour)
-	activeEnd := now.Add(1 * time.Hour)
-	futureStart := now.Add(1 * time.Hour)
-	futureEnd := now.Add(2 * time.Hour)
-	expiredStart := now.Add(-48 * time.Hour)
-	expiredEnd := now.Add(-1 * time.Hour)
-
+// TestSellerAuthorityContract_TimeBoundedAlignment pins the market authority
+// doctrine consumed by Promotion: active entitlement is ALLOW, expired/no
+// interval is HIDE, and KYC is not part of the contract at all.
+func TestSellerAuthorityContract_TimeBoundedAlignment(t *testing.T) {
 	cases := []struct {
-		name               string
-		accountStatus      string
-		isDeleted          bool
-		hasSellerProfile   bool
-		subscriptionStatus string
-		startedAt          time.Time
-		expiresAt          time.Time
-		wantEligible       bool
-		wantReason         string
+		name                  string
+		accountStatus         string
+		isDeleted             bool
+		hasSellerProfile      bool
+		hasActiveSubscription bool
+		wantAllowed           bool
+		wantReason            string
 	}{
-		// === ALLOW cases ===
-		{
-			name:               "active interval + approved kyc→visible",
-			accountStatus:      "active",
-			hasSellerProfile:   true,
-			subscriptionStatus: "active",
-			startedAt:          activeStart,
-			expiresAt:          activeEnd,
-			wantEligible:       true,
-		},
-		{
-			name:               "active interval + under_investigation→visible",
-			accountStatus:      "active",
-			hasSellerProfile:   true,
-			subscriptionStatus: "active",
-			startedAt:          activeStart,
-			expiresAt:          activeEnd,
-			wantEligible:       true,
-		},
-		{
-			name:               "active interval + pending kyc→visible",
-			accountStatus:      "active",
-			hasSellerProfile:   true,
-			subscriptionStatus: "active",
-			startedAt:          activeStart,
-			expiresAt:          activeEnd,
-			wantEligible:       true,
-		},
-		{
-			name:               "active interval + rejected kyc→visible",
-			accountStatus:      "active",
-			hasSellerProfile:   true,
-			subscriptionStatus: "active",
-			startedAt:          activeStart,
-			expiresAt:          activeEnd,
-			wantEligible:       true,
-		},
-		{
-			name:               "active interval + needs_resubmission kyc→visible",
-			accountStatus:      "active",
-			hasSellerProfile:   true,
-			subscriptionStatus: "active",
-			startedAt:          activeStart,
-			expiresAt:          activeEnd,
-			wantEligible:       true,
-		},
-		{
-			name:               "active interval + no kyc row→visible",
-			accountStatus:      "active",
-			hasSellerProfile:   true,
-			subscriptionStatus: "active",
-			startedAt:          activeStart,
-			expiresAt:          activeEnd,
-			wantEligible:       true,
-		},
-		{
-			name:               "active interval + suspended kyc→visible",
-			accountStatus:      "active",
-			hasSellerProfile:   true,
-			subscriptionStatus: "active",
-			startedAt:          activeStart,
-			expiresAt:          activeEnd,
-			wantEligible:       true,
-		},
-		{
-			name:               "active interval + revoked kyc→visible",
-			accountStatus:      "active",
-			hasSellerProfile:   true,
-			subscriptionStatus: "active",
-			startedAt:          activeStart,
-			expiresAt:          activeEnd,
-			wantEligible:       true,
-		},
-
-		// === HIDE cases: missing seller profile (Gate 2) ===
-		{
-			name:               "active subscription but no seller profile→hidden",
-			accountStatus:      "active",
-			hasSellerProfile:   false,
-			subscriptionStatus: "active",
-			startedAt:          activeStart,
-			expiresAt:          activeEnd,
-			wantEligible:       false,
-			wantReason:         "seller_profile_missing",
-		},
-		{
-			name:               "missing profile beats valid account and interval",
-			accountStatus:      "active",
-			hasSellerProfile:   false,
-			subscriptionStatus: "active",
-			startedAt:          activeStart,
-			expiresAt:          activeEnd,
-			wantEligible:       false,
-			wantReason:         "seller_profile_missing",
-		},
-
-		// === HIDE cases: subscription ===
-		{
-			name:               "expired subscription interval→hidden",
-			accountStatus:      "active",
-			hasSellerProfile:   true,
-			subscriptionStatus: "expired",
-			startedAt:          expiredStart,
-			expiresAt:          expiredEnd,
-			wantEligible:       false,
-			wantReason:         "seller_inactive",
-		},
-		{
-			name:               "future scheduled renewal→hidden",
-			accountStatus:      "active",
-			hasSellerProfile:   true,
-			subscriptionStatus: "active",
-			startedAt:          futureStart,
-			expiresAt:          futureEnd,
-			wantEligible:       false,
-			wantReason:         "seller_inactive",
-		},
-		{
-			name:               "no subscription (empty)→hidden",
-			accountStatus:      "active",
-			hasSellerProfile:   true,
-			subscriptionStatus: "",
-			startedAt:          time.Time{},
-			expiresAt:          time.Time{},
-			wantEligible:       false,
-			wantReason:         "seller_inactive",
-		},
-
-		// === HIDE cases: account ===
-		{
-			name:               "suspended account→hidden",
-			accountStatus:      "suspended",
-			subscriptionStatus: "active",
-			startedAt:          activeStart,
-			expiresAt:          activeEnd,
-			wantEligible:       false,
-			wantReason:         "seller_account_inactive",
-		},
-		{
-			name:               "banned account→hidden",
-			accountStatus:      "banned",
-			subscriptionStatus: "active",
-			startedAt:          activeStart,
-			expiresAt:          activeEnd,
-			wantEligible:       false,
-			wantReason:         "seller_account_inactive",
-		},
-		{
-			name:               "removed account→hidden",
-			accountStatus:      "active",
-			hasSellerProfile:   true,
-			isDeleted:          true,
-			subscriptionStatus: "active",
-			startedAt:          activeStart,
-			expiresAt:          activeEnd,
-			wantEligible:       false,
-			wantReason:         "seller_removed",
-		},
-
-		// === Gate precedence: account gates fire before subscription interval ===
-		{
-			name:               "suspended account with expired interval→account_inactive",
-			accountStatus:      "suspended",
-			subscriptionStatus: "active",
-			startedAt:          activeStart,
-			expiresAt:          activeEnd,
-			wantEligible:       false,
-			wantReason:         "seller_account_inactive",
-		},
-		{
-			name:               "expired subscription beats valid account",
-			accountStatus:      "active",
-			hasSellerProfile:   true,
-			subscriptionStatus: "expired",
-			startedAt:          expiredStart,
-			expiresAt:          expiredEnd,
-			wantEligible:       false,
-			wantReason:         "seller_inactive",
-		},
+		{"active account + profile + active interval", "active", false, true, true, true, ""},
+		{"missing seller profile", "active", false, false, true, false, "seller_profile_missing"},
+		{"expired/no active interval", "active", false, true, false, false, "seller_inactive"},
+		{"suspended account", "suspended", false, true, true, false, "seller_account_inactive"},
+		{"banned account", "banned", false, true, true, false, "seller_account_inactive"},
+		{"removed account", "active", true, true, true, false, "seller_removed"},
+		{"account gate precedes subscription", "suspended", false, true, false, false, "seller_account_inactive"},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			eligible, reason := sellerGovernanceEligible(
-				tc.accountStatus, tc.isDeleted, tc.hasSellerProfile, tc.subscriptionStatus, tc.startedAt, tc.expiresAt, now)
-
-			if eligible != tc.wantEligible {
-				t.Errorf("eligible = %v, want %v", eligible, tc.wantEligible)
-			}
-			if reason != tc.wantReason {
-				t.Errorf("reason = %q, want %q", reason, tc.wantReason)
+			verdict := seller.EvaluateSellerAuthority(
+				seller.ActionMarketEntry,
+				tc.accountStatus,
+				tc.isDeleted,
+				tc.hasSellerProfile,
+				tc.hasActiveSubscription,
+			)
+			if verdict.Allowed != tc.wantAllowed || string(verdict.Reason) != tc.wantReason {
+				t.Errorf("verdict = (%v, %q), want (%v, %q)",
+					verdict.Allowed, verdict.Reason, tc.wantAllowed, tc.wantReason)
 			}
 		})
 	}

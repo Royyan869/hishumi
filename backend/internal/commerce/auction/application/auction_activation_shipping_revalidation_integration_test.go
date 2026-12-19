@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/hishumi/backend/internal/commerce/auction/entity"
+	commercegovrepo "github.com/hishumi/backend/internal/commerce/governance/commercegov/infrastructure/repository"
 	shippingRepo "github.com/hishumi/backend/internal/commerce/shipping/infrastructure/repository"
 	outboxRepo "github.com/hishumi/backend/internal/platform/outbox/infrastructure/repository"
 	"github.com/hishumi/backend/pkg/db"
@@ -68,6 +69,7 @@ func newShippingRevalidationService(t *testing.T) *AuctionService {
 		nil,
 		zap.NewNop(),
 	)
+	svc.SetCommerceGovRepository(commercegovrepo.NewRepository())
 	return svc
 }
 
@@ -286,6 +288,7 @@ func TestActivationShipping_GuardsRemainIntact(t *testing.T) {
 		nil,
 		zap.NewNop(),
 	)
+	svcNoCap.SetCommerceGovRepository(commercegovrepo.NewRepository())
 	noCapProductID := uuid.New()
 	_, err = pool.Exec(ctx, `INSERT INTO products (id, seller_id, title, description, media_urls, variety_custom, gender, preparation_time, created_at, updated_at) VALUES ($1, $2, 'Koi3', 'desc', '[]', 'kohaku', 'unknown', '1_3_days', NOW(), NOW())`, noCapProductID, sellerID)
 	require.NoError(t, err)
@@ -332,6 +335,7 @@ func TestActivationShipping_FailClosed_MissingDependency(t *testing.T) {
 		nil,
 		zap.NewNop(),
 	)
+	svc.SetCommerceGovRepository(commercegovrepo.NewRepository())
 	err := dbWrap.WithTx(ctx, func(tx db.Tx) error {
 		return svc.ActivateScheduledAuction(ctx, tx, ActivateScheduledAuctionInput{AuctionID: auctionID})
 	})

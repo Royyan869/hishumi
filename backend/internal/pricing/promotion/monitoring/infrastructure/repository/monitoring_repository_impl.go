@@ -10,31 +10,46 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	financequery "github.com/hishumi/backend/internal/finance/query"
+	identityquery "github.com/hishumi/backend/internal/identity/query"
 	monitoringRepo "github.com/hishumi/backend/internal/pricing/promotion/monitoring/repository"
 )
 
 // AdminMonitoringRepositoryImpl is the READ-ONLY PostgreSQL projection for
 // Admin Promotion monitoring. It issues SELECT statements only and therefore
 // can never mutate a contract, ticket, allocation, or ledger row.
+//
+// Promotion-owned tables are read directly by this repository; Identity seller
+// facts and Finance funding/billing/ledger facts are read through their
+// explicit owner-domain query contracts.
 type AdminMonitoringRepositoryImpl struct {
-	pool *pgxpool.Pool
+	pool     *pgxpool.Pool
+	identity identityquery.Reader
+	finance  financequery.PromotionMonitoringReader
 }
 
-// NewAdminMonitoringRepository wires the read-only repository.
-func NewAdminMonitoringRepository(pool *pgxpool.Pool) *AdminMonitoringRepositoryImpl {
-	return &AdminMonitoringRepositoryImpl{pool: pool}
+// NewAdminMonitoringRepository wires the read-only repository with the owner
+// domain query contracts.
+func NewAdminMonitoringRepository(
+	pool *pgxpool.Pool,
+	identity identityquery.Reader,
+	finance financequery.PromotionMonitoringReader,
+) *AdminMonitoringRepositoryImpl {
+	return &AdminMonitoringRepositoryImpl{
+		pool:     pool,
+		identity: identity,
+		finance:  finance,
+	}
 }
 
 var _ monitoringRepo.AdminMonitoringRepository = (*AdminMonitoringRepositoryImpl)(nil)
 
 // contractMonitorColumns is the single contract projection used by both list
 // and detail reads. Every 1:N relation is pre-aggregated in contractMonitorFrom
-// (LATERAL subqueries), so the base row is never multiplied.
+// (LATERAL subquery), so the base row is never multiplied.
 const contractMonitorColumns = `
 	c.id,
 	c.seller_id,
-	u.email,
-	p.username,
 	c.kind::text,
 	c.status::text,
 	c.created_at,
@@ -46,14 +61,8 @@ const contractMonitorColumns = `
 	c.duration_days,
 	c.credit_applied_rupiah,
 	c.amount_due_rupiah,
-	b.status,
-	COALESCE(fund.direct_funded, 0)::bigint,
-	COALESCE(fund.credit_funded, 0)::bigint,
-	COALESCE(fa.balance, 0)::bigint,
 	COALESCE(q.qvi_count, 0)::bigint,
 	COALESCE(q.qvi_charge, 0)::bigint,
-	COALESCE(fund.released_to_credit, 0)::bigint,
-	COALESCE(fund.released_to_refund_pending, 0)::bigint,
 	(c.status = 'active' AND c.planned_finish IS NOT NULL AND c.planned_finish <= now()),
 	c.allocation_account_id,
 	c.paused_at,
@@ -61,54 +70,11 @@ const contractMonitorColumns = `
 	c.pause_reason,
 	c.terminal_reason`
 
-// contractMonitorFrom joins only 1:1 relations (users, user_profiles,
-// allocation account) and pre-aggregated LATERAL projections (billing, ledger
-// funding/release split, QVI). No raw 1:N join exists here.
+// contractMonitorFrom joins only the Promotion-owned QVI relation,
+// pre-aggregated in a LATERAL projection. Identity and Finance facts are
+// enriched through owner-domain query contracts after the local read.
 const contractMonitorFrom = `
 FROM promotion_contracts c
-JOIN users u ON u.id = c.seller_id
-LEFT JOIN user_profiles p ON p.user_id = c.seller_id
-LEFT JOIN financial_accounts fa ON fa.id = c.allocation_account_id
-LEFT JOIN LATERAL (
-	SELECT bt.status::text AS status
-	FROM billing_transactions bt
-	WHERE bt.type = 'promotion_contract_funding'
-	  AND bt.target_id = c.id
-	ORDER BY bt.created_at DESC
-	LIMIT 1
-) b ON TRUE
-LEFT JOIN LATERAL (
-	SELECT
-		COALESCE(SUM(le.amount) FILTER (
-			WHERE lt.reference_type = 'promotion_contract_funding'
-			  AND le.entry_type = 'credit'
-			  AND fa2.account_type = 'PROMOTION_ALLOCATION'
-		), 0)::bigint AS direct_funded,
-		COALESCE(SUM(le.amount) FILTER (
-			WHERE lt.reference_type = 'promotion_credit_allocation'
-			  AND le.entry_type = 'credit'
-			  AND fa2.account_type = 'PROMOTION_ALLOCATION'
-		), 0)::bigint AS credit_funded,
-		COALESCE(SUM(le.amount) FILTER (
-			WHERE lt.reference_type = 'promotion_allocation_release'
-			  AND le.entry_type = 'credit'
-			  AND fa2.account_type = 'PROMOTION_CREDIT'
-		), 0)::bigint AS released_to_credit,
-		COALESCE(SUM(le.amount) FILTER (
-			WHERE lt.reference_type = 'promotion_allocation_release'
-			  AND le.entry_type = 'credit'
-			  AND fa2.account_type = 'PROMOTION_REFUND_PENDING'
-		), 0)::bigint AS released_to_refund_pending
-	FROM ledger_transactions lt
-	JOIN ledger_entries le ON le.transaction_id = lt.id
-	JOIN financial_accounts fa2 ON fa2.id = le.account_id
-	WHERE lt.reference_id = c.id
-	  AND lt.reference_type IN (
-	      'promotion_contract_funding',
-	      'promotion_credit_allocation',
-	      'promotion_allocation_release'
-	  )
-) fund ON TRUE
 LEFT JOIN LATERAL (
 	SELECT
 		COUNT(*)::bigint AS qvi_count,
@@ -172,11 +138,85 @@ func (r *AdminMonitoringRepositoryImpl) ListContracts(
 		return nil, fmt.Errorf("iterate promotion contracts: %w", err)
 	}
 
+	contracts, err = r.enrichContractItems(ctx, contracts)
+	if err != nil {
+		return nil, err
+	}
+
 	return &monitoringRepo.ListResult{
 		Contracts:    contracts,
 		TotalCount:   total,
 		StatusCounts: statusCounts,
 	}, nil
+}
+
+// enrichContractItems attaches Identity seller facts and Finance funding/
+// allocation facts through the owner-domain query contracts.
+func (r *AdminMonitoringRepositoryImpl) enrichContractItems(
+	ctx context.Context,
+	items []monitoringRepo.ContractListItem,
+) ([]monitoringRepo.ContractListItem, error) {
+	if len(items) == 0 {
+		return items, nil
+	}
+	if r.identity == nil || r.finance == nil {
+		return nil, fmt.Errorf("monitoring query contracts are not configured")
+	}
+
+	contractIDs := make([]uuid.UUID, 0, len(items))
+	sellerIDs := make([]uuid.UUID, 0, len(items))
+	accountIDs := make([]uuid.UUID, 0, len(items))
+	seenContracts := make(map[uuid.UUID]struct{}, len(items))
+	seenSellers := make(map[uuid.UUID]struct{}, len(items))
+	seenAccounts := make(map[uuid.UUID]struct{}, len(items))
+	for _, item := range items {
+		if _, ok := seenContracts[item.ContractID]; !ok {
+			seenContracts[item.ContractID] = struct{}{}
+			contractIDs = append(contractIDs, item.ContractID)
+		}
+		if _, ok := seenSellers[item.SellerID]; !ok {
+			seenSellers[item.SellerID] = struct{}{}
+			sellerIDs = append(sellerIDs, item.SellerID)
+		}
+		if _, ok := seenAccounts[item.AllocationAccountID]; !ok {
+			seenAccounts[item.AllocationAccountID] = struct{}{}
+			accountIDs = append(accountIDs, item.AllocationAccountID)
+		}
+	}
+
+	identityFacts, err := r.identity.GetUsersFacts(ctx, sellerIDs)
+	if err != nil {
+		return nil, fmt.Errorf("read promotion seller identity facts: %w", err)
+	}
+	fundingFacts, err := r.finance.GetPromotionFundingFacts(ctx, contractIDs)
+	if err != nil {
+		return nil, fmt.Errorf("read promotion funding facts: %w", err)
+	}
+	balances, err := r.finance.GetPromotionAllocationBalances(ctx, accountIDs)
+	if err != nil {
+		return nil, fmt.Errorf("read promotion allocation balances: %w", err)
+	}
+
+	out := make([]monitoringRepo.ContractListItem, 0, len(items))
+	for _, item := range items {
+		idFacts, ok := identityFacts[item.SellerID]
+		if !ok {
+			// Preserve the previous inner users join: a contract whose seller
+			// identity row does not exist is not listed/detailed.
+			continue
+		}
+		item.SellerEmail = idFacts.Email
+		item.SellerUsername = idFacts.Username
+		funding := fundingFacts[item.ContractID]
+		item.FundingStatus = funding.FundingStatus
+		item.DirectFundedRupiah = funding.DirectFundedRupiah
+		item.CreditFundedRupiah = funding.CreditFundedRupiah
+		item.ReleasedToCreditRupiah = funding.ReleasedToCreditRupiah
+		item.ReleasedToRefundPendingRupiah = funding.ReleasedToRefundPendingRupiah
+		item.AllocationBalanceRupiah = balances[item.AllocationAccountID]
+		out = append(out, item)
+	}
+	return out, nil
 }
 
 // listStatusCounts computes the status distribution with every filter EXCEPT
@@ -249,14 +289,10 @@ type rowScanner interface {
 
 func scanContractListItem(row rowScanner) (monitoringRepo.ContractListItem, error) {
 	var item monitoringRepo.ContractListItem
-	var username *string
-	var fundingStatus *string
 
 	err := row.Scan(
 		&item.ContractID,
 		&item.SellerID,
-		&item.SellerEmail,
-		&username,
 		&item.Kind,
 		&item.Status,
 		&item.CreatedAt,
@@ -268,14 +304,8 @@ func scanContractListItem(row rowScanner) (monitoringRepo.ContractListItem, erro
 		&item.DurationDays,
 		&item.CreditAppliedRupiah,
 		&item.AmountDueRupiah,
-		&fundingStatus,
-		&item.DirectFundedRupiah,
-		&item.CreditFundedRupiah,
-		&item.AllocationBalanceRupiah,
 		&item.QVICount,
 		&item.QVIChargeRupiah,
-		&item.ReleasedToCreditRupiah,
-		&item.ReleasedToRefundPendingRupiah,
 		&item.PastPlannedFinishAwaitingFinalization,
 		&item.AllocationAccountID,
 		&item.PausedAt,
@@ -286,8 +316,6 @@ func scanContractListItem(row rowScanner) (monitoringRepo.ContractListItem, erro
 	if err != nil {
 		return monitoringRepo.ContractListItem{}, err
 	}
-	item.SellerUsername = username
-	item.FundingStatus = fundingStatus
 	return item, nil
 }
 
@@ -307,6 +335,15 @@ func (r *AdminMonitoringRepositoryImpl) GetContract(
 		}
 		return nil, fmt.Errorf("get promotion contract: %w", err)
 	}
+
+	enriched, err := r.enrichContractItems(ctx, []monitoringRepo.ContractListItem{item})
+	if err != nil {
+		return nil, err
+	}
+	if len(enriched) == 0 {
+		return nil, monitoringRepo.ErrContractNotFound
+	}
+	item = enriched[0]
 
 	detail := &monitoringRepo.ContractDetail{
 		Contract:    item,
@@ -335,14 +372,27 @@ func (r *AdminMonitoringRepositoryImpl) GetContract(
 	if detail.Geographies, err = r.listGeographies(ctx, contractID); err != nil {
 		return nil, err
 	}
-	if detail.Billing, err = r.getBilling(ctx, contractID); err != nil {
-		return nil, err
+	if r.finance == nil {
+		return nil, fmt.Errorf("monitoring finance query contract is not configured")
 	}
-	if detail.LateCaptureRefundRupiah, err = r.lateCaptureRefund(ctx, contractID); err != nil {
-		return nil, err
+	billing, err := r.finance.GetPromotionBillingInfo(ctx, contractID)
+	if err != nil {
+		return nil, fmt.Errorf("get promotion contract billing: %w", err)
 	}
-	if detail.QVIChargeLedgerRupiah, err = r.qviChargeLedger(ctx, item.AllocationAccountID); err != nil {
-		return nil, err
+	if billing != nil {
+		detail.Billing = &monitoringRepo.BillingInfo{
+			ID:          billing.ID,
+			Status:      billing.Status,
+			GrossAmount: billing.GrossAmount,
+			CreatedAt:   billing.CreatedAt,
+			UpdatedAt:   billing.UpdatedAt,
+		}
+	}
+	if detail.LateCaptureRefundRupiah, err = r.finance.GetPromotionLateCaptureRefund(ctx, contractID); err != nil {
+		return nil, fmt.Errorf("read promotion late capture refund: %w", err)
+	}
+	if detail.QVIChargeLedgerRupiah, err = r.finance.GetPromotionQVIChargeLedger(ctx, item.AllocationAccountID); err != nil {
+		return nil, fmt.Errorf("read promotion qvi ledger charge: %w", err)
 	}
 
 	return detail, nil
@@ -538,77 +588,4 @@ func (r *AdminMonitoringRepositoryImpl) listGeographies(
 		return nil, fmt.Errorf("iterate promotion contract geographies: %w", err)
 	}
 	return out, nil
-}
-
-func (r *AdminMonitoringRepositoryImpl) getBilling(
-	ctx context.Context,
-	contractID uuid.UUID,
-) (*monitoringRepo.BillingInfo, error) {
-	var item monitoringRepo.BillingInfo
-	err := r.pool.QueryRow(ctx, `
-		SELECT id, status::text, gross_amount, created_at, updated_at
-		FROM billing_transactions
-		WHERE type = 'promotion_contract_funding'
-		  AND target_id = $1
-		ORDER BY created_at DESC
-		LIMIT 1
-	`, contractID).Scan(&item.ID, &item.Status, &item.GrossAmount, &item.CreatedAt, &item.UpdatedAt)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("get promotion contract billing: %w", err)
-	}
-	return &item, nil
-}
-
-// lateCaptureRefund is separate from the finalization release split: it is a
-// gateway capture that arrived after the contract/payment became terminal and
-// therefore became a REFUND_PENDING liability without allocation.
-func (r *AdminMonitoringRepositoryImpl) lateCaptureRefund(
-	ctx context.Context,
-	contractID uuid.UUID,
-) (int64, error) {
-	var amount int64
-	err := r.pool.QueryRow(ctx, `
-		SELECT COALESCE(SUM(le.amount), 0)::bigint
-		FROM ledger_transactions lt
-		JOIN ledger_entries le ON le.transaction_id = lt.id
-		JOIN financial_accounts fa ON fa.id = le.account_id
-		WHERE lt.reference_type = 'promotion_late_capture_refund'
-		  AND lt.reference_id = $1
-		  AND le.entry_type = 'credit'
-		  AND fa.account_type = 'PROMOTION_REFUND_PENDING'
-	`, contractID).Scan(&amount)
-	if err != nil {
-		return 0, fmt.Errorf("read promotion late capture refund: %w", err)
-	}
-	return amount, nil
-}
-
-// qviChargeLedger reads the PROMOTION_ALLOCATION debit movement for
-// promotion_qi transactions on this contract's holder account.
-//
-// promotion_qi ledger reference_id is the Qualified Impression id, NOT the
-// contract id, so this uses the holder-scoped allocation account identity.
-// Zero-charge QVIs have no ledger transaction and therefore contribute nothing
-// here (they are still counted in QVI count/charge from the QVI table).
-func (r *AdminMonitoringRepositoryImpl) qviChargeLedger(
-	ctx context.Context,
-	allocationAccountID uuid.UUID,
-) (int64, error) {
-	var amount int64
-	err := r.pool.QueryRow(ctx, `
-		SELECT COALESCE(SUM(le.amount), 0)::bigint
-		FROM ledger_transactions lt
-		JOIN ledger_entries le ON le.transaction_id = lt.id
-		JOIN financial_accounts fa ON fa.id = le.account_id
-		WHERE lt.reference_type = 'promotion_qi'
-		  AND le.entry_type = 'debit'
-		  AND fa.id = $1
-	`, allocationAccountID).Scan(&amount)
-	if err != nil {
-		return 0, fmt.Errorf("read promotion qvi ledger charge: %w", err)
-	}
-	return amount, nil
 }

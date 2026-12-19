@@ -11,6 +11,8 @@ import (
 	financeapp "github.com/hishumi/backend/internal/finance/application"
 	configapp "github.com/hishumi/backend/internal/platform/config/application"
 	configrepo "github.com/hishumi/backend/internal/platform/config/infrastructure/repository"
+	"github.com/hishumi/backend/internal/platform/featureflag"
+	"github.com/hishumi/backend/internal/platform/geography"
 	"github.com/hishumi/backend/internal/pricing/promotion/contract/application"
 	"github.com/hishumi/backend/internal/pricing/promotion/contract/entity"
 	deliveryRepoImpl "github.com/hishumi/backend/internal/pricing/promotion/delivery/infrastructure/repository"
@@ -43,8 +45,10 @@ func newPreviewHarness(t *testing.T) *previewHarness {
 		db.NewFromPool(tdb.Pool()),
 		financeSvc,
 		cfgSvc,
+		featureflag.NewService(configrepo.NewPlatformConfigRepository()),
 		allowAllGate{},
 		deliveryRepoImpl.NewDeliveryRepository(db.NewFromPool(tdb.Pool())),
+		geography.NewRepository(tdb.Pool()),
 	)
 
 	return &previewHarness{

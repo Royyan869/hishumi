@@ -13,6 +13,8 @@ import (
 	ledgerepo "github.com/hishumi/backend/internal/finance/repository"
 	configapp "github.com/hishumi/backend/internal/platform/config/application"
 	configrepo "github.com/hishumi/backend/internal/platform/config/infrastructure/repository"
+	"github.com/hishumi/backend/internal/platform/featureflag"
+	"github.com/hishumi/backend/internal/platform/geography"
 	"github.com/hishumi/backend/internal/pricing/promotion/contract/application"
 	"github.com/hishumi/backend/internal/pricing/promotion/contract/entity"
 	deliveryRepoImpl "github.com/hishumi/backend/internal/pricing/promotion/delivery/infrastructure/repository"
@@ -31,6 +33,7 @@ type contractHarness struct {
 	finance *financeapp.FinanceService
 	svc     *application.PromotionContractService
 	config  *configapp.ConfigService
+	flags   featureflag.Evaluator
 }
 
 func newContractHarness(t *testing.T) *contractHarness {
@@ -45,14 +48,17 @@ func newContractHarness(t *testing.T) *contractHarness {
 
 	financeSvc := financeapp.NewFinanceService()
 	cfgSvc := configapp.NewConfigService(configrepo.NewPlatformConfigRepository())
+	flags := featureflag.NewService(configrepo.NewPlatformConfigRepository())
 	svc := application.NewPromotionContractService(
 		db.NewFromPool(tdb.Pool()),
 		financeSvc,
 		cfgSvc,
+		flags,
 		allowAllGate{},
 		deliveryRepoImpl.NewDeliveryRepository(db.NewFromPool(tdb.Pool())),
+		geography.NewRepository(tdb.Pool()),
 	)
-	return &contractHarness{tdb: tdb, finance: financeSvc, svc: svc, config: cfgSvc}
+	return &contractHarness{tdb: tdb, finance: financeSvc, svc: svc, config: cfgSvc, flags: flags}
 }
 
 func (h *contractHarness) seedConfig(t *testing.T, cpm, minDaily int64) {

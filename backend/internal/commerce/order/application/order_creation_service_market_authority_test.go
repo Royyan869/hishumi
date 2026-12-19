@@ -63,7 +63,8 @@ func TestValidateSaleSurfaceForCheckout_Guard6_AllowsSellerWithMarketAuthority(t
 	sellerID := uuid.New()
 	buyerID := uuid.New()
 	svc := &OrderCreationService{
-		roleChecker: checkoutFakeRoleChecker{hasCapability: true},
+		roleChecker:     checkoutFakeRoleChecker{hasCapability: true},
+		commerceGovRepo: &commerceRestrictionFakeRepo{restricted: false},
 	}
 	forSale := newPublicActiveForSaleForCheckout(sellerID)
 
@@ -76,9 +77,58 @@ func TestValidateSaleSurfaceForCheckout_Guard6_AllowsSellerWithMarketAuthority(t
 	assert.NoError(t, err)
 }
 
+func TestValidateSaleSurfaceForCheckout_MarketEntry_BlocksRestrictedSeller(t *testing.T) {
+	sellerID := uuid.New()
+	svc := &OrderCreationService{
+		roleChecker:     checkoutFakeRoleChecker{hasCapability: true},
+		commerceGovRepo: &commerceRestrictionFakeRepo{restricted: true},
+	}
+	err := svc.validateSaleSurfaceForCheckout(context.Background(), nil, ValidateSaleSurfaceForCheckoutInput{
+		SaleSurface:           newPublicActiveForSaleForCheckout(sellerID),
+		BuyerID:               uuid.New(),
+		Quantity:              1,
+		SellerAuthorityAction: seller.ActionMarketEntry,
+	})
+	require.ErrorIs(t, err, auth.ErrCommerceRestricted)
+}
+
+func TestValidateSaleSurfaceForCheckout_MarketEntry_RestrictionUnwiredFailsClosed(t *testing.T) {
+	sellerID := uuid.New()
+	svc := &OrderCreationService{
+		roleChecker: checkoutFakeRoleChecker{hasCapability: true},
+	}
+	err := svc.validateSaleSurfaceForCheckout(context.Background(), nil, ValidateSaleSurfaceForCheckoutInput{
+		SaleSurface:           newPublicActiveForSaleForCheckout(sellerID),
+		BuyerID:               uuid.New(),
+		Quantity:              1,
+		SellerAuthorityAction: seller.ActionMarketEntry,
+	})
+	require.Error(t, err)
+	require.NotErrorIs(t, err, auth.ErrCommerceRestricted)
+	assert.Contains(t, err.Error(), "commerce restriction authority not configured")
+}
+
+func TestValidateSaleSurfaceForCheckout_TransactionObligationIgnoresSellerRestriction(t *testing.T) {
+	sellerID := uuid.New()
+	svc := &OrderCreationService{
+		roleChecker:     checkoutFakeRoleChecker{hasCapability: false},
+		commerceGovRepo: &commerceRestrictionFakeRepo{restricted: true},
+	}
+	err := svc.validateSaleSurfaceForCheckout(context.Background(), nil, ValidateSaleSurfaceForCheckoutInput{
+		SaleSurface:           newPublicActiveForSaleForCheckout(sellerID),
+		BuyerID:               uuid.New(),
+		Quantity:              1,
+		SellerAuthorityAction: seller.ActionTransactionObligation,
+	})
+	require.NoError(t, err, "existing bid-win obligation stays completable despite seller restriction")
+}
+
 func TestValidateSaleSurfaceForCheckout_BlocksSellerSelfPurchase(t *testing.T) {
 	sellerID := uuid.New()
-	svc := &OrderCreationService{roleChecker: checkoutFakeRoleChecker{hasCapability: true}}
+	svc := &OrderCreationService{
+		roleChecker:     checkoutFakeRoleChecker{hasCapability: true},
+		commerceGovRepo: &commerceRestrictionFakeRepo{restricted: false},
+	}
 	err := svc.validateSaleSurfaceForCheckout(context.Background(), nil, ValidateSaleSurfaceForCheckoutInput{
 		SaleSurface: newPublicActiveForSaleForCheckout(sellerID),
 		BuyerID:     sellerID,

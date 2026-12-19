@@ -23,9 +23,10 @@ func TestAddressService_GeographyGate(t *testing.T) {
 	ctx := context.Background()
 
 	svc := &AddressService{
-		repo: addressRepo.NewAddressRepository(),
-		geo:  geography.NewValidator(),
-		log:  zap.NewNop(),
+		repo:   addressRepo.NewAddressRepository(),
+		geo:    geography.NewValidator(),
+		log:    zap.NewNop(),
+		outbox: &recordingAddressOutbox{},
 	}
 
 	userID := uuid.New()

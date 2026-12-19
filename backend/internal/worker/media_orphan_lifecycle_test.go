@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hishumi/backend/internal/platform/mediastaging"
 	"github.com/hishumi/backend/internal/platform/s3presign"
 	"github.com/hishumi/backend/pkg/db"
 	"go.uber.org/zap"
@@ -33,8 +34,8 @@ func stopMustReturn(t *testing.T, w *MediaOrphanReconciliationWorker) {
 }
 
 func TestMediaOrphanStopWhenDisabled(t *testing.T) {
-	// Empty presign config + nil db => Enabled() == false.
-	w := NewMediaOrphanReconciliationWorker(nil, s3presign.Config{}, zap.NewNop())
+	// Empty presign config + nil staging => Enabled() == false.
+	w := NewMediaOrphanReconciliationWorker(nil, MediaReferenceSources{}, s3presign.Config{}, zap.NewNop())
 	w.Start() // must be a no-op
 	if w.IsRunning() {
 		t.Fatal("disabled worker must not report running")
@@ -44,10 +45,11 @@ func TestMediaOrphanStopWhenDisabled(t *testing.T) {
 }
 
 func TestMediaOrphanStartStopRestart(t *testing.T) {
-	// Enabled (AccessKey set, non-nil db handle) but the 6h ticker never
+	// Enabled (AccessKey set, non-nil staging handle) but the 6h ticker never
 	// fires during the test, so no storage is touched.
 	w := NewMediaOrphanReconciliationWorker(
-		&db.DB{},
+		mediastaging.NewStore(&db.DB{}),
+		MediaReferenceSources{},
 		s3presign.Config{AccessKey: "test"},
 		zap.NewNop(),
 	)

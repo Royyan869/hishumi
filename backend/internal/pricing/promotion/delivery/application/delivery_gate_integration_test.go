@@ -10,6 +10,8 @@ import (
 	financeapp "github.com/hishumi/backend/internal/finance/application"
 	configapp "github.com/hishumi/backend/internal/platform/config/application"
 	configrepo "github.com/hishumi/backend/internal/platform/config/infrastructure/repository"
+	"github.com/hishumi/backend/internal/platform/featureflag"
+	"github.com/hishumi/backend/internal/platform/geography"
 	contractapp "github.com/hishumi/backend/internal/pricing/promotion/contract/application"
 	contractentity "github.com/hishumi/backend/internal/pricing/promotion/contract/entity"
 	contractRepoImpl "github.com/hishumi/backend/internal/pricing/promotion/contract/infrastructure/repository"
@@ -65,8 +67,10 @@ func TestCanonicalDeliveryGate_Disabled_IssueTicketFails(t *testing.T) {
 		db.NewFromPool(tdb.Pool()),
 		financeSvc,
 		cfgSvc,
+		featureflag.NewService(cfgRepo),
 		allowAllGate{},
 		deliveryRepo,
+		geography.NewRepository(tdb.Pool()),
 	)
 
 	deliverySvc := deliveryapp.NewDeliveryService(
@@ -74,7 +78,7 @@ func TestCanonicalDeliveryGate_Disabled_IssueTicketFails(t *testing.T) {
 		contractRepoImpl.NewContractRepository(),
 		deliveryRepo,
 		financeSvc,
-		cfgSvc,
+		featureflag.NewService(cfgRepo),
 		&stubEligibility{preflightOperable: true, txBoundaryOperable: true},
 	)
 
@@ -160,8 +164,10 @@ func TestCanonicalDeliveryGate_Disabled_QualifyTicketFails(t *testing.T) {
 		db.NewFromPool(tdb.Pool()),
 		financeSvc,
 		cfgSvc,
+		featureflag.NewService(cfgRepo),
 		allowAllGate{},
 		deliveryRepo,
+		geography.NewRepository(tdb.Pool()),
 	)
 
 	deliverySvc := deliveryapp.NewDeliveryService(
@@ -169,7 +175,7 @@ func TestCanonicalDeliveryGate_Disabled_QualifyTicketFails(t *testing.T) {
 		contractRepoImpl.NewContractRepository(),
 		deliveryRepo,
 		financeSvc,
-		cfgSvc,
+		featureflag.NewService(cfgRepo),
 		&stubEligibility{preflightOperable: true, txBoundaryOperable: true},
 	)
 
@@ -268,8 +274,10 @@ func TestCanonicalDeliveryGate_MissingConfig_QualifyTicketReturnsControlledError
 		db.NewFromPool(tdb.Pool()),
 		financeSvc,
 		cfgSvc,
+		featureflag.NewService(cfgRepo),
 		allowAllGate{},
 		deliveryRepo,
+		geography.NewRepository(tdb.Pool()),
 	)
 
 	deliverySvc := deliveryapp.NewDeliveryService(
@@ -277,7 +285,7 @@ func TestCanonicalDeliveryGate_MissingConfig_QualifyTicketReturnsControlledError
 		contractRepoImpl.NewContractRepository(),
 		deliveryRepo,
 		financeSvc,
-		cfgSvc,
+		featureflag.NewService(cfgRepo),
 		&stubEligibility{preflightOperable: true, txBoundaryOperable: true},
 	)
 

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/hishumi/backend/internal/identity/auth"
 	"github.com/hishumi/backend/internal/platform/response"
 	"github.com/stretchr/testify/require"
 )
@@ -58,4 +59,18 @@ func TestContractHandler_MarketAuthority_VS_GenericForbidden(t *testing.T) {
 	// Different codes
 	require.Equal(t, response.ErrCodeMarketAuthorityRequired, resp1.Error.Code)
 	require.Equal(t, response.ErrCodeForbidden, resp2.Error.Code)
+}
+
+func TestContractHandler_CommerceRestricted_ReturnsCanonical403(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	h := &ContractHandler{}
+	h.writeError(c, "create contract", auth.ErrCommerceRestricted)
+
+	require.Equal(t, http.StatusForbidden, w.Code)
+	var resp response.Response
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.NotNil(t, resp.Error)
+	require.Equal(t, "COMMERCE_RESTRICTED", resp.Error.Code)
 }

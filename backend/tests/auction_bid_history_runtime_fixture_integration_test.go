@@ -19,6 +19,7 @@ import (
 	auctionApp "github.com/hishumi/backend/internal/commerce/auction/application"
 	auctionHTTP "github.com/hishumi/backend/internal/commerce/auction/delivery/http"
 	auctionEntity "github.com/hishumi/backend/internal/commerce/auction/entity"
+	commercegovrepo "github.com/hishumi/backend/internal/commerce/governance/commercegov/infrastructure/repository"
 	"github.com/hishumi/backend/internal/identity/auth"
 	biddingApp "github.com/hishumi/backend/internal/interaction/bidding/application"
 	biddingHTTP "github.com/hishumi/backend/internal/interaction/bidding/delivery/http"
@@ -74,6 +75,8 @@ func TestAuctionBidHistorySameUserRuntimeFixture(t *testing.T) {
 	auctionService := auctionApp.NewAuctionService(
 		auth.NewAccountStatusCheckerDB(appDB), nil, nil, nil, nil, nil, nil, roleChecker, nil, zap.NewNop(),
 	)
+	// COMMERCE RESTRICTION: canonical authority, exactly as production wires it.
+	auctionService.SetCommerceGovRepository(commercegovrepo.NewRepository())
 	// BLOCK ENFORCEMENT: canonical authority, exactly as production wires it.
 	auctionService.SetBlockGuard(socialRepo.NewSocialRepository())
 	auctionHandler := auctionHTTP.NewAuctionHandler(auctionService, nil, nil, appDB, zap.NewNop(), nil)
@@ -94,7 +97,7 @@ func TestAuctionBidHistorySameUserRuntimeFixture(t *testing.T) {
 		context, _ := gin.CreateTestContext(response)
 		context.Request = request
 		context.Params = gin.Params{{Key: "id", Value: auctionID.String()}}
-		context.Set("userID", userID)
+		context.Set("user_id", userID)
 		handler(context)
 		return response
 	}

@@ -46,6 +46,9 @@ var knownProducedEvents = []string{
 	"auction.extended",
 	"auction.settlement_failed",
 
+	// Identity address lifecycle
+	"identity.address.changed",
+
 	// Fixed-price sale lifecycle
 	"for_sale.created",
 	"for_sale.updated",
@@ -206,6 +209,9 @@ var knownProducedEvents = []string{
 	"promotion.campaign.completed",
 	"promotion.campaign.auto_paused",
 	"promotion.qualified_impression.recorded",
+	"promotion.delivery.included",
+	"promotion.delivery.impression",
+	"promotion.delivery.click",
 
 	// External product review events
 
@@ -272,6 +278,9 @@ var knownConsumedEvents = []string{
 
 	// SetupAuctionSettlementFailedHandler (notification fanout)
 	"auction.settlement_failed",
+
+	// SetupIdentityAddressChangedHandler (Commerce listing origin projection)
+	"identity.address.changed",
 
 	// SetupWSEvictionHandler (sole user.banned consumer: session eviction)
 	"user.banned",
