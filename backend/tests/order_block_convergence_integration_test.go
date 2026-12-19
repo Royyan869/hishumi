@@ -446,18 +446,65 @@ func (f *blockAuctionFixture) auctionInput(buyerID uuid.UUID, price int64, settl
 	// Detail; first payment binds it). Buy-now binds the buyer-chosen method.
 	var methodCode *string
 	snapshot := blockAuctionSnapshot(uuid.New(), price, 15_000)
+	snapshot.AuctionID = &f.auctionID
 	if settlement == orderentity.AuctionSettlementBuyNow {
 		code := "bank_transfer"
 		methodCode = &code
 		snapshot.PaymentMethod = orderApp.PaymentMethodClassForCode(code)
 	}
+
+	// Facts come from the persisted Auction row/bid exactly as the Auction
+	// domain's checkout command would return them.
+	var sellerID, productID uuid.UUID
+	var currentBid, buyNow *int64
+	var shippingResolvedAt *time.Time
+	require.NoError(f.t, f.tdb.Pool().QueryRow(f.ctx, `
+		SELECT seller_id, product_id, current_bid, buy_now_price, shipping_resolved_at
+		FROM auctions WHERE id = $1
+	`, f.auctionID).Scan(&sellerID, &productID, &currentBid, &buyNow, &shippingResolvedAt))
+	effectivePrice := price
+	if settlement == orderentity.AuctionSettlementBuyNow && buyNow != nil {
+		effectivePrice = *buyNow
+	} else if settlement == orderentity.AuctionSettlementBidWin && currentBid != nil {
+		effectivePrice = *currentBid
+	}
+	var proofPresent bool
+	var latestRecordedAt *time.Time
+	var bidCount int
+	require.NoError(f.t, f.tdb.Pool().QueryRow(f.ctx,
+		`SELECT COUNT(*) FROM auction_bids WHERE auction_id=$1 AND bidder_id=$2`,
+		f.auctionID, buyerID).Scan(&bidCount))
+	if bidCount > 0 {
+		proofPresent = true
+		require.NoError(f.t, f.tdb.Pool().QueryRow(f.ctx, `
+			SELECT recorded_at FROM auction_bids
+			WHERE auction_id = $1 AND bidder_id = $2
+			ORDER BY created_at DESC, id DESC LIMIT 1
+		`, f.auctionID, buyerID).Scan(&latestRecordedAt))
+	}
+	resolvedAt := shippingResolvedAt
+	if resolvedAt == nil {
+		now := time.Now()
+		resolvedAt = &now
+	}
 	return orderApp.CreateFromAuctionInput{
-		AuctionID:         f.auctionID,
-		ProductID:         f.productID,
-		BuyerID:           buyerID,
-		AddressID:         f.buyerAddressID,
-		ShippingSetupID:   f.optionID,
-		PricingSnapshot:   snapshot,
+		AuctionID:       f.auctionID,
+		ProductID:       f.productID,
+		BuyerID:         buyerID,
+		AddressID:       f.buyerAddressID,
+		ShippingSetupID: f.optionID,
+		PricingSnapshot: snapshot,
+		AuctionFacts: &orderApp.AuctionCheckoutFacts{
+			AuctionID:              f.auctionID,
+			ProductID:              productID,
+			BuyerID:                buyerID,
+			SellerID:               sellerID,
+			SettlementType:         settlement,
+			EffectivePrice:         effectivePrice,
+			ShippingResolvedAt:     resolvedAt,
+			WinningBidRecordedAt:   latestRecordedAt,
+			WinningBidProofPresent: proofPresent,
+		},
 		RecipientName:     orderRecipientName(),
 		RecipientPhone:    orderRecipientPhone(),
 		PaymentMethodCode: methodCode,

@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
-	"github.com/hishumi/backend/internal/pricing/promotion/cutover"
 	deliveryentity "github.com/hishumi/backend/internal/pricing/promotion/delivery/entity"
 	deliveryRepo "github.com/hishumi/backend/internal/pricing/promotion/delivery/repository"
 	"github.com/hishumi/backend/pkg/db"
@@ -95,10 +94,6 @@ func (s *DeliveryMeasurementService) RecordIncluded(ctx context.Context, inclusi
 		return issued, nil
 	}
 	err := s.db.WithTx(ctx, func(tx db.Tx) error {
-		// Cutover freeze: first lock in the transaction.
-		if err := cutover.AssertWritable(ctx, tx); err != nil {
-			return err
-		}
 		now, err := s.repo.GetDBTime(ctx, tx)
 		if err != nil {
 			return fmt.Errorf("read delivery measurement time authority: %w", err)
@@ -146,10 +141,6 @@ func (s *DeliveryMeasurementService) RecordIncluded(ctx context.Context, inclusi
 func (s *DeliveryMeasurementService) AcknowledgeImpression(ctx context.Context, viewerID uuid.UUID, exposureID uuid.UUID, contractID uuid.UUID) (bool, error) {
 	var acknowledged bool
 	err := s.db.WithTx(ctx, func(tx db.Tx) error {
-		// Cutover freeze: first lock in the transaction.
-		if err := cutover.AssertWritable(ctx, tx); err != nil {
-			return err
-		}
 		issued, err := s.repo.GetDeliveryEventByExposure(ctx, tx, exposureID)
 		if err != nil {
 			if errors.Is(err, deliveryRepo.ErrDeliveryEventNotFound) {
@@ -219,10 +210,6 @@ func (s *DeliveryMeasurementService) AcknowledgeImpression(ctx context.Context, 
 func (s *DeliveryMeasurementService) AcknowledgeClick(ctx context.Context, viewerID uuid.UUID, exposureID uuid.UUID) (bool, error) {
 	var acknowledged bool
 	err := s.db.WithTx(ctx, func(tx db.Tx) error {
-		// Cutover freeze: first lock in the transaction.
-		if err := cutover.AssertWritable(ctx, tx); err != nil {
-			return err
-		}
 		issued, err := s.repo.GetDeliveryEventByExposure(ctx, tx, exposureID)
 		if err != nil {
 			if errors.Is(err, deliveryRepo.ErrDeliveryEventNotFound) {

@@ -4,10 +4,10 @@ package http
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	orderApp "github.com/hishumi/backend/internal/commerce/order/application"
+	checkoutApp "github.com/hishumi/backend/internal/commerce/order/checkout"
 	paymentmethodentity "github.com/hishumi/backend/internal/commerce/paymentmethod/entity"
 	paymentmethodrepo "github.com/hishumi/backend/internal/commerce/paymentmethod/infrastructure/repository"
 	pricingtokenentity "github.com/hishumi/backend/internal/pricing/token/entity"
@@ -68,19 +68,18 @@ func TestApplySelectedPaymentMethod_RejectsFeeChangeAfterDisclosure(t *testing.T
 		return err
 	}))
 
-	h := &OrderHandler{paymentMethodRepo: repo}
 	token := &pricingtokenentity.PricingToken{EscrowAmount: money.New(110_000)}
 	snapshot := &orderApp.PricingSnapshot{}
 	err := tdb.WithTx(ctx, func(tx db.Tx) error {
-		return h.applySelectedPaymentMethod(ctx, tx, "bank_transfer", quotedVersion, token, snapshot)
+		return checkoutApp.ResolvePaymentMethodForToken(ctx, tx, repo, "bank_transfer", quotedVersion, token, snapshot)
 	})
-	require.ErrorIs(t, err, errPaymentMethodQuoteChanged)
+	require.ErrorIs(t, err, checkoutApp.ErrPaymentMethodQuoteChanged)
 
 	// The same order can proceed only after re-disclosing the new version.
 	current := loadQuoteBindingMethod(t, ctx, tdb, repo)
 	snapshot = &orderApp.PricingSnapshot{}
 	err = tdb.WithTx(ctx, func(tx db.Tx) error {
-		return h.applySelectedPaymentMethod(ctx, tx, "bank_transfer", current.ConfigVersion(), token, snapshot)
+		return checkoutApp.ResolvePaymentMethodForToken(ctx, tx, repo, "bank_transfer", current.ConfigVersion(), token, snapshot)
 	})
 	require.NoError(t, err)
 	require.Equal(t, int64(9_999), snapshot.ServiceFeeAmount.Int64())
@@ -94,10 +93,9 @@ func TestApplySelectedPaymentMethod_RequiresQuoteVersion(t *testing.T) {
 	seedQuoteBindingMethod(t, tdb)
 
 	repo := paymentmethodrepo.NewPaymentMethodRepository()
-	h := &OrderHandler{paymentMethodRepo: repo}
 	token := &pricingtokenentity.PricingToken{EscrowAmount: money.New(110_000)}
 	err := tdb.WithTx(ctx, func(tx db.Tx) error {
-		return h.applySelectedPaymentMethod(ctx, tx, "bank_transfer", "", token, &orderApp.PricingSnapshot{})
+		return checkoutApp.ResolvePaymentMethodForToken(ctx, tx, repo, "bank_transfer", "", token, &orderApp.PricingSnapshot{})
 	})
-	require.True(t, errors.Is(err, errPaymentMethodQuoteVersionRequired))
+	require.ErrorIs(t, err, checkoutApp.ErrPaymentMethodQuoteVersionRequired)
 }

@@ -45,6 +45,7 @@ import (
 	addressRepoImpl "github.com/hishumi/backend/internal/identity/address/infrastructure/repository"
 	addressrepo "github.com/hishumi/backend/internal/identity/address/repository"
 	platformconfigApp "github.com/hishumi/backend/internal/platform/config/application"
+	outboxRepo "github.com/hishumi/backend/internal/platform/outbox/infrastructure/repository"
 	discountApp "github.com/hishumi/backend/internal/pricing/discount/application"
 	discountentity "github.com/hishumi/backend/internal/pricing/discount/entity"
 	pricingtokenentity "github.com/hishumi/backend/internal/pricing/token/entity"
@@ -99,6 +100,10 @@ type PricingTokenService struct {
 	negotiationRepo negotiationrepo.Repository
 	// Shipping quote dependency (added for manual shipping quotes)
 	shippingQuoteRepo shippingquoteRepo.ShippingQuoteRepository
+	// Checkout integration: local transaction boundary + transactional outbox.
+	// Domain commands below open their own local transaction through these.
+	transactor db.Transactor
+	outboxRepo *outboxRepo.OutboxRepository
 }
 
 // NewPricingTokenService creates a new PricingTokenService.
@@ -117,6 +122,20 @@ func NewPricingTokenService(
 		discountService:   discountApp.NewDiscountService(),
 		negotiationRepo:   negotiationRepoImpl.NewNegotiationRepository(),
 		shippingQuoteRepo: shippingquoteRepoImpl.NewShippingQuoteRepository(),
+		outboxRepo:        outboxRepo.NewOutboxRepository(nil),
+	}
+}
+
+// SetTransactor wires the Pricing/Promotion local transaction runner used by
+// cross-domain checkout commands. Commands fail closed while unwired.
+func (s *PricingTokenService) SetTransactor(tx db.Transactor) {
+	s.transactor = tx
+}
+
+// SetOutboxRepository wires the canonical transactional outbox repository.
+func (s *PricingTokenService) SetOutboxRepository(repo *outboxRepo.OutboxRepository) {
+	if repo != nil {
+		s.outboxRepo = repo
 	}
 }
 
@@ -612,46 +631,6 @@ func (s *PricingTokenService) ValidateForOrderLocked(
 	}
 
 	return pricingToken, nil
-}
-
-// FinalizeOrderConsumption marks a previously validated token as used and links it to the real order.
-//
-// This MUST be called in the same transaction as ValidateForOrder and order creation.
-// If the transaction rolls back, both the order row and token usage rollback together.
-func (s *PricingTokenService) FinalizeOrderConsumption(
-	ctx context.Context,
-	tx db.Tx,
-	pricingToken *pricingtokenentity.PricingToken,
-	orderID uuid.UUID,
-) error {
-	// ============================================================
-	// ATOMIC DISCOUNT USAGE RECORDING (STEP 6)
-	// ============================================================
-	// Record discount usage atomically with token consumption.
-	// This ensures discount cannot be used twice in concurrent requests.
-	//
-	// If pricingToken.DiscountID is set, the discount is validated
-	// and its usage is recorded in the same transaction as token marking.
-	// This prevents race conditions where discount could be used multiple times.
-	// ============================================================
-	if pricingToken.DiscountID != nil {
-		if err := s.discountService.RecordUsage(
-			ctx,
-			tx,
-			*pricingToken.DiscountID,
-			pricingToken.UserID,
-			orderID,
-		); err != nil {
-			return fmt.Errorf("failed to record discount usage: %w", err)
-		}
-	}
-
-	// Mark token as used
-	if err := s.tokenRepo.MarkAsUsedTx(ctx, tx, pricingToken.ID, orderID); err != nil {
-		return fmt.Errorf("failed to mark token as used: %w", err)
-	}
-
-	return nil
 }
 
 // GetSnapshot retrieves a pricing token's snapshot without consuming it.

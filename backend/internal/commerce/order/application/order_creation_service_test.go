@@ -60,7 +60,6 @@ import (
 	orderentity "github.com/hishumi/backend/internal/commerce/order/entity"
 	orderrepository "github.com/hishumi/backend/internal/commerce/order/repository"
 	productentity "github.com/hishumi/backend/internal/commerce/product/entity"
-	pricingtokenentity "github.com/hishumi/backend/internal/pricing/token/entity"
 
 	shippingApp "github.com/hishumi/backend/internal/commerce/shipping/application"
 	shippingentity "github.com/hishumi/backend/internal/commerce/shipping/entity"
@@ -358,24 +357,22 @@ func newHappyPathFixtures(_ *testing.T) (*OrderCreationService, CreateFromSaleSu
 	realOutboxRepo := outboxrepo.NewOutboxRepository(nil)
 
 	svc := &OrderCreationService{
-		repo:                  orderRepo,
-		forSaleRepo:           &happyPathForSaleRepo{forSale: forSale},
-		productRepo:           &happyPathProductRepo{product: auctionProduct},
-		productShippingRepo:   productShippingRepo,
-		shippingService:       realShippingService,
-		addressService:        happyPathAddressResolver{address: buyerAddress},
-		addressRepo:           &happyPathAddressRepo{sellerOrigin: sellerOrigin},
-		sellerStore:           happyPathSellerStoreResolver{storeName: "Toko Koi Blitar"},
-		profileContact:        happyPathProfileContactResolver{sellerUsername: "selleruser", sellerPhone: "081234567890"},
-		accountStatusChecker:  happyPathAccountStatusChecker{},
-		roleChecker:           checkoutFakeRoleChecker{hasCapability: true},
-		commerceGovRepo:       &commerceRestrictionFakeRepo{restricted: false},
-		actorResolver:         happyPathActorResolver{},
-		auctionObligationRepo: auctionRepo,
-		winningBidLookup:      &happyPathWinningBidLookup{},
-		outboxRepo:            realOutboxRepo,
-		commentRepo:           happyPathCommentRepo{},
-		blockGuard:            allowBlockAuthorityStub{},
+		repo:                 orderRepo,
+		forSaleRepo:          &happyPathForSaleRepo{forSale: forSale},
+		productRepo:          &happyPathProductRepo{product: auctionProduct},
+		productShippingRepo:  productShippingRepo,
+		shippingService:      realShippingService,
+		addressService:       happyPathAddressResolver{address: buyerAddress},
+		addressRepo:          &happyPathAddressRepo{sellerOrigin: sellerOrigin},
+		sellerStore:          happyPathSellerStoreResolver{storeName: "Toko Koi Blitar"},
+		profileContact:       happyPathProfileContactResolver{sellerUsername: "selleruser", sellerPhone: "081234567890"},
+		accountStatusChecker: happyPathAccountStatusChecker{},
+		roleChecker:          checkoutFakeRoleChecker{hasCapability: true},
+		commerceGovRepo:      &commerceRestrictionFakeRepo{restricted: false},
+		actorResolver:        happyPathActorResolver{},
+		outboxRepo:           realOutboxRepo,
+		commentRepo:          happyPathCommentRepo{},
+		blockGuard:           allowBlockAuthorityStub{},
 		// auditService, auctionRepo, negotiationRepo, shippingQuoteAuthority,
 		// discountService, configService,
 		// ownership: left nil. CreateFromSaleSurface's happy path either
@@ -397,35 +394,9 @@ func newHappyPathFixtures(_ *testing.T) (*OrderCreationService, CreateFromSaleSu
 		ShippingSetupName:       "JNE Reguler",
 		TokenID:                 uuid.New(),
 		PaymentMethod:           PaymentMethodVA,
-	}
-	svc.pricingTokenLookup = &happyPathPricingTokenRepo{token: &pricingtokenentity.PricingToken{
-		ID:                      uuid.New(),
-		Token:                   snapshot.TokenID,
-		UserID:                  buyerID,
-		ProductID:               productID,
-		SourceType:              "auction",
-		SourceID:                auction.ID,
 		AuctionID:               &auction.ID,
-		Quantity:                1,
-		UnitPrice:               snapshot.UnitPrice,
-		Subtotal:                snapshot.Subtotal,
-		ShippingTotal:           snapshot.ShippingTotal,
-		CommissionPercent:       snapshot.CommissionPercent,
-		CommissionAmount:        snapshot.CommissionAmount,
-		EscrowAmount:            snapshot.EscrowAmount,
-		ServiceFeeAmount:        snapshot.ServiceFeeAmount,
-		TotalPayableAmount:      snapshot.TotalPayableAmount,
-		DiscountAmount:          snapshot.DiscountAmount,
-		DiscountedProductAmount: snapshot.DiscountedProductAmount,
-		ShippingSetupID:         shippingSetupID,
-		ShippingSetupName:       snapshot.ShippingSetupName,
-		ShippingTransportType:   snapshot.ShippingTransportType,
-		AddressID:               buyerAddressID,
-		AddressSnapshot:         []byte("{}"),
-		ShippingQuoteID:         snapshot.ShippingQuoteID,
-		ChatID:                  snapshot.ChatID,
-		ExpiresAt:               time.Now().Add(time.Hour),
-	}}
+	}
+	registerHappyPathAuction(svc, auctionRepo)
 
 	methodCode := "bank_transfer"
 	recipientName := "Budi Penerima"

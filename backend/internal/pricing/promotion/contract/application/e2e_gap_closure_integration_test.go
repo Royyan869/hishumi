@@ -178,7 +178,7 @@ func TestE2E_PreparedCannotDeliver(t *testing.T) {
 	require.NoError(t, err)
 	_, err = h.deliver.IssueTicket(ctx, deliveryApp.IssueTicketInput{
 		ContractID: extPrepared.ID,
-		TargetType: promoentity.TargetTypeExternalCreative,
+		TargetType: promoentity.TargetTypeExternalAd,
 		TargetID:   creative.ID,
 		ViewerID:   h.newViewer(t),
 		Surface:    deliveryApp.SurfaceFeed,
@@ -210,7 +210,7 @@ func TestE2E_FinalizedCannotDeliver(t *testing.T) {
 	active, err := h.createApprovedContract(t, application.CreatePromotionInput{
 		SellerID: seller, Kind: entity.KindInternal, BudgetRupiah: 100_000,
 		DurationDays: 3, Nationwide: true,
-		Targets:      []application.PromotionTargetInput{{TargetType: "for_sale", TargetID: target}},
+		Targets:        []application.PromotionTargetInput{{TargetType: "for_sale", TargetID: target}},
 		IdempotencyKey: uuid.New().String(),
 	})
 	require.NoError(t, err)

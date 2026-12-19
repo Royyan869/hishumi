@@ -2,7 +2,7 @@ package mediaupload
 
 // Attachment-integrity contract for the fixed-key upload path.
 //
-// The attached external product media checker is REQUIRED in production:
+// The attached creative media checker is REQUIRED in production:
 //   - Validate rejects a handler without it (serverboot fails startup).
 //   - RequestUploadURL fails closed (503, no presigned URL) when it is
 //     missing, instead of treating the key as unattached.
@@ -73,7 +73,7 @@ func TestAttachmentIntegrity_ValidateRejectsMissingChecker(t *testing.T) {
 // Correct production wiring (checker installed) validates.
 func TestAttachmentIntegrity_ValidateAcceptsWiredChecker(t *testing.T) {
 	h := newBareHandlerForContract()
-	h.SetAttachedExternalProductMediaKeyChecker(func(context.Context, string) (bool, error) {
+	h.SetAttachedCreativeMediaKeyChecker(func(context.Context, string) (bool, error) {
 		return false, nil
 	})
 	require.NoError(t, h.Validate(), "Validate must accept a handler with the checker")
@@ -95,7 +95,7 @@ func TestAttachmentIntegrity_FixedKeyMissingCheckerFailsClosed(t *testing.T) {
 func TestAttachmentIntegrity_CheckerErrorFailsClosed(t *testing.T) {
 	userID := uuid.New()
 	h := newBareHandlerForContract()
-	h.SetAttachedExternalProductMediaKeyChecker(func(context.Context, string) (bool, error) {
+	h.SetAttachedCreativeMediaKeyChecker(func(context.Context, string) (bool, error) {
 		return false, context.DeadlineExceeded
 	})
 	code, _, resp := postFixedKeyForContract(t, h, userID, "images/commerce/1712345678901_"+userID.String()+".jpg")
@@ -108,7 +108,7 @@ func TestAttachmentIntegrity_CheckerErrorFailsClosed(t *testing.T) {
 func TestAttachmentIntegrity_AttachedKeyRejected(t *testing.T) {
 	userID := uuid.New()
 	h := newBareHandlerForContract()
-	h.SetAttachedExternalProductMediaKeyChecker(func(context.Context, string) (bool, error) {
+	h.SetAttachedCreativeMediaKeyChecker(func(context.Context, string) (bool, error) {
 		return true, nil
 	})
 	code, data, resp := postFixedKeyForContract(t, h, userID, "images/commerce/1712345678901_"+userID.String()+".jpg")
@@ -122,7 +122,7 @@ func TestAttachmentIntegrity_AttachedKeyRejected(t *testing.T) {
 func TestAttachmentIntegrity_UnattachedKeyProceeds(t *testing.T) {
 	userID := uuid.New()
 	h := newBareHandlerForContract()
-	h.SetAttachedExternalProductMediaKeyChecker(func(context.Context, string) (bool, error) {
+	h.SetAttachedCreativeMediaKeyChecker(func(context.Context, string) (bool, error) {
 		return false, nil
 	})
 	storageKey := "images/commerce/1712345678901_" + userID.String() + ".jpg"

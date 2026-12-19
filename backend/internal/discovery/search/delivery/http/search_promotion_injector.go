@@ -136,7 +136,7 @@ func (inj *SearchPromotionInjector) hydrateSearchPromotedCandidates(
 	ctx context.Context,
 	candidates []contractApp.DeliveryCandidate,
 ) ([]searchHydratedPromotion, error) {
-	var forSaleIDs, auctionIDs, externalProductIDs []uuid.UUID
+	var forSaleIDs, auctionIDs, externalAdIDs []uuid.UUID
 	var sellerIDs []uuid.UUID
 	for i := range candidates {
 		c := &candidates[i]
@@ -151,8 +151,8 @@ func (inj *SearchPromotionInjector) hydrateSearchPromotedCandidates(
 		case promoentity.TargetTypeAuction:
 			auctionIDs = append(auctionIDs, c.TargetID)
 			sellerIDs = append(sellerIDs, c.SellerID)
-		case promoentity.TargetTypeExternalCreative:
-			externalProductIDs = append(externalProductIDs, c.TargetID)
+		case promoentity.TargetTypeExternalAd:
+			externalAdIDs = append(externalAdIDs, c.TargetID)
 			sellerIDs = append(sellerIDs, c.SellerID)
 		}
 	}
@@ -172,13 +172,13 @@ func (inj *SearchPromotionInjector) hydrateSearchPromotedCandidates(
 		}
 		auctionCards = cards
 	}
-	externalProductCards := make(map[uuid.UUID]*searchExternalProductCard)
-	if len(externalProductIDs) > 0 {
-		cards, err := inj.fetchSearchExternalProductCards(ctx, externalProductIDs)
+	externalAdCards := make(map[uuid.UUID]*searchExternalAdCard)
+	if len(externalAdIDs) > 0 {
+		cards, err := inj.fetchSearchExternalAdCards(ctx, externalAdIDs)
 		if err != nil {
 			return nil, err
 		}
-		externalProductCards = cards
+		externalAdCards = cards
 	}
 	sellerInfos := make(map[uuid.UUID]*searchSellerInfo)
 	if len(sellerIDs) > 0 {
@@ -228,8 +228,8 @@ func (inj *SearchPromotionInjector) hydrateSearchPromotedCandidates(
 					c, card, sellerUsername, sellerFarmName, sellerLifecycle,
 				),
 			})
-		case promoentity.TargetTypeExternalCreative:
-			card, ok := externalProductCards[c.TargetID]
+		case promoentity.TargetTypeExternalAd:
+			card, ok := externalAdCards[c.TargetID]
 			if !ok {
 				continue
 			}
@@ -266,7 +266,7 @@ type searchAuctionCard struct {
 	ImageURL    string
 }
 
-type searchExternalProductCard struct {
+type searchExternalAdCard struct {
 	ID           uuid.UUID
 	OwnerUserID  uuid.UUID
 	Title        string
@@ -353,12 +353,12 @@ func (inj *SearchPromotionInjector) fetchSearchAuctionCards(
 	return result, nil
 }
 
-func (inj *SearchPromotionInjector) fetchSearchExternalProductCards(
+func (inj *SearchPromotionInjector) fetchSearchExternalAdCards(
 	ctx context.Context,
 	ids []uuid.UUID,
-) (map[uuid.UUID]*searchExternalProductCard, error) {
+) (map[uuid.UUID]*searchExternalAdCard, error) {
 	if inj == nil || inj.db == nil {
-		return map[uuid.UUID]*searchExternalProductCard{}, nil
+		return map[uuid.UUID]*searchExternalAdCard{}, nil
 	}
 	query := `
 		SELECT cc.id, c.seller_id, cc.object_name, cc.description,
@@ -383,9 +383,9 @@ func (inj *SearchPromotionInjector) fetchSearchExternalProductCards(
 		return nil, err
 	}
 	defer rows.Close()
-	result := make(map[uuid.UUID]*searchExternalProductCard)
+	result := make(map[uuid.UUID]*searchExternalAdCard)
 	for rows.Next() {
-		var card searchExternalProductCard
+		var card searchExternalAdCard
 		var mediaURL, mediaType, thumbnailURL *string
 		if err := rows.Scan(
 			&card.ID, &card.OwnerUserID, &card.Title, &card.Description,
@@ -527,7 +527,7 @@ func searchBuildAuctionResponseCanonical(
 
 func searchBuildExternalResponseCanonical(
 	c *contractApp.DeliveryCandidate,
-	card *searchExternalProductCard,
+	card *searchExternalAdCard,
 	sellerUsername, sellerFarmName, sellerLifecycle string,
 ) map[string]interface{} {
 	cid := c.ContractID
@@ -538,7 +538,7 @@ func searchBuildExternalResponseCanonical(
 	resp := map[string]interface{}{
 		"type":        "promoted_external",
 		"contract_id": cid.String(),
-		"target_type": "external_creative",
+		"target_type": "external_ad",
 		"target_id":   c.TargetID.String(),
 		"promoted":    true,
 	}

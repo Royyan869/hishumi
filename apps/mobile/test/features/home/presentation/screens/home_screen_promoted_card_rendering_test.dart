@@ -158,7 +158,7 @@ Map<String, dynamic> _promotedExternalItem({
     'type': 'promoted_external',
     'contract_id': instanceId,
     // Canonical wire vocabulary for External campaigns.
-    'target_type': 'external_creative',
+    'target_type': 'external_ad',
     'title': title,
     'external_url': externalUrl,
     'external_media_url': externalMediaUrl,
@@ -1041,7 +1041,7 @@ void main() {
                 'type': 'promoted_external',
                 'contract_id': 'pi-no-media',
                 // Canonical wire vocabulary for External campaigns.
-                'target_type': 'external_creative',
+                'target_type': 'external_ad',
                 'title': 'No Media External',
                 'external_url': 'https://example.com/no-media',
                 // No external_media_url

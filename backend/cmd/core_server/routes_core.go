@@ -10,6 +10,7 @@ import (
 	"github.com/hishumi/backend/internal/config"
 	"github.com/hishumi/backend/internal/identity/auth/application"
 	"github.com/hishumi/backend/internal/middleware"
+	"github.com/hishumi/backend/internal/platform/capability"
 	"github.com/hishumi/backend/internal/platform/logger"
 	"github.com/hishumi/backend/internal/platform/response"
 	"github.com/hishumi/backend/internal/serverboot"
@@ -684,14 +685,14 @@ func SetupRoutes(
 		}
 
 		// Bank account domain routes (CORE)
-		// PAYOUT-PREP DOCTRINE: bank account management is a payout-prep surface.
-		// Expired sellers must be able to manage bank accounts to receive payouts
-		// for past sales. Gate: RequireSellerIdentityMiddleware (seller identity only).
-		// Service-layer guards handle withdrawal eligibility separately.
+		// Bank account management is a payout-prep surface. Owner decision
+		// (OQ-P1A-01 RESOLVED): adding/editing bank accounts does NOT require
+		// an active seller subscription. The route retains active-account
+		// authentication plus resource ownership, bank validation, and the
+		// applicable security/financial controls at the service layer.
 		// Actor ID is always sourced from auth context, never from request body.
 		bankAccountRoutes := v1.Group("/bank-accounts")
 		bankAccountRoutes.Use(middleware.RequireActiveAccount(db.Pgx()))
-		bankAccountRoutes.Use(middleware.RequireSellerIdentityMiddleware(deps.RoleChecker))
 		{
 			bankAccountRoutes.POST("", deps.BankAccountHandler.CreateBankAccount)
 			bankAccountRoutes.GET("", deps.BankAccountHandler.ListBankAccounts)
@@ -731,14 +732,12 @@ func SetupRoutes(
 		}
 
 		// Withdraw domain routes (CORE)
-		// PAYOUT AUTHORITY DOCTRINE: Payout authority is independent of selling
-		// authority. RequireSellerMiddleware (subscription gate) is intentionally
-		// NOT applied here. A seller with an expired subscription still owns their
-		// earned balance and may withdraw it. The service-layer GUARD 0–5 enforce
-		// the correct payout gates: account active, verification approved,
-		// ledger-balance ceiling, no in-flight withdrawal, reviewed bank account,
-		// plus seller identity (canonical IsSeller, active or expired).
-		// See: CORE_SELLABILITY_AUTHORITY_RUNTIME_AUDIT P1 finding.
+		// PAYOUT AUTHORITY DOCTRINE: Payout authority is independent of seller
+		// subscription authority. Owner decision (OQ-P1A-01 RESOLVED): adding
+		// or editing bank accounts and requesting withdrawals do NOT require an
+		// active seller subscription (nor a seller-subscription identity row).
+		// Authenticated, active-account, KYC-approved, ledger-balance,
+		// single-in-flight, and reviewed-bank-account guards still apply.
 		withdrawRoutes := v1.Group("/withdraw")
 		{
 			// Request a withdrawal — PHASE 2D / TASK 43 canonical path.
@@ -914,7 +913,7 @@ func SetupRoutes(
 					deps.GovernanceAdminHandler.GetEnforcement)
 			}
 
-			// PURGED: PROMOTION EXTERNAL PRODUCT REVIEW — External Product is
+			// PURGED: PROMOTION EXTERNAL REVIEW — External Advertisement is
 			// no longer a review authority. Campaign review (promotion.contract.review)
 			// is the single authority; the old product tables are read-only archive.
 
@@ -1032,10 +1031,13 @@ func SetupRoutes(
 			// the group already requires admin authority, and each work-item
 			// detail route keeps its own domain capability.
 			adminRoutes.GET("/notifications",
+				middleware.RequireCapability("governance.dashboard.view"),
 				deps.NotificationHandler.GetAdminNotifications) // Scoped admin_work inbox page
 			adminRoutes.GET("/notifications/unread-count",
+				middleware.RequireCapability("governance.dashboard.view"),
 				deps.NotificationHandler.GetAdminUnreadCount) // Scoped admin_work unread count
 			adminRoutes.POST("/notifications/read-all",
+				middleware.RequireCapability("governance.dashboard.view"),
 				deps.NotificationHandler.MarkAllAdminAsRead) // Mark scoped admin_work rows read
 
 			// ===== STEP 7F: OUTBOX DEAD-LETTER REPLAY =====
@@ -1240,8 +1242,10 @@ func SetupRoutes(
 
 			// Payout pilot whitelist audit history (read-only, append-only log)
 			// GET /api/v1/admin/payouts/whitelist/audit?seller_id=<uuid>&limit=50&cursor=<opaque>
+			// Read-only payout whitelist audit access uses its own capability,
+			// deliberately separate from finance.withdraw.read.
 			adminRoutes.GET("/payouts/whitelist/audit",
-				middleware.RequireCapability("finance.withdraw.read"),
+				middleware.RequireCapability(string(capability.CapFinancePayoutWhitelistAuditRead)),
 				deps.AdminPayoutHandler.ListWhitelistAudit)
 
 			// Dev-only: mock webhook test + signature generator for sandbox payout completion proof.
@@ -1689,7 +1693,7 @@ func SetupRoutes(
 				middleware.RequireActiveAccount(db.Pgx()),
 				deps.PromotionMeasurementHandler.AcknowledgeClick)
 
-			// PURGED: External Product user APIs — campaign submission owns the
+			// PURGED: External Advertisement user APIs — campaign submission owns the
 			// External creative; there is no separate product registration,
 			// picker, media attach, submit, or review flow.
 

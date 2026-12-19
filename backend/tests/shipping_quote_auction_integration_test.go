@@ -16,6 +16,7 @@ import (
 	auctionRepoImpl "github.com/hishumi/backend/internal/commerce/auction/infrastructure/repository"
 	forsaleRepo "github.com/hishumi/backend/internal/commerce/forsale/infrastructure/repository"
 	orderApp "github.com/hishumi/backend/internal/commerce/order/application"
+	orderEntity "github.com/hishumi/backend/internal/commerce/order/entity"
 	orderRepo "github.com/hishumi/backend/internal/commerce/order/infrastructure/repository"
 	productEntity "github.com/hishumi/backend/internal/commerce/product/entity"
 	productInfraRepo "github.com/hishumi/backend/internal/commerce/product/infrastructure/repository"
@@ -30,6 +31,7 @@ import (
 	platformconfigApp "github.com/hishumi/backend/internal/platform/config/application"
 	platformconfigRepo "github.com/hishumi/backend/internal/platform/config/infrastructure/repository"
 	"github.com/hishumi/backend/internal/platform/geography"
+	outboxrepo "github.com/hishumi/backend/internal/platform/outbox/infrastructure/repository"
 	pricingtokenApp "github.com/hishumi/backend/internal/pricing/token/application"
 	"github.com/hishumi/backend/pkg/db"
 	"github.com/hishumi/backend/pkg/money"
@@ -155,6 +157,34 @@ func sqNewShippingQuoteService(t *testing.T, ctx context.Context, tdb *testdb.Te
 	return quoteSvc, chatSvc
 }
 
+func sqAuctionCheckoutFacts(
+	t *testing.T,
+	ctx context.Context,
+	tdb *testdb.TestDB,
+	auctionID, sellerID, productID, buyerID uuid.UUID,
+	winningBid int64,
+) *orderApp.AuctionCheckoutFacts {
+	t.Helper()
+	var recordedAt *time.Time
+	require.NoError(t, tdb.Pool().QueryRow(ctx, `
+		SELECT recorded_at FROM auction_bids
+		WHERE auction_id=$1 AND bidder_id=$2
+		ORDER BY created_at DESC, id DESC LIMIT 1
+	`, auctionID, buyerID).Scan(&recordedAt))
+	now := time.Now()
+	return &orderApp.AuctionCheckoutFacts{
+		AuctionID:              auctionID,
+		ProductID:              productID,
+		BuyerID:                buyerID,
+		SellerID:               sellerID,
+		SettlementType:         orderEntity.AuctionSettlementBidWin,
+		EffectivePrice:         winningBid,
+		ShippingResolvedAt:     &now,
+		WinningBidRecordedAt:   recordedAt,
+		WinningBidProofPresent: true,
+	}
+}
+
 func sqAuctionSnapshot(token, quoteID, chatID uuid.UUID, unitPrice, shippingTotal int64) *orderApp.PricingSnapshot {
 	shippingSource := "shipping_quote"
 	return &orderApp.PricingSnapshot{
@@ -241,8 +271,11 @@ func TestShippingQuote_Auction_ProductionFlow(t *testing.T) {
 	require.Equal(t, 1, msgCount, "auction quote must persist its conversation message")
 
 	// ---- Real pricing preview + order services ----
+	appDB := db.NewFromPool(tdb.Pool())
 	configSvc := platformconfigApp.NewConfigService(platformconfigRepo.NewPlatformConfigRepository())
 	pricingSvc := pricingtokenApp.NewPricingTokenService(configSvc)
+	pricingSvc.SetTransactor(appDB)
+	pricingSvc.SetOutboxRepository(outboxrepo.NewOutboxRepository(appDB))
 	orderSvc := newStage5OrderService()
 
 	// ---- 4-5. Wrong buyer cannot preview (auction winner gate) ----
@@ -284,12 +317,19 @@ func TestShippingQuote_Auction_ProductionFlow(t *testing.T) {
 	require.NotNil(t, loadedA.ChatID)
 	require.Equal(t, roomA, *loadedA.ChatID)
 
-	// Mirror the POST /orders bid-win path: validate + lock the pricing token before order
-	// creation (quote mode => shipping_option_id is uuid.Nil).
-	require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
-		_, e := pricingSvc.ValidateForOrderLocked(ctx, tx, tokenA, winnerID, product, "auction", auctionID, 0, winnerAddressID, uuid.Nil)
+	// Mirror the POST /orders bid-win path: validate the pricing token snapshot
+	// in Pricing's own local transaction (quote mode => shipping_option_id nil).
+	require.NoError(t, func() error {
+		_, e := pricingSvc.ValidateForOrderSnapshot(ctx, pricingtokenApp.OrderTokenRequest{
+			Token: tokenA, RequesterID: winnerID, ProductID: product,
+			SourceType: "auction", SourceID: auctionID,
+			AddressID: winnerAddressID, ShippingSetupID: uuid.Nil,
+		})
 		return e
-	}))
+	}())
+	facts := sqAuctionCheckoutFacts(t, ctx, tdb, auctionID, sellerID, product, winnerID, winningBid)
+	snapshotA := sqAuctionSnapshot(tokenA, quote.ID, roomA, winningBid, 25_000)
+	snapshotA.AuctionID = &auctionID
 
 	var orderID uuid.UUID
 	require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
@@ -298,7 +338,8 @@ func TestShippingQuote_Auction_ProductionFlow(t *testing.T) {
 			ProductID:       product,
 			BuyerID:         winnerID,
 			AddressID:       winnerAddressID,
-			PricingSnapshot: sqAuctionSnapshot(tokenA, quote.ID, roomA, winningBid, 25_000),
+			PricingSnapshot: snapshotA,
+			AuctionFacts:    facts,
 			RecipientName:   orderRecipientName(),
 			RecipientPhone:  orderRecipientPhone(),
 		})
@@ -327,12 +368,15 @@ func TestShippingQuote_Auction_ProductionFlow(t *testing.T) {
 	// ---- 12. USED quote cannot produce a second order ----
 	var reusedOrderID uuid.UUID
 	require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
+		snapshotReuse := sqAuctionSnapshot(uuid.New(), quote.ID, roomA, winningBid, 25_000)
+		snapshotReuse.AuctionID = &auctionID
 		order, e := orderSvc.CreateFromAuction(ctx, tx, orderApp.CreateFromAuctionInput{
 			AuctionID:       auctionID,
 			ProductID:       product,
 			BuyerID:         winnerID,
 			AddressID:       winnerAddressID,
-			PricingSnapshot: sqAuctionSnapshot(uuid.New(), quote.ID, roomA, winningBid, 25_000),
+			PricingSnapshot: snapshotReuse,
+			AuctionFacts:    facts,
 			RecipientName:   orderRecipientName(),
 			RecipientPhone:  orderRecipientPhone(),
 		})
@@ -376,12 +420,15 @@ func TestShippingQuote_Auction_ProductionFlow(t *testing.T) {
 	}))
 
 	err = tdb.WithTx(ctx, func(tx db.Tx) error {
+		snapshotB := sqAuctionSnapshot(tokenB, quote2.ID, roomB, winningBid, 25_000)
+		snapshotB.AuctionID = &auctionID
 		_, e := orderSvc.CreateFromAuction(ctx, tx, orderApp.CreateFromAuctionInput{
 			AuctionID:       auctionID,
 			ProductID:       product,
 			BuyerID:         winnerID,
 			AddressID:       winnerAddressID,
-			PricingSnapshot: sqAuctionSnapshot(tokenB, quote2.ID, roomB, winningBid, 25_000),
+			PricingSnapshot: snapshotB,
+			AuctionFacts:    facts,
 			RecipientName:   orderRecipientName(),
 			RecipientPhone:  orderRecipientPhone(),
 		})
@@ -426,12 +473,15 @@ func TestShippingQuote_Auction_ProductionFlow(t *testing.T) {
 		return nil
 	}))
 	err = tdb.WithTx(ctx, func(tx db.Tx) error {
+		snapshotC := sqAuctionSnapshot(tokenC, quote3.ID, roomB, winningBid, 25_000)
+		snapshotC.AuctionID = &auctionID
 		_, e := orderSvc.CreateFromAuction(ctx, tx, orderApp.CreateFromAuctionInput{
 			AuctionID:       auctionID,
 			ProductID:       product,
 			BuyerID:         winnerID,
 			AddressID:       winnerAddressID,
-			PricingSnapshot: sqAuctionSnapshot(tokenC, quote3.ID, roomB, winningBid, 25_000),
+			PricingSnapshot: snapshotC,
+			AuctionFacts:    facts,
 			RecipientName:   orderRecipientName(),
 			RecipientPhone:  orderRecipientPhone(),
 		})

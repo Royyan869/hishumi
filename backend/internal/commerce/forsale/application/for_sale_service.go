@@ -860,45 +860,26 @@ func (s *ForSaleService) RestoreFromModeration(
 	return ModerationRestoreActivated, nil
 }
 
-// HealDeferredListings reactivates a seller's parked For Sale listings after
-// the primary origin becomes valid again. Application-level healing for the
-// GEO deferred lifecycle (no trigger changes).
-//
-// Contract:
-//   - Uses the caller's existing transaction; takes no new advisory lock
-//     (the caller — every address-book mutation — already holds the seller
-//     advisory lock first, preserving the global advisory → rows order).
-//   - Re-resolves the primary origin inside the transaction. Never accepts
-//     caller-supplied province/city.
-//   - ErrListingOriginNotConfigured is a clean no-op (nil): the address
-//     mutation still commits, listings stay deferred.
-//   - Any other error aborts the caller's transaction.
-//   - Only seller_id + status='deferred' rows move to active with the
-//     validated origin stamped; sold_at stays NULL; withdrawn/sold/active
-//     and other sellers' rows are never touched.
-func HealDeferredListings(
+// ApplySellerOriginChanged consumes the Identity address-changed event inside
+// the Commerce projection transaction: active listing origin copies the new
+// primary geography, and parked deferred listings heal when the origin is
+// valid again. Empty geography clears the projected origin without healing.
+func (s *ForSaleService) ApplySellerOriginChanged(
 	ctx context.Context,
 	tx db.Tx,
-	addrRepo addressRepoInterface.AddressRepository,
-	saleRepo for_saleRepo.ForSaleRepository,
 	sellerID uuid.UUID,
+	provinceID, cityID string,
 ) error {
-	if addrRepo == nil {
-		return fmt.Errorf("heal deferred listings: address repository not wired")
+	if sellerID == uuid.Nil {
+		return fmt.Errorf("apply seller origin: seller id required")
 	}
-	if saleRepo == nil {
-		return fmt.Errorf("heal deferred listings: for_sale repository not wired")
+	if err := s.repo.SyncSellerOrigin(ctx, tx, sellerID, provinceID, cityID); err != nil {
+		return err
 	}
-
-	provinceID, cityID, err := commerceshared.ResolveListingOriginForWrite(ctx, tx, addrRepo, sellerID)
-	if err != nil {
-		if errors.Is(err, commerceshared.ErrListingOriginNotConfigured) {
-			return nil
-		}
-		return fmt.Errorf("heal deferred listings: resolve origin failed: %w", err)
+	if provinceID == "" || cityID == "" {
+		return nil
 	}
-
-	return saleRepo.HealDeferredListings(ctx, tx, sellerID, provinceID, cityID)
+	return s.repo.HealDeferredListings(ctx, tx, sellerID, provinceID, cityID)
 }
 
 // EnsureSellerOriginValid validates that the seller has a primary address

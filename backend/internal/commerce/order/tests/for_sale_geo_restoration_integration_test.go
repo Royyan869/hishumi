@@ -21,7 +21,6 @@ import (
 	escrowapp "github.com/hishumi/backend/internal/core/escrow/application"
 	addressEntity "github.com/hishumi/backend/internal/identity/address/entity"
 	addressRepoImpl "github.com/hishumi/backend/internal/identity/address/infrastructure/repository"
-	"github.com/hishumi/backend/internal/identity/auth"
 	outboxrepo "github.com/hishumi/backend/internal/platform/outbox/infrastructure/repository"
 	"github.com/hishumi/backend/pkg/db"
 	"github.com/hishumi/backend/pkg/money"
@@ -247,7 +246,7 @@ func TestIntegration_F1CancelOverdue_WithoutPrimaryAddress_DefersWithStockRestor
 
 	overdueKey := "worker_overdue_cancel_" + orderID.String()
 	require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
-		return svc.CancelOverdue(ctx, tx, orderID, overdueKey, auth.SystemCallerID, "")
+		return svc.CancelOverdueBySystem(ctx, tx, orderID, overdueKey, "")
 	}))
 
 	status, qty, prov, city := readF1Listing(t, ctx, tdb, listingID)

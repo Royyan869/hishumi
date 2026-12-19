@@ -1,62 +1,46 @@
 package application
 
 import (
-	"context"
-	"fmt"
+	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	auctionentity "github.com/hishumi/backend/internal/commerce/auction/entity"
-	pricingtokenentity "github.com/hishumi/backend/internal/pricing/token/entity"
-	"github.com/hishumi/backend/pkg/db"
+	orderentity "github.com/hishumi/backend/internal/commerce/order/entity"
 )
 
-// happyPathAuctionObligationRepo backs OrderCreationService.auctionObligationRepo
-// for unit tests. GetForUpdate returns the configured locked Auction; UpdateTx
-// records the mutated Auction (order binding / shipping resolution).
+// happyPathAuctionObligationRepo is a test-only holder for the auction fixture.
+// OrderCreationService no longer owns or mutates Auction state; the Auction
+// domain owns that obligation.
 type happyPathAuctionObligationRepo struct {
-	auction     *auctionentity.Auction
-	updateCalls int
-	updated     *auctionentity.Auction
+	auction *auctionentity.Auction
 }
 
-func (r *happyPathAuctionObligationRepo) GetForUpdate(_ context.Context, _ db.Tx, auctionID uuid.UUID) (*auctionentity.Auction, error) {
-	if r.auction == nil || r.auction.ID != auctionID {
-		return nil, fmt.Errorf("%w: %s", auctionentity.ErrAuctionNotFound, auctionID)
-	}
-	return r.auction, nil
-}
+var happyPathAuctions sync.Map
 
-func (r *happyPathAuctionObligationRepo) UpdateTx(_ context.Context, _ db.Tx, auction *auctionentity.Auction) error {
-	r.updateCalls++
-	r.updated = auction
-	return nil
-}
-
-// happyPathPricingTokenRepo backs OrderCreationService.pricingTokenLookup.
-type happyPathPricingTokenRepo struct {
-	token   *pricingtokenentity.PricingToken
-	lookups int
-}
-
-func (r *happyPathPricingTokenRepo) GetByTokenForUpdate(_ context.Context, _ db.Tx, token uuid.UUID) (*pricingtokenentity.PricingToken, error) {
-	r.lookups++
-	if r.token == nil || r.token.Token != token {
-		return nil, pricingtokenentity.ErrTokenNotFound
-	}
-	return r.token, nil
-}
-
-// happyPathWinningBidLookup backs OrderCreationService.winningBidLookup.
-type happyPathWinningBidLookup struct {
-	bid   *auctionentity.AuctionBid
-	calls int
-}
-
-func (r *happyPathWinningBidLookup) GetUserLastBidForAuction(_ context.Context, _ db.Tx, _, _ uuid.UUID) (*auctionentity.AuctionBid, error) {
-	r.calls++
-	return r.bid, nil
+func registerHappyPathAuction(svc *OrderCreationService, repo *happyPathAuctionObligationRepo) {
+	happyPathAuctions.Store(svc, repo)
 }
 
 func happyPathAuction(svc *OrderCreationService) *auctionentity.Auction {
-	return svc.auctionObligationRepo.(*happyPathAuctionObligationRepo).auction
+	v, ok := happyPathAuctions.Load(svc)
+	if !ok {
+		panic("happyPathAuction: service not registered")
+	}
+	return v.(*happyPathAuctionObligationRepo).auction
+}
+
+func happyPathAuctionFacts(auction *auctionentity.Auction, buyerID uuid.UUID, settlementType orderentity.AuctionSettlementType, effectivePrice int64) *AuctionCheckoutFacts {
+	now := time.Now()
+	return &AuctionCheckoutFacts{
+		AuctionID:              auction.ID,
+		ProductID:              auction.ProductID,
+		BuyerID:                buyerID,
+		SellerID:               auction.SellerID,
+		SettlementType:         settlementType,
+		EffectivePrice:         effectivePrice,
+		ShippingResolvedAt:     &now,
+		WinningBidRecordedAt:   &now,
+		WinningBidProofPresent: settlementType == orderentity.AuctionSettlementBidWin,
+	}
 }

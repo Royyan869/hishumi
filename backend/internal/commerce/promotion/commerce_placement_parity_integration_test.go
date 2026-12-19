@@ -3,7 +3,6 @@
 package commercepromotion_test
 
 import (
-	"context"
 	"testing"
 
 	"github.com/google/uuid"
@@ -139,26 +138,9 @@ func TestCommercePlacements_ExternalCreativeBillsOnBothTabs(t *testing.T) {
 	viewer := h.newUser(t)
 	h.seedCredit(t, seller, 30_000)
 
-	productID := uuid.New()
-	_, err := h.tdb.Pool().Exec(context.Background(), `
-		INSERT INTO external_products (
-			id, owner_user_id, title, description, external_url,
-			normalized_external_url, review_status, unsafe_url_flag, created_at, updated_at)
-		VALUES ($1, $2, 'Ad', 'Ad description', 'https://example.test',
-			'https://example.test', 'approved', false, now(), now())
-	`, productID, seller)
-	require.NoError(t, err)
-
-	// An external creative needs a media row to be operable â€” the canonical
-	// checker refuses an external product without media.
-	_, err = h.tdb.Pool().Exec(context.Background(), `
-		INSERT INTO external_product_media (
-			id, external_product_id, media_type, storage_key, url, sort_order, created_at)
-		VALUES ($1, $2, 'image', 'images/commerce/ad.jpg', 'https://cdn.test/ad.jpg', 0, now())
-	`, uuid.New(), productID)
-	require.NoError(t, err)
-
-	contract := h.activeContract(t, seller, productID, contractEntity.KindExternal, "external_creative")
+	creativeID := uuid.New()
+	// activeContract creates the campaign-owned creative and its media row.
+	contract := h.activeContract(t, seller, creativeID, contractEntity.KindExternal, "external_ad")
 
 	// The canonical pacing envelope throttles a second delivery that happens
 	// immediately after the first charge (expected spend at elapsedâ‰ˆ0 is 0, and
@@ -168,15 +150,15 @@ func TestCommercePlacements_ExternalCreativeBillsOnBothTabs(t *testing.T) {
 	h.backdateWindow(t, contract.ID, 24*60*60)
 
 	// For Sale tab.
-	ticketID, err := h.qualify(t, contract.ID, productID, viewer,
-		string(deliveryApp.PlacementMarketplaceForSale), promoentity.TargetTypeExternalCreative)
+	ticketID, err := h.qualify(t, contract.ID, creativeID, viewer,
+		string(deliveryApp.PlacementMarketplaceForSale), promoentity.TargetTypeExternalAd)
 	require.NoError(t, err, "an external creative must bill on the For Sale placement")
 	_, placement := h.ticketPlacement(t, ticketID)
 	require.Equal(t, "marketplace_for_sale", placement)
 
 	// Auction tab (second QVI on the same contract, sequence N=2).
-	_, err = h.qualify(t, contract.ID, productID, viewer,
-		string(deliveryApp.PlacementMarketplaceAuction), promoentity.TargetTypeExternalCreative)
+	_, err = h.qualify(t, contract.ID, creativeID, viewer,
+		string(deliveryApp.PlacementMarketplaceAuction), promoentity.TargetTypeExternalAd)
 	require.NoError(t, err, "the same external creative must bill on the Auction placement")
 
 	require.Equal(t, 2, h.qviCount(t, contract.ID))

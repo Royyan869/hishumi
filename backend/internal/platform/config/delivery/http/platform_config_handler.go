@@ -2,6 +2,7 @@ package http
 
 import (
 	"fmt"
+	"net/http"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -360,41 +361,64 @@ func (h *PlatformConfigHandler) UpdateConfig(c *gin.Context) {
 		return
 	}
 
-	// Try to parse as decimal first, fall back to text
+	// Try to parse as decimal first, fall back to text. The old-value read,
+	// the config mutation, the audit record, and the response read all run in
+	// ONE transaction: an audit failure rolls back the config change.
 	var err error
-	var previousValue interface{}
-	var valueType string
+	var updated *platformconfigEntity.Config
+	isNumeric := false
+	var decimalValue decimal.Decimal
+	if parsed, parseErr := decimal.NewFromString(req.Value); parseErr == nil {
+		isNumeric = true
+		decimalValue = parsed
+	}
 
-	// Get previous value for audit before update
-	var oldConfig *platformconfigEntity.Config
-	_ = h.db.WithTx(ctx, func(tx db.Tx) error {
-		var err error
-		oldConfig, err = h.configService.GetConfig(ctx, tx, key)
-		return err
-	})
-	if oldConfig != nil {
-		if oldConfig.ValueNum != nil {
-			previousValue = oldConfig.ValueNum.String()
+	err = h.db.WithTx(ctx, func(tx db.Tx) error {
+		var previousValue interface{}
+		valueType := "text"
+		oldConfig, getErr := h.configService.GetConfig(ctx, tx, key)
+		if getErr != nil {
+			if _, ok := getErr.(*platformconfigEntity.ConfigNotFoundError); !ok {
+				return getErr
+			}
+		} else if oldConfig != nil {
+			if oldConfig.ValueNum != nil {
+				previousValue = oldConfig.ValueNum.String()
+				valueType = "numeric"
+			} else if oldConfig.ValueText != nil {
+				previousValue = *oldConfig.ValueText
+				valueType = "text"
+			}
+		}
+
+		if isNumeric {
+			if err := h.configService.SetConfigNumeric(ctx, tx, key, decimalValue, actor.ID.String()); err != nil {
+				return err
+			}
 			valueType = "numeric"
-		} else if oldConfig.ValueText != nil {
-			previousValue = *oldConfig.ValueText
+		} else {
+			if err := h.configService.SetConfigText(ctx, tx, key, req.Value, actor.ID.String()); err != nil {
+				return err
+			}
 			valueType = "text"
 		}
-	}
 
-	if decimalValue, parseErr := decimal.NewFromString(req.Value); parseErr == nil {
-		// It's a valid number, store as numeric
-		err = h.db.WithTx(ctx, func(tx db.Tx) error {
-			return h.configService.SetConfigNumeric(ctx, tx, key, decimalValue, actor.ID.String())
-		})
-		valueType = "numeric"
-	} else {
-		// Store as text
-		err = h.db.WithTx(ctx, func(tx db.Tx) error {
-			return h.configService.SetConfigText(ctx, tx, key, req.Value, actor.ID.String())
-		})
-		valueType = "text"
-	}
+		if err := h.adminAuditLogger.RecordTx(ctx, tx, audit.AdminEntry(actor.ID, "config_updated", audit.TargetTypePlatformConfig, uuid.Nil, map[string]interface{}{
+			"key":            key,
+			"previous_value": previousValue,
+			"new_value":      req.Value,
+			"value_type":     valueType,
+		})); err != nil {
+			return fmt.Errorf("record config audit: %w", err)
+		}
+
+		config, readErr := h.configService.GetConfig(ctx, tx, key)
+		if readErr != nil {
+			return readErr
+		}
+		updated = config
+		return nil
+	})
 
 	if err != nil {
 		h.log.Error("Failed to update config",
@@ -407,27 +431,8 @@ func (h *PlatformConfigHandler) UpdateConfig(c *gin.Context) {
 		return
 	}
 
-	// MANAGEMENT PRE-FIX M1: Audit logging for config mutation
-	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(actor.ID, "config_updated", "platform_config", uuid.Nil, map[string]interface{}{
-		"key":            key,
-		"previous_value": previousValue,
-		"new_value":      req.Value,
-		"value_type":     valueType,
-	})); err != nil {
-		response.InternalServerError(c, "Failed to record audit")
-		return
-	}
-
-	// Get updated config for response
-	var config *platformconfigEntity.Config
-	_ = h.db.WithTx(ctx, func(tx db.Tx) error {
-		var err error
-		config, err = h.configService.GetConfig(ctx, tx, key)
-		return err
-	})
-
 	response.Success(c, gin.H{
-		"config":  h.configToResponse(config),
+		"config":  h.configToResponse(updated),
 		"message": "Config updated successfully",
 	})
 }
@@ -436,25 +441,33 @@ func (h *PlatformConfigHandler) UpdateConfig(c *gin.Context) {
 // PUBLIC ENDPOINTS - Feature Flag Check
 // ============================================================================
 
+// publicFeatureFlagKeys is the closed allowlist of platform config keys that
+// may be projected through the authenticated client feature-flag endpoint.
+// Financial, commission, fee, and other internal config keys must never be
+// probed through this surface.
+var publicFeatureFlagKeys = map[string]bool{
+	"promotion_delivery_enabled": true,
+}
+
 // GetFeatureFlag handles GET /api/v1/config/feature/:key
 //
-// Returns a feature flag value for client-side feature availability checks.
-// This endpoint can be accessed by any authenticated user.
-//
-// The feature flag is returned as a boolean:
-//   - For numeric configs: returns true if value > 0
-//   - For text configs: returns true if value is "true", "1", or "enabled"
+// Only allowlisted public feature keys are readable. Unknown or non-allowlisted
+// keys fail closed with 404 (never leaking value types or financial config).
+// Text flags are enabled only for the exact canonical "enabled" value; missing
+// config or any other value is disabled.
 func (h *PlatformConfigHandler) GetFeatureFlag(c *gin.Context) {
 	ctx := c.Request.Context()
 
-	// Get key from URL
 	key := c.Param("key")
 	if key == "" {
 		response.BadRequest(c, "Feature key is required")
 		return
 	}
+	if !publicFeatureFlagKeys[key] {
+		response.Error(c, http.StatusNotFound, "FEATURE_FLAG_NOT_FOUND", "Feature flag not found")
+		return
+	}
 
-	// Get config from service
 	var config *platformconfigEntity.Config
 	err := h.db.WithTx(ctx, func(tx db.Tx) error {
 		var err error
@@ -464,7 +477,6 @@ func (h *PlatformConfigHandler) GetFeatureFlag(c *gin.Context) {
 
 	if err != nil {
 		if _, ok := err.(*platformconfigEntity.ConfigNotFoundError); ok {
-			// Feature flag not found - return false
 			response.Success(c, gin.H{
 				"key":     key,
 				"enabled": false,
@@ -479,12 +491,9 @@ func (h *PlatformConfigHandler) GetFeatureFlag(c *gin.Context) {
 		return
 	}
 
-	// Determine if feature is enabled
-	enabled := h.isFeatureEnabled(config)
-
 	response.Success(c, gin.H{
 		"key":     key,
-		"enabled": enabled,
+		"enabled": h.isFeatureEnabled(config),
 	})
 }
 
@@ -514,19 +523,12 @@ func (h *PlatformConfigHandler) configToResponse(cfg *platformconfigEntity.Confi
 	return resp
 }
 
-// isFeatureEnabled determines if a feature flag config represents an enabled state.
+// isFeatureEnabled determines if an allowlisted feature flag config is
+// enabled. Only the exact canonical text value "enabled" is true; numeric
+// config values are never interpreted as booleans on this public surface.
 func (h *PlatformConfigHandler) isFeatureEnabled(cfg *platformconfigEntity.Config) bool {
-	// Check numeric value first
-	if cfg.ValueNum != nil {
-		return cfg.ValueNum.IsPositive() || cfg.ValueNum.IsZero()
+	if cfg == nil || cfg.ValueText == nil {
+		return false
 	}
-
-	// Check text value
-	if cfg.ValueText != nil {
-		value := *cfg.ValueText
-		return value == "true" || value == "1" || value == "enabled"
-	}
-
-	// No value set - consider disabled
-	return false
+	return *cfg.ValueText == "enabled"
 }

@@ -940,7 +940,15 @@ var promotionReferenceAllowedAccounts = map[string]map[string]bool{
 		finance.AccountBankSettlement:      true,
 		finance.AccountPromotionAllocation: true,
 	},
+	"promotion_contract_funding_reversal": {
+		finance.AccountBankSettlement:      true,
+		finance.AccountPromotionAllocation: true,
+	},
 	"promotion_credit_allocation": {
+		finance.AccountPromotionCredit:     true,
+		finance.AccountPromotionAllocation: true,
+	},
+	"promotion_credit_allocation_reversal": {
 		finance.AccountPromotionCredit:     true,
 		finance.AccountPromotionAllocation: true,
 	},

@@ -56,6 +56,68 @@ func (r *BillingRepository) CreateBillingTransaction(
 	return nil
 }
 
+// EnsurePromotionFundingBilling inserts the single funding obligation when
+// absent and returns the canonical existing row otherwise. The partial unique
+// index ux_billing_transactions_promotion_contract_funding is the concurrency
+// authority; ON CONFLICT keeps the transaction healthy on a lost race.
+func (r *BillingRepository) EnsurePromotionFundingBilling(
+	ctx context.Context,
+	tx db.Tx,
+	billing *entity.BillingTransaction,
+) (*entity.BillingTransaction, error) {
+	if billing == nil {
+		return nil, fmt.Errorf("billing transaction is nil")
+	}
+	tag, err := tx.Exec(ctx, `
+		INSERT INTO billing_transactions (
+			id, payer_id, target_id, type, gross_amount,
+			platform_fee_percent, platform_fee_amount, net_amount,
+			status, created_at, updated_at
+		)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		ON CONFLICT DO NOTHING
+	`,
+		billing.ID,
+		billing.PayerID,
+		billing.TargetID,
+		string(billing.Type),
+		billing.GrossAmount.Int64(),
+		billing.PlatformFeePercent,
+		billing.PlatformFeeAmount.Int64(),
+		billing.NetAmount.Int64(),
+		string(billing.Status),
+		billing.CreatedAt,
+		billing.UpdatedAt,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("ensure billing transaction failed: %w", err)
+	}
+	if tag.RowsAffected() > 0 {
+		return billing, nil
+	}
+	return r.scanFundingByContract(ctx, tx, billing.TargetID, false)
+}
+
+// DeletePendingPromotionFundingBilling removes an unpaid, never-tendered
+// funding obligation created by an approval process that was compensated
+// before the contract approval committed.
+func (r *BillingRepository) DeletePendingPromotionFundingBilling(
+	ctx context.Context,
+	tx db.Tx,
+	billingID uuid.UUID,
+) error {
+	_, err := tx.Exec(ctx, `
+		DELETE FROM billing_transactions
+		WHERE id = $1
+		  AND type = 'promotion_contract_funding'
+		  AND status = 'pending'
+	`, billingID)
+	if err != nil {
+		return fmt.Errorf("delete pending promotion funding billing failed: %w", err)
+	}
+	return nil
+}
+
 // GetByID retrieves a billing transaction without locking (for read-only operations).
 func (r *BillingRepository) GetByID(
 	ctx context.Context,

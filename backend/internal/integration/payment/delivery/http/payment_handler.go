@@ -15,7 +15,6 @@ import (
 	"github.com/hishumi/backend/internal/platform/logger"
 	"github.com/hishumi/backend/internal/platform/response"
 	contractApp "github.com/hishumi/backend/internal/pricing/promotion/contract/application"
-	promotionCutover "github.com/hishumi/backend/internal/pricing/promotion/cutover"
 	"go.uber.org/zap"
 )
 
@@ -208,14 +207,6 @@ func (h *PaymentHandler) CreateBillingPayment(c *gin.Context) {
 		}
 		if errors.Is(err, contractApp.ErrPromotionNotPayable) {
 			response.Error(c, http.StatusConflict, "PROMOTION_NOT_PAYABLE", "Promotion campaign is not payable.")
-			return
-		}
-		if errors.Is(err, promotionCutover.ErrPromotionFrozen) {
-			response.Error(c, http.StatusConflict, "PROMOTION_WRITE_FROZEN", "Promotion writes are frozen for cutover; retry after unfreeze.")
-			return
-		}
-		if errors.Is(err, promotionCutover.ErrFreezeAuthorityMissing) {
-			response.Error(c, http.StatusServiceUnavailable, "PROMOTION_FREEZE_UNAVAILABLE", "Promotion freeze authority is unavailable.")
 			return
 		}
 		if application.IsPaymentNotPending(err) {

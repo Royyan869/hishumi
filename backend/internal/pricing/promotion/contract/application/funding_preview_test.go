@@ -378,8 +378,6 @@ func TestPreviewFunding_NoBusinessDurationMaximum(t *testing.T) {
 		{entity.KindInternal, "for_sale", 30},
 		{entity.KindInternal, "for_sale", 31},
 		{entity.KindInternal, "for_sale", 365},
-		{entity.KindExternal, "external_product", 31},
-		{entity.KindExternal, "external_product", 365},
 	} {
 		budget := int64(10_000) * tc.days
 		input := application.CreatePromotionInput{
@@ -406,19 +404,26 @@ func TestPreviewFunding_NoBusinessDurationMaximum(t *testing.T) {
 
 	// Zero and negative durations remain invalid for both kinds.
 	for _, kind := range []entity.Kind{entity.KindInternal, entity.KindExternal} {
-		target := "for_sale"
-		if kind == entity.KindExternal {
-			target = "external_product"
-		}
-		_, err := h.svc.PreviewFunding(context.Background(), application.CreatePromotionInput{
+		input := application.CreatePromotionInput{
 			SellerID:     seller,
 			Kind:         kind,
-			Targets:      []application.PromotionTargetInput{{TargetType: target, TargetID: uuid.New()}},
 			BudgetRupiah: 500_000,
 			DurationDays: 0,
 			Nationwide:   true,
-		})
-		require.ErrorIs(t, err, application.ErrPromotionDurationInvalid, "kind=%s", kind)
+		}
+		if kind == entity.KindExternal {
+			input.Creative = &entity.ExternalCreativeInput{
+				ObjectName:     "Preview Object",
+				Headline:       "Preview Headline",
+				CTAType:        "LEARN_MORE",
+				DestinationURL: "https://example.test/preview",
+				Media:          []entity.ExternalCreativeMediaInput{{StorageKey: "images/commerce/preview.jpg"}},
+			}
+		} else {
+			input.Targets = []application.PromotionTargetInput{{TargetType: "for_sale", TargetID: uuid.New()}}
+		}
+		_, err := h.svc.PreviewFunding(context.Background(), input)
+		require.ErrorIs(t, err, application.ErrPromotionDurationInvalid, "duration must be validated for kind=%s", kind)
 	}
 }
 

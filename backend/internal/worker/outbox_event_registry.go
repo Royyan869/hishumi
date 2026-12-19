@@ -68,6 +68,14 @@ var AcknowledgedNoHandlerEvents = map[string]NoHandlerEntry{
 	},
 
 	// =========================================================================
+	// PROMOTION DELIVERY
+	// =========================================================================
+	"promotion.qualified_impression.recorded": {
+		Class: NoHandlerFutureHook,
+		Note:  "immutable Qualified Impression billing fact; Finance charge is coordinated synchronously/recovery via promotion_qualification_processes, projection/analytics consumer follows OQ-P1A-09",
+	},
+
+	// =========================================================================
 	// FINANCE — MONEY EVENTS
 	// =========================================================================
 	"money.released": {
@@ -241,6 +249,18 @@ var AcknowledgedNoHandlerEvents = map[string]NoHandlerEntry{
 	// SOCIAL GRAPH
 	// =========================================================================
 	// user.unblocked removed Phase 2A: producer was orphan (no handler, no audit need). Unblock is silent; DeleteBlock has no outbox.
+
+	// =========================================================================
+	// PRICING TOKEN CHECKOUT AUDIT
+	// =========================================================================
+	"pricing.token.consumed": {
+		Class: NoHandlerAuditOnly,
+		Note:  "pricing token consumption + discount usage audit trail; written in the Pricing local transaction",
+	},
+	"pricing.token.released": {
+		Class: NoHandlerAuditOnly,
+		Note:  "pricing token consumption compensation audit trail; written in the Pricing local transaction",
+	},
 
 	// =========================================================================
 	// ACCOUNT LIFECYCLE

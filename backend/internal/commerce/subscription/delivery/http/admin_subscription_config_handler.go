@@ -192,6 +192,14 @@ func (h *AdminSubscriptionConfigHandler) UpdateConfig(c *gin.Context) {
 				updated = configToResponse(saved)
 			}
 		}
+		if err := h.adminAuditLogger.RecordTx(ctx, tx, audit.AdminEntry(actor.ID, "subscription_config_updated", audit.TargetTypeSubscriptionConfig, actor.ID, map[string]interface{}{
+			"yearly_fee_rupiah":     req.YearlyFeeRupiah,
+			"duration_days":         req.DurationDays,
+			"renewal_reminder_days": req.RenewalReminderDays,
+			"enabled":               req.Enabled,
+		})); err != nil {
+			return err
+		}
 		return nil
 	})
 
@@ -206,16 +214,6 @@ func (h *AdminSubscriptionConfigHandler) UpdateConfig(c *gin.Context) {
 	}
 	if notFound {
 		response.NotFound(c, "No active subscription config found")
-		return
-	}
-
-	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(actor.ID, "subscription_config_updated", "subscription_config", actor.ID, map[string]interface{}{
-		"yearly_fee_rupiah":     req.YearlyFeeRupiah,
-		"duration_days":         req.DurationDays,
-		"renewal_reminder_days": req.RenewalReminderDays,
-		"enabled":               req.Enabled,
-	})); err != nil {
-		response.InternalServerError(c, "Failed to record audit")
 		return
 	}
 

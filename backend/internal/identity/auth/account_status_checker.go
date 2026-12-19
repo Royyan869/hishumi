@@ -41,12 +41,10 @@ func NewAccountStatusCheckerDB(database *db.DB) *AccountStatusCheckerDB {
 // mapping, evaluated with the caller's tx so the verdict shares the
 // mutation's snapshot instead of a separate connection.
 func (asc *AccountStatusCheckerDB) EnsureActiveTx(ctx context.Context, tx db.Tx, userID uuid.UUID) error {
-	// System callers bypass account status checks
-	if IsSystemCaller(userID) {
-		return nil
-	}
-
-	// Validate caller ID is not nil
+	// Validate caller ID is not nil. There is NO SystemCallerID bypass:
+	// system identity is audit attribution, never an account-security grant
+	// (B-20). A sentinel with no active account fails closed like any other
+	// nonexistent user.
 	if userID == uuid.Nil {
 		return ErrInvalidCaller
 	}
@@ -78,14 +76,9 @@ func (asc *AccountStatusCheckerDB) EnsureActiveTx(ctx context.Context, tx db.Tx,
 }
 
 // EnsureActive checks if the user's account is active in the database.
-// System callers bypass this check.
+// No SystemCallerID bypass exists.
 func (asc *AccountStatusCheckerDB) EnsureActive(ctx context.Context, userID uuid.UUID) error {
-	// System callers bypass account status checks
-	if IsSystemCaller(userID) {
-		return nil
-	}
-
-	// Validate caller ID is not nil
+	// Validate caller ID is not nil. No SystemCallerID bypass (B-20).
 	if userID == uuid.Nil {
 		return ErrInvalidCaller
 	}
@@ -148,10 +141,6 @@ func (asc *AccountStatusCheckerDB) GetStatus(ctx context.Context, userID uuid.UU
 // A removed (soft-deleted) user is NOT reported as "banned" — callers
 // should use EnsureActive for the full gate.
 func (asc *AccountStatusCheckerDB) IsBanned(ctx context.Context, userID uuid.UUID) (bool, error) {
-	if IsSystemCaller(userID) {
-		return false, nil
-	}
-
 	var accountStatus string
 	var deletedAt *time.Time
 	err := asc.db.Pool().QueryRow(ctx, "SELECT account_status, deleted_at FROM users WHERE id = $1", userID).Scan(&accountStatus, &deletedAt)
@@ -168,20 +157,15 @@ func (asc *AccountStatusCheckerDB) IsBanned(ctx context.Context, userID uuid.UUI
 }
 
 // EnsureActiveForOrderAction checks if both buyer and seller can perform order actions.
-// This is the MODERATION DOMAIN HARD CHECK for all state-changing operations.
 //
 // STEP 1 — ROLE-BASED ACTION CONTROL:
 // - banned users CANNOT initiate new actions
 // - only system or counterparty can proceed
 //
 // Returns ErrAccountBanned if either party is banned.
-// System caller bypasses this check.
+// There is NO SystemCallerID bypass: system attribution is not an account
+// security grant (B-20).
 func (asc *AccountStatusCheckerDB) EnsureActiveForOrderAction(ctx context.Context, actorID, counterpartyID uuid.UUID) error {
-	// System callers bypass account status checks
-	if IsSystemCaller(actorID) {
-		return nil
-	}
-
 	// Check actor's account status
 	if err := asc.EnsureActive(ctx, actorID); err != nil {
 		return err

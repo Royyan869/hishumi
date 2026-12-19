@@ -177,6 +177,12 @@ func (h *deliveryHarness) newSeller(t *testing.T, fundRupiah int64) uuid.UUID {
 	`, seller, "fb-delivery-"+seller.String()[:8], seller.String()+"@delivery.local")
 	require.NoError(t, err)
 	_, err = h.tdb.Pool().Exec(ctx, `
+		INSERT INTO seller_profiles (id, user_id, store_name)
+		VALUES ($1, $2, $3)
+		ON CONFLICT (user_id) DO NOTHING
+	`, uuid.New(), seller, "delivery-"+seller.String()[:8])
+	require.NoError(t, err)
+	_, err = h.tdb.Pool().Exec(ctx, `
 		INSERT INTO seller_subscriptions (
 			id, user_id, status, started_at, expires_at,
 			duration_days, amount_paid, payment_id

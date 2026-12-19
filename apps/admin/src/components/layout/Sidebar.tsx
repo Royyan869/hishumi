@@ -60,7 +60,7 @@ const navItems: NavItem[] = [
   { name: 'Finance Verifier', path: '/finance/verifier', icon: ShieldCheck, requiredCapability: 'finance.withdraw.read' },
   { name: 'Finance Ledger', path: '/finance/ledger', icon: BookOpen, requiredCapability: 'finance.withdraw.read' },
   { name: 'Reconciliation', path: '/finance/reconciliation', icon: History, requiredCapability: 'finance.withdraw.read' },
-  { name: 'Whitelist Audit', path: '/payouts/whitelist-audit', icon: ClipboardCheck, requiredCapability: 'finance.withdraw.read' },
+  { name: 'Whitelist Audit', path: '/payouts/whitelist-audit', icon: ClipboardCheck, requiredCapability: 'finance.payout_whitelist_audit.read' },
   { name: 'Support Overview', path: '/support/overview', icon: ClipboardList, requiredCapability: 'support.admin.read' },
   { name: 'Support Tickets', path: '/support/tickets', icon: LifeBuoy, requiredCapability: 'support.ticket.read' },
   { name: 'Support Templates', path: '/support/templates', icon: MessageSquare, requiredCapability: 'support.ticket.read' },

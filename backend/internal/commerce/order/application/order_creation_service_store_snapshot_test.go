@@ -119,6 +119,7 @@ func TestCreateFromAuction_FreezesStoreName(t *testing.T) {
 		PaymentMethodCode: &methodCode,
 		RecipientName:     saleInput.RecipientName,
 		RecipientPhone:    saleInput.RecipientPhone,
+		AuctionFacts:      happyPathAuctionFacts(happyPathAuction(svc), saleInput.BuyerID, orderentity.AuctionSettlementBuyNow, 100_000),
 	}
 
 	order, err := svc.CreateFromAuction(context.Background(), happyPathTx{}, auctionInput)

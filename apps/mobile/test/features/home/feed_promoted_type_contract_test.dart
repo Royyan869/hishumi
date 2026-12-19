@@ -183,7 +183,7 @@ void main() {
         additionalData: const {
           'contractId': 'pi-3',
           // Canonical wire vocabulary for External campaigns.
-          'targetType': 'external_creative',
+          'targetType': 'external_ad',
           'externalUrl': 'https://example.com/product',
           'externalMediaUrl': 'https://example.com/product.jpg',
           'title': 'promoted external',
@@ -259,7 +259,7 @@ void main() {
           additionalData: const {
             'contractId': 'pi-video',
             // Canonical wire vocabulary for External campaigns.
-            'targetType': 'external_creative',
+            'targetType': 'external_ad',
             'externalUrl': 'https://example.com/product',
             'externalMediaUrl': videoUrl,
             'mediaType': 'video',

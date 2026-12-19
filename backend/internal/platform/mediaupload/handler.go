@@ -97,15 +97,14 @@ type Handler struct {
 	db interface {
 		WithTx(ctx context.Context, fn func(tx db.Tx) error) error
 	}
-	// attachedExternalProductMediaKey makes attached external-product
-	// creative objects immutable: a key already referenced by
-	// external_product_media cannot be re-presigned. This is defense in
-	// depth on top of the create-once conditional PUT. REQUIRED in
-	// production (see Validate): a fixed-key upload must never be treated
-	// as unattached merely because the checker is missing. Unit tests that
-	// do not exercise the fixed-key path may omit it; tests that do must
-	// install an explicit fake.
-	attachedExternalProductMediaKey func(ctx context.Context, storageKey string) (bool, error)
+	// attachedCreativeMediaKey makes attached creative media objects
+	// immutable: a key already referenced by promotion_creative_media_assets
+	// cannot be re-presigned. This is defense in depth on top of the
+	// create-once conditional PUT. REQUIRED in production (see Validate): a
+	// fixed-key upload must never be treated as unattached merely because the
+	// checker is missing. Unit tests that do not exercise the fixed-key path
+	// may omit it; tests that do must install an explicit fake.
+	attachedCreativeMediaKey func(ctx context.Context, storageKey string) (bool, error)
 }
 
 // MediaStagingTTL is how long a staged creation-media object stays protected
@@ -135,26 +134,26 @@ func (h *Handler) SetDB(database interface {
 	h.db = database
 }
 
-// SetAttachedExternalProductMediaKeyChecker wires the reference check that
-// makes attached external-product creative objects immutable. REQUIRED in
+// SetAttachedCreativeMediaKeyChecker wires the reference check that
+// makes attached external-advertisement creative objects immutable. REQUIRED in
 // production: Validate rejects a handler without it, and the fixed-key
 // upload path fails closed (503) when it is missing. Tests that exercise
 // the fixed-key path must install an explicit fake; tests for other paths
 // may omit it.
-func (h *Handler) SetAttachedExternalProductMediaKeyChecker(
+func (h *Handler) SetAttachedCreativeMediaKeyChecker(
 	checker func(ctx context.Context, storageKey string) (bool, error),
 ) {
-	h.attachedExternalProductMediaKey = checker
+	h.attachedCreativeMediaKey = checker
 }
 
 // Validate reports whether the handler is fully configured for production
-// registration. The attached external product media checker is REQUIRED:
+// registration. The attached creative media checker is REQUIRED:
 // without it a fixed-key upload could be treated as unattached. Callers
 // must fail startup when this returns an error instead of registering a
 // partially configured handler.
 func (h *Handler) Validate() error {
-	if h.attachedExternalProductMediaKey == nil {
-		return fmt.Errorf("mediaupload: attached external product media checker is required")
+	if h.attachedCreativeMediaKey == nil {
+		return fmt.Errorf("mediaupload: attached creative media checker is required")
 	}
 	return nil
 }
@@ -221,13 +220,13 @@ func (h *Handler) RequestUploadURL(c *gin.Context) {
 			response.Error(c, 400, "INVALID_STORAGE_KEY", err.Error())
 			return
 		}
-		if h.attachedExternalProductMediaKey == nil {
+		if h.attachedCreativeMediaKey == nil {
 			h.log.Error("media upload-url: attached-key checker not configured",
 				zap.String("user_id", userID.String()))
 			response.Error(c, 503, "UPLOAD_VALIDATION_UNAVAILABLE", "Media validation service unavailable")
 			return
 		}
-		attached, checkErr := h.attachedExternalProductMediaKey(ctx, storageKey)
+		attached, checkErr := h.attachedCreativeMediaKey(ctx, storageKey)
 		if checkErr != nil {
 			h.log.Error("media upload-url: attached-key check failed",
 				zap.String("user_id", userID.String()), zap.Error(checkErr))
@@ -386,13 +385,13 @@ func validateFixedStorageKey(key, contentType string, userID uuid.UUID) error {
 	}
 }
 
-// ValidateOwnedExternalProductMediaKey enforces the exact creative namespace
-// for External Product media. The caller may only attach an object it owns,
+// ValidateOwnedCreativeMediaKey enforces the exact creative namespace
+// for External Advertisement media. The caller may only attach an object it owns,
 // minted by the generic upload path in the matching commerce folder.
-func ValidateOwnedExternalProductMediaKey(key string, userID uuid.UUID, mediaType string) error {
+func ValidateOwnedCreativeMediaKey(key string, userID uuid.UUID, mediaType string) error {
 	key = strings.TrimSpace(key)
 	if key == "" || strings.Contains(key, "..") || strings.Contains(key, `\`) {
-		return fmt.Errorf("invalid external product storage_key")
+		return fmt.Errorf("invalid external advertisement storage_key")
 	}
 	if !isOwnedCommerceMediaKey(key, userID.String()) {
 		return fmt.Errorf("storage_key must be an owned commerce media object")
@@ -419,13 +418,19 @@ func ValidateOwnedExternalProductMediaKey(key string, userID uuid.UUID, mediaTyp
 	}
 }
 
-// isOwnedCommerceMediaKey matches owned commerce media keys minted by the
+// isOwnedCommerceMediaKey matches owned COMMERCE media keys minted by the
 // generic upload path: {folder}/{ts}_{userID}{ext} with an optional
-// _poster.jpg suffix (video poster frame).
+// _poster.jpg suffix (video poster frame). Only the commerce namespace is
+// accepted: content/chat/evidence/KYC keys are never attachable through the
+// generic fixed-key path, so a crafted `kyc/...` key can never be presigned
+// against the general media bucket.
 func isOwnedCommerceMediaKey(key, userID string) bool {
 	base := key
 	if strings.HasSuffix(base, "_poster.jpg") {
 		base = strings.TrimSuffix(base, "_poster.jpg")
+	}
+	if !strings.HasPrefix(base, "images/commerce/") && !strings.HasPrefix(base, "videos/commerce/") {
+		return false
 	}
 	// {folder}/{millis}_{userID}{ext}
 	idx := strings.LastIndex(base, "_")

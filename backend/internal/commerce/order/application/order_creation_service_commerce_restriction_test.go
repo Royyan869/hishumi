@@ -7,9 +7,11 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/hishumi/backend/internal/commerce/governance/commercegov"
+	orderentity "github.com/hishumi/backend/internal/commerce/order/entity"
 	"github.com/hishumi/backend/internal/identity/auth"
 	capabilityentity "github.com/hishumi/backend/internal/platform/capability/entity"
 	"github.com/hishumi/backend/pkg/db"
+	"github.com/hishumi/backend/pkg/money"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -109,10 +111,34 @@ func TestCreateFromAuction_RestrictedBuyer_BlockedAtBoundary(t *testing.T) {
 		actorResolver:   checkoutActorResolverStub{},
 		commerceGovRepo: &commerceRestrictionFakeRepo{restricted: true},
 	}
+	buyerID := uuid.New()
+	productID := uuid.New()
+	auctionID := uuid.New()
+	now := time.Now()
 
 	_, err := svc.CreateFromAuction(context.Background(), nil, CreateFromAuctionInput{
-		BuyerID:         uuid.New(),
-		PricingSnapshot: &PricingSnapshot{},
+		BuyerID:   buyerID,
+		ProductID: productID,
+		AuctionID: auctionID,
+		PricingSnapshot: &PricingSnapshot{
+			TokenID:                 uuid.New(),
+			UnitPrice:               money.New(100_000),
+			AuctionID:               &auctionID,
+			ShippingSetupName:       "x",
+			ShippingTransportType:   "x",
+			DiscountedProductAmount: 100_000,
+		},
+		AuctionFacts: &AuctionCheckoutFacts{
+			AuctionID:              auctionID,
+			ProductID:              productID,
+			BuyerID:                buyerID,
+			SellerID:               uuid.New(),
+			SettlementType:         orderentity.AuctionSettlementBidWin,
+			EffectivePrice:         100_000,
+			ShippingResolvedAt:     &now,
+			WinningBidRecordedAt:   &now,
+			WinningBidProofPresent: true,
+		},
 	})
 	require.ErrorIs(t, err, auth.ErrCommerceRestricted,
 		"restricted buyer must be blocked by the real order-creation boundary")

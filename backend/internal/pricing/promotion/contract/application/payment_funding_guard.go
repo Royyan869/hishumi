@@ -9,7 +9,6 @@ import (
 	billingapp "github.com/hishumi/backend/internal/finance/billing/application"
 	billingentity "github.com/hishumi/backend/internal/finance/billing/entity"
 	contractEntity "github.com/hishumi/backend/internal/pricing/promotion/contract/entity"
-	promoentity "github.com/hishumi/backend/internal/pricing/promotion/entity"
 	"github.com/hishumi/backend/pkg/db"
 )
 
@@ -68,31 +67,19 @@ func (s *PromotionContractService) ensureExternalCreativePayableForPayment(
 	tx db.Tx,
 	contractID uuid.UUID,
 ) error {
-	targets, err := s.targets.ListTargets(ctx, tx, contractID)
+	creative, err := s.creatives.GetCreativeByContract(ctx, tx, contractID)
 	if err != nil {
 		return fmt.Errorf("lock promotion creative: %w", err)
 	}
-	for _, target := range targets {
-		if target == nil || target.TargetType != promoentity.TargetTypeExternalCreative {
-			continue
-		}
-		creative, err := s.creatives.GetCreativeByID(ctx, tx, target.TargetID)
-		if err != nil {
-			return fmt.Errorf("lock promotion creative: %w", err)
-		}
-		if creative == nil {
-			continue
-		}
-		if creative.Status != contractEntity.CreativeStatusActive || creative.NormalizedDestinationURL == "" {
-			continue
-		}
-		hasMedia, err := s.creatives.CreativeHasActiveMedia(ctx, tx, creative.ID)
-		if err != nil {
-			return fmt.Errorf("lock promotion creative: %w", err)
-		}
-		if hasMedia {
-			return nil
-		}
+	if creative == nil || creative.Status != contractEntity.CreativeStatusActive || creative.NormalizedDestinationURL == "" {
+		return ErrPromotionCreativeInvalidated
 	}
-	return ErrPromotionCreativeInvalidated
+	hasMedia, err := s.creatives.CreativeHasActiveMedia(ctx, tx, creative.ID)
+	if err != nil {
+		return fmt.Errorf("lock promotion creative: %w", err)
+	}
+	if !hasMedia {
+		return ErrPromotionCreativeInvalidated
+	}
+	return nil
 }

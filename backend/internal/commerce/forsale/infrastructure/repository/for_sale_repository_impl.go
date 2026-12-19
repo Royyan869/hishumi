@@ -265,6 +265,36 @@ func (r *ForSaleRepositoryImpl) UpdateStatus(ctx context.Context, tx db.Tx, for_
 	return nil
 }
 
+func (r *ForSaleRepositoryImpl) SyncSellerOrigin(ctx context.Context, tx db.Tx, sellerID uuid.UUID, provinceID, cityID string) error {
+	if sellerID == uuid.Nil {
+		return fmt.Errorf("seller id is required")
+	}
+	if provinceID == "" || cityID == "" {
+		_, err := tx.Exec(ctx, `
+			UPDATE for_sales
+			SET province_id = NULL,
+			    city_id = NULL,
+			    updated_at = NOW()
+			WHERE seller_id = $1 AND status = 'active'
+		`, sellerID)
+		if err != nil {
+			return fmt.Errorf("clear For Sale origin failed: %w", err)
+		}
+		return nil
+	}
+	_, err := tx.Exec(ctx, `
+		UPDATE for_sales
+		SET province_id = $2,
+		    city_id = $3,
+		    updated_at = NOW()
+		WHERE seller_id = $1 AND status = 'active'
+	`, sellerID, provinceID, cityID)
+	if err != nil {
+		return fmt.Errorf("sync For Sale origin failed: %w", err)
+	}
+	return nil
+}
+
 // HealDeferredListings reactivates a seller's parked listings with the
 // validated origin. Set-based and status-guarded: only
 // seller_id + status='deferred' rows move. sold_at is cleared (a healed row

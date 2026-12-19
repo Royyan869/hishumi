@@ -284,6 +284,30 @@ func (r *PricingTokenRepositoryImpl) MarkAsUsedTx(
 	return nil
 }
 
+// MarkAsUnusedTx releases a token previously linked to the supplied order.
+// Idempotent when the token is already unused or bound to another order.
+func (r *PricingTokenRepositoryImpl) MarkAsUnusedTx(
+	ctx context.Context,
+	tx db.Tx,
+	tokenID uuid.UUID,
+	orderID uuid.UUID,
+) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE pricing_tokens
+		SET is_used = false,
+		    used_at = NULL,
+		    order_id = NULL,
+		    updated_at = NOW()
+		WHERE id = $1
+		  AND is_used = true
+		  AND order_id = $2
+	`, tokenID, orderID)
+	if err != nil {
+		return fmt.Errorf("mark pricing token as unused failed: %w", err)
+	}
+	return nil
+}
+
 // DeleteExpiredTokensTx deletes expired tokens that are older than the specified duration.
 func (r *PricingTokenRepositoryImpl) DeleteExpiredTokensTx(
 	ctx context.Context,

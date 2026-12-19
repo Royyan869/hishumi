@@ -18,6 +18,7 @@ import (
 	withdrawrepo "github.com/hishumi/backend/internal/finance/infrastructure/repository"
 	"github.com/hishumi/backend/internal/finance/worker"
 	"github.com/hishumi/backend/internal/middleware"
+	"github.com/hishumi/backend/internal/platform/capability"
 	"github.com/hishumi/backend/internal/platform/masking"
 	"github.com/hishumi/backend/internal/platform/mediaresolve"
 	"github.com/hishumi/backend/internal/platform/response"
@@ -477,8 +478,6 @@ func (h *AdminPayoutHandler) ApproveWithdrawal(c *gin.Context) {
 		response.NotFound(c, "Withdrawal not found")
 		return
 	}
-	statusBefore := withdrawal.Status
-
 	if err := h.withdrawService.ApproveWithdraw(ctx, actorID, withdrawalID); err != nil {
 		var bankBlocked *application.ErrWithdrawalBankAccountNotApproved
 		if errors.As(err, &bankBlocked) {
@@ -498,18 +497,8 @@ func (h *AdminPayoutHandler) ApproveWithdrawal(c *gin.Context) {
 		return
 	}
 
-	// Log admin action (non-transactional; service logs atomically within tx)
-	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(actorID, "admin_withdrawal_approved", "withdrawal", withdrawalID, map[string]interface{}{
-		"amount":        withdrawal.Amount,
-		"seller_id":     withdrawal.SellerID.String(),
-		"admin_notes":   req.Notes,
-		"status_before": statusBefore,
-		"status_after":  withdrawrepo.WithdrawalStatusProcessing,
-	})); err != nil {
-		response.InternalServerError(c, "Failed to record audit")
-		return
-	}
-
+	// The authoritative admin audit record is written atomically inside
+	// WithdrawService.ApproveWithdraw in the same transaction as the mutation.
 	response.Success(c, gin.H{
 		"message":       "Withdrawal approved and payout committed for manual execution",
 		"withdrawal_id": withdrawalID.String(),
@@ -710,18 +699,8 @@ func (h *AdminPayoutHandler) RecoverWithdrawal(c *gin.Context) {
 		return
 	}
 
-	// Non-transactional admin audit mirror (the authoritative audit record is
-	// written atomically inside RecoverWithdrawal).
-	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(actorID, "admin_withdrawal_recovered", "withdrawal", withdrawalID, map[string]interface{}{
-		"action":        result.Action,
-		"from_status":   result.FromStatus,
-		"to_status":     result.ToStatus,
-		"ledger_posted": result.LedgerPosted,
-	})); err != nil {
-		response.InternalServerError(c, "Failed to record audit")
-		return
-	}
-
+	// The authoritative admin audit record is written atomically inside
+	// WithdrawService.RecoverWithdrawal in the same transaction as the mutation.
 	response.Success(c, gin.H{
 		"message":       "Withdrawal recovery applied",
 		"withdrawal_id": result.WithdrawalID.String(),
@@ -867,8 +846,6 @@ func (h *AdminPayoutHandler) RejectWithdrawal(c *gin.Context) {
 		response.NotFound(c, "Withdrawal not found")
 		return
 	}
-	statusBefore := withdrawal.Status
-
 	if err := h.withdrawService.RejectWithdraw(ctx, actorID, withdrawalID); err != nil {
 		if strings.Contains(err.Error(), "cannot reject") {
 			h.log.Warn("Invalid status for rejection",
@@ -883,18 +860,8 @@ func (h *AdminPayoutHandler) RejectWithdrawal(c *gin.Context) {
 		return
 	}
 
-	// Log admin action
-	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(actorID, "admin_withdrawal_rejected", "withdrawal", withdrawalID, map[string]interface{}{
-		"amount":        withdrawal.Amount,
-		"seller_id":     withdrawal.SellerID.String(),
-		"reason":        req.Reason,
-		"status_before": statusBefore,
-		"status_after":  withdrawrepo.WithdrawalStatusFailed,
-	})); err != nil {
-		response.InternalServerError(c, "Failed to record audit")
-		return
-	}
-
+	// The authoritative admin audit record is written atomically inside
+	// WithdrawService.RejectWithdraw in the same transaction as the mutation.
 	response.Success(c, gin.H{
 		"message":       "Withdrawal rejected and funds returned to seller",
 		"withdrawal_id": withdrawalID.String(),
@@ -968,16 +935,8 @@ func (h *AdminPayoutHandler) MarkWithdrawalProcessed(c *gin.Context) {
 		return
 	}
 
-	// Log admin action
-	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(actorID, "admin_withdrawal_marked_processed", "withdrawal", withdrawalID, map[string]interface{}{
-		"amount":            withdrawal.Amount,
-		"seller_id":         withdrawal.SellerID.String(),
-		"completion_method": "manual",
-	})); err != nil {
-		response.InternalServerError(c, "Failed to record audit")
-		return
-	}
-
+	// The authoritative admin audit record is written atomically inside
+	// WithdrawService.MarkProcessed in the same transaction as the mutation.
 	response.Success(c, gin.H{
 		"message":       "Withdrawal marked as processed (manually completed)",
 		"withdrawal_id": withdrawalID.String(),
@@ -1027,10 +986,12 @@ func decodeWhitelistAuditCursor(token string) (*withdrawrepo.WhitelistAuditCurso
 // (default 50, max 200), cursor=<opaque token> to continue from the previous
 // page. The log is ordered (created_at DESC, id DESC); there is deliberately
 // no total and no page number because the log is append-only.
-// Requires: finance.withdraw.read capability.
+// Requires: finance.payout_whitelist_audit.read capability. This capability
+// is deliberately separate from finance.withdraw.read and grants read-only
+// access to the payout whitelist audit projection only.
 func (h *AdminPayoutHandler) ListWhitelistAudit(c *gin.Context) {
-	if !middleware.HasCapability(c, "finance.withdraw.read") {
-		response.Forbidden(c, "finance.withdraw.read capability required")
+	if !middleware.HasCapability(c, capability.CapFinancePayoutWhitelistAuditRead.String()) {
+		response.Forbidden(c, capability.CapFinancePayoutWhitelistAuditRead.String()+" capability required")
 		return
 	}
 	if h.whitelistAuditRepo == nil {

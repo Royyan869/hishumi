@@ -655,7 +655,7 @@ class SearchRepositoryImpl implements SearchRepository {
       case 'auction':
         type = SearchResultType.auction;
         id = dto.auctionId ?? dto.contractId;
-      case 'external_creative':
+      case 'external_ad':
         type = SearchResultType.externalProduct;
         id = dto.contractId;
       default:
@@ -684,7 +684,7 @@ class SearchRepositoryImpl implements SearchRepository {
         if (dto.endAt != null) 'endAt': dto.endAt,
         if (dto.status != null) 'status': dto.status,
         if (dto.externalUrl != null) 'externalUrl': dto.externalUrl,
-        if (dto.targetType == 'external_creative') 'isExternal': true,
+        if (dto.targetType == 'external_ad') 'isExternal': true,
       },
       createdAt: DateTime.now(),
       isPromoted: true,

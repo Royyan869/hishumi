@@ -110,6 +110,7 @@ export async function getLedgerTransactions(params?: {
 
 /**
  * Get payout whitelist audit log (read-only)
+ * Requires: finance.payout_whitelist_audit.read (separate from withdrawal read)
  * GET /api/v1/admin/payouts/whitelist/audit
  */
 export async function getWhitelistAudit(params?: {

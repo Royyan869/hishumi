@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/hishumi/backend/internal/audit"
 	orderEntity "github.com/hishumi/backend/internal/commerce/order/entity"
 	"github.com/hishumi/backend/internal/commerce/order/resolution/entity"
 	"github.com/hishumi/backend/internal/commerce/order/resolution/repository"
@@ -121,6 +122,7 @@ type Service struct {
 	refunds      RefundExecutor
 	orderRelease OrderReleaser
 	outbox       Outbox
+	audit        audit.Port
 	log          *zap.Logger
 }
 
@@ -141,6 +143,12 @@ func (s *Service) SetLogger(l *zap.Logger) {
 	if l != nil {
 		s.log = l
 	}
+}
+
+// SetAuditPort wires the canonical AuditPort used for mandatory admin audit
+// records written atomically in the same transaction as resolution mutations.
+func (s *Service) SetAuditPort(port audit.Port) {
+	s.audit = port
 }
 
 // CreateInput is the buyer's one-door problem submission. The buyer never
@@ -397,6 +405,17 @@ func (s *Service) AdminDecide(ctx context.Context, caseID, adminID uuid.UUID, in
 			"decided_by": reviewerOf(c),
 		}); err != nil {
 			return err
+		}
+		if s.audit != nil {
+			if err := s.audit.RecordTx(ctx, tx, audit.AdminEntry(adminID, audit.ActionResolutionDecided, audit.TargetTypeResolutionCase, c.ID, map[string]any{
+				"decision":      string(in.Decision),
+				"amount":        adminAmountOf(c),
+				"notes_present": in.Notes != nil,
+				"order_id":      c.OrderID.String(),
+				"seller_id":     c.SellerID.String(),
+			})); err != nil {
+				return fmt.Errorf("record resolution decision audit: %w", err)
+			}
 		}
 		return nil
 	})

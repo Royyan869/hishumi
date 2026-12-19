@@ -85,37 +85,26 @@ func assertNoWithdrawalSideEffects(t *testing.T, ctx context.Context, tdb *testd
 	}))
 }
 
-func TestWithdrawGates_RealDB_NonSellerRejectedWithoutSideEffects(t *testing.T) {
+func TestWithdrawGates_RealDB_NoSubscriptionWithApprovedKYCPassesIdentityGate(t *testing.T) {
 	tdb, svc, sellerID, _, cleanup := setupWithdrawalIntegrationService(t, 500000)
 	defer cleanup()
 
+	// No seller_subscriptions row at all: Owner decision OQ-P1A-01 RESOLVED
+	// means withdrawal does not require a subscription (nor a subscription
+	// identity row). Account-active + approved KYC + reviewed bank + balance
+	// are the gates.
 	svc.roleChecker = stubSellerIdentity{isSeller: false}
 	svc.verificationService = stubVerificationResult{verified: true}
 
 	ctx := context.Background()
-	_, err := svc.RequestWithdrawal(ctx, CanonicalRequestWithdrawalInput{SellerID: sellerID, Amount: 100000})
-	var notSeller *ErrSellerIdentityRequired
-	require.True(t, errors.As(err, &notSeller), "never-seller must be rejected, got: %v", err)
-	require.Equal(t, sellerID, notSeller.SellerID)
+	out, err := svc.RequestWithdrawal(ctx, CanonicalRequestWithdrawalInput{SellerID: sellerID, Amount: 100000})
+	require.NoError(t, err, "approved-KYC user without seller subscription must be allowed to withdraw")
+	require.NotNil(t, out)
+	require.Equal(t, sellerID, out.SellerID)
 
-	assertNoWithdrawalSideEffects(t, ctx, tdb, sellerID)
-}
-
-func TestWithdrawGates_RealDB_SellerIdentityReadErrorFailsClosed(t *testing.T) {
-	tdb, svc, sellerID, _, cleanup := setupWithdrawalIntegrationService(t, 500000)
-	defer cleanup()
-
-	svc.roleChecker = stubSellerIdentity{err: errors.New("seller identity store unavailable")}
-	svc.verificationService = stubVerificationResult{verified: true}
-
-	ctx := context.Background()
-	_, err := svc.RequestWithdrawal(ctx, CanonicalRequestWithdrawalInput{SellerID: sellerID, Amount: 100000})
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "check seller identity")
-	var notSeller *ErrSellerIdentityRequired
-	require.False(t, errors.As(err, &notSeller), "read failure must not masquerade as a business denial")
-
-	assertNoWithdrawalSideEffects(t, ctx, tdb, sellerID)
+	var withdrawals int64
+	require.NoError(t, tdb.Pool().QueryRow(ctx, `SELECT COUNT(*) FROM withdrawals WHERE seller_id = $1`, sellerID).Scan(&withdrawals))
+	require.Equal(t, int64(1), withdrawals)
 }
 
 func TestWithdrawGates_RealDB_KYCNotApprovedRejectedWithoutSideEffects(t *testing.T) {
@@ -181,8 +170,8 @@ func TestWithdrawGates_RealDB_CanonicalSellerIdentityEndToEnd(t *testing.T) {
 
 	realChecker := auth.NewRoleCheckerDB(database, &mockAdminAuditLogger{})
 
-	// An expired subscription still owns a subscription row: seller identity
-	// holds, so payout stays available after expiry.
+	// An expired subscription still owns a subscription row: payout stays
+	// available after expiry.
 	_, err := tdb.Pool().Exec(ctx, `
 		INSERT INTO seller_subscriptions (
 			user_id, status, started_at, expires_at, duration_days, amount_paid, payment_id
@@ -198,9 +187,11 @@ func TestWithdrawGates_RealDB_CanonicalSellerIdentityEndToEnd(t *testing.T) {
 	require.NoError(t, err, "expired seller with approved KYC must be allowed to withdraw")
 	require.NotNil(t, out)
 
-	// A user with no subscription row is not a seller, even with balance.
+	// A user with no subscription row is still allowed: subscription is not
+	// a withdrawal gate (OQ-P1A-01 RESOLVED). Gated by account/KYC/ledger/bank.
 	neverSeller := uuid.New()
 	_, err = svc.RequestWithdrawal(ctx, CanonicalRequestWithdrawalInput{SellerID: neverSeller, Amount: 100000})
+	require.Error(t, err, "unrelated user without ledger authority/bank must still fail downstream gates")
 	var notSeller *ErrSellerIdentityRequired
-	require.True(t, errors.As(err, &notSeller), "never-seller must be rejected by the canonical identity query")
+	require.False(t, errors.As(err, &notSeller), "failure must come from financial/KYC gates, not subscription identity")
 }

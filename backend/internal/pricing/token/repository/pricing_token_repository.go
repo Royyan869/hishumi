@@ -24,6 +24,11 @@ type PricingTokenRepository interface {
 	// transaction.
 	MarkAsUsedTx(ctx context.Context, tx db.Tx, tokenID uuid.UUID, orderID uuid.UUID) error
 
+	// MarkAsUnusedTx releases a token previously consumed by the same order.
+	// Idempotent: returns nil when the token is already unused or not linked
+	// to the supplied order.
+	MarkAsUnusedTx(ctx context.Context, tx db.Tx, tokenID uuid.UUID, orderID uuid.UUID) error
+
 	// DeleteExpiredTokensTx deletes expired tokens that are older than the specified duration.
 	// This is a maintenance operation to clean up old tokens.
 	DeleteExpiredTokensTx(ctx context.Context, tx db.Tx, olderThan string) (int64, error)

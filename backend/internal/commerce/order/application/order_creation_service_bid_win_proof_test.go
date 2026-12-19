@@ -9,12 +9,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	auctionentity "github.com/hishumi/backend/internal/commerce/auction/entity"
 	orderentity "github.com/hishumi/backend/internal/commerce/order/entity"
 	"github.com/hishumi/backend/internal/identity/auth"
 	idempotencyRepo "github.com/hishumi/backend/internal/platform/idempotency/repository"
 	"github.com/hishumi/backend/pkg/db"
-	"github.com/hishumi/backend/pkg/money"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -33,41 +31,13 @@ func (t *proofTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.Com
 	return t.happyPathTx.Exec(ctx, sql, args...)
 }
 
-func newBidWinProofFixture(t *testing.T) (
-	*OrderCreationService,
-	CreateFromAuctionInput,
-	*happyPathOrderRepo,
-	*happyPathAuctionObligationRepo,
-	*happyPathPricingTokenRepo,
-	*happyPathWinningBidLookup,
-) {
+func newBidWinProofFixture(t *testing.T) (*OrderCreationService, CreateFromAuctionInput, *happyPathOrderRepo) {
 	t.Helper()
 	svc, saleInput, orderRepo := newHappyPathFixtures(t)
-	auctionRepo := svc.auctionObligationRepo.(*happyPathAuctionObligationRepo)
-	auction := auctionRepo.auction
+	auction := happyPathAuction(svc)
 	winnerID := saleInput.BuyerID
 	winningBid := int64(100_000)
-
-	auction.Status = auctionentity.StatusWaitingSettlement
-	auction.SettlementMethod = auctionentity.SettlementMethodBidWin
-	auction.OrderID = nil
-	auction.ShippingResolvedAt = nil
-	auction.CurrentWinnerID = &winnerID
-	auction.CurrentBid = &winningBid
-	auction.EndAt = time.Now().Add(-time.Hour)
-
-	tokenRepo := svc.pricingTokenLookup.(*happyPathPricingTokenRepo)
-	bidLookup := svc.winningBidLookup.(*happyPathWinningBidLookup)
-	recordedAt := time.Now().Add(-2 * time.Hour)
-	bidLookup.bid = &auctionentity.AuctionBid{
-		ID:             uuid.New(),
-		AuctionID:      auction.ID,
-		BidderID:       winnerID,
-		Amount:         winningBid,
-		IdempotencyKey: uuid.NewString(),
-		CreatedAt:      time.Now(),
-		RecordedAt:     &recordedAt,
-	}
+	now := time.Now()
 
 	input := CreateFromAuctionInput{
 		AuctionID:       auction.ID,
@@ -76,118 +46,107 @@ func newBidWinProofFixture(t *testing.T) (
 		AddressID:       saleInput.AddressID,
 		ShippingSetupID: saleInput.ShippingSetupID,
 		PricingSnapshot: saleInput.PricingSnapshot,
-		RecipientName:   saleInput.RecipientName,
-		RecipientPhone:  saleInput.RecipientPhone,
+		AuctionFacts: &AuctionCheckoutFacts{
+			AuctionID:              auction.ID,
+			ProductID:              auction.ProductID,
+			BuyerID:                winnerID,
+			SellerID:               auction.SellerID,
+			SettlementType:         orderentity.AuctionSettlementBidWin,
+			EffectivePrice:         winningBid,
+			ShippingResolvedAt:     &now,
+			WinningBidRecordedAt:   &now,
+			WinningBidProofPresent: true,
+		},
+		RecipientName:  saleInput.RecipientName,
+		RecipientPhone: saleInput.RecipientPhone,
 	}
-	return svc, input, orderRepo, auctionRepo, tokenRepo, bidLookup
+	return svc, input, orderRepo
 }
 
-// TestCreateFromAuction_BidWinObligationProofRejectsInvalidState proves the
-// application boundary rejects every invalid Auction/Bid/Pricing proof before
-// any Order, order-item, outbox, or Auction mutation.
-func TestCreateFromAuction_BidWinObligationProofRejectsInvalidState(t *testing.T) {
+// TestCreateFromAuction_RejectsInvalidSettlementFacts proves the Order domain
+// rejects malformed/missing Auction-domain facts before any Order mutation.
+// The Auction-origin proof itself is owned and tested by the Auction domain.
+func TestCreateFromAuction_RejectsInvalidSettlementFacts(t *testing.T) {
 	tests := []struct {
 		name      string
-		mutate    func(*OrderCreationService, *CreateFromAuctionInput, *happyPathAuctionObligationRepo, *happyPathPricingTokenRepo, *happyPathWinningBidLookup)
+		mutate    func(*CreateFromAuctionInput)
 		wantErr   error
 		wantInMsg string
 	}{
 		{
-			name: "auction not ended or buy-now available",
-			mutate: func(_ *OrderCreationService, _ *CreateFromAuctionInput, auctionRepo *happyPathAuctionObligationRepo, _ *happyPathPricingTokenRepo, _ *happyPathWinningBidLookup) {
-				auctionRepo.auction.Status = auctionentity.StatusActive
-				auctionRepo.auction.BuyNowPrice = nil
-			},
-			wantInMsg: "auction is not available for checkout",
+			name:      "missing facts",
+			mutate:    func(in *CreateFromAuctionInput) { in.AuctionFacts = nil },
+			wantInMsg: "auction settlement facts are required",
 		},
 		{
-			name: "winner mismatch",
-			mutate: func(_ *OrderCreationService, _ *CreateFromAuctionInput, auctionRepo *happyPathAuctionObligationRepo, _ *happyPathPricingTokenRepo, _ *happyPathWinningBidLookup) {
-				other := uuid.New()
-				auctionRepo.auction.CurrentWinnerID = &other
-			},
-			wantErr: auctionentity.ErrNotWinner,
+			name:      "auction mismatch",
+			mutate:    func(in *CreateFromAuctionInput) { in.AuctionFacts.AuctionID = uuid.New() },
+			wantInMsg: "auction settlement facts mismatch",
 		},
 		{
-			name: "settlement method mismatch",
-			mutate: func(_ *OrderCreationService, _ *CreateFromAuctionInput, auctionRepo *happyPathAuctionObligationRepo, _ *happyPathPricingTokenRepo, _ *happyPathWinningBidLookup) {
-				auctionRepo.auction.SettlementMethod = auctionentity.SettlementMethodBuyNow
-			},
-			wantInMsg: "settlement method mismatch",
+			name:      "buyer mismatch",
+			mutate:    func(in *CreateFromAuctionInput) { in.AuctionFacts.BuyerID = uuid.New() },
+			wantInMsg: "auction settlement facts mismatch",
 		},
 		{
-			name: "bid row missing",
-			mutate: func(_ *OrderCreationService, _ *CreateFromAuctionInput, _ *happyPathAuctionObligationRepo, _ *happyPathPricingTokenRepo, bidLookup *happyPathWinningBidLookup) {
-				bidLookup.bid = nil
-			},
-			wantInMsg: "winning bid proof missing",
+			name:      "product mismatch",
+			mutate:    func(in *CreateFromAuctionInput) { in.AuctionFacts.ProductID = uuid.New() },
+			wantInMsg: "auction settlement facts mismatch",
 		},
 		{
-			name: "bid amount mismatch",
-			mutate: func(_ *OrderCreationService, _ *CreateFromAuctionInput, _ *happyPathAuctionObligationRepo, _ *happyPathPricingTokenRepo, bidLookup *happyPathWinningBidLookup) {
-				bidLookup.bid.Amount -= 1_000
-			},
-			wantInMsg: "winning bid proof mismatch",
-		},
-		{
-			name: "product auction mismatch",
-			mutate: func(_ *OrderCreationService, in *CreateFromAuctionInput, _ *happyPathAuctionObligationRepo, _ *happyPathPricingTokenRepo, _ *happyPathWinningBidLookup) {
-				in.ProductID = uuid.New()
+			name: "seller mismatch",
+			mutate: func(in *CreateFromAuctionInput) {
+				in.AuctionFacts.SellerID = uuid.New()
 			},
 			wantInMsg: "auction product or seller mismatch",
 		},
 		{
-			name: "order already bound",
-			mutate: func(_ *OrderCreationService, _ *CreateFromAuctionInput, auctionRepo *happyPathAuctionObligationRepo, _ *happyPathPricingTokenRepo, _ *happyPathWinningBidLookup) {
-				bound := uuid.New()
-				auctionRepo.auction.OrderID = &bound
-			},
-			wantErr: auctionentity.ErrAlreadySettled,
+			name:      "missing auction seller",
+			mutate:    func(in *CreateFromAuctionInput) { in.AuctionFacts.SellerID = uuid.Nil },
+			wantInMsg: "seller is required",
 		},
 		{
-			name: "deadline passed",
-			mutate: func(_ *OrderCreationService, _ *CreateFromAuctionInput, auctionRepo *happyPathAuctionObligationRepo, _ *happyPathPricingTokenRepo, _ *happyPathWinningBidLookup) {
-				auctionRepo.auction.EndAt = time.Now().Add(-25 * time.Hour)
-			},
-			wantErr: auctionentity.ErrSettlementDeadlinePassed,
-		},
-		{
-			name: "authoritative token price mismatch",
-			mutate: func(_ *OrderCreationService, _ *CreateFromAuctionInput, _ *happyPathAuctionObligationRepo, tokenRepo *happyPathPricingTokenRepo, _ *happyPathWinningBidLookup) {
-				tokenRepo.token.UnitPrice = money.New(tokenRepo.token.UnitPrice.Int64() + 5_000)
-			},
+			name:      "price mismatch",
+			mutate:    func(in *CreateFromAuctionInput) { in.AuctionFacts.EffectivePrice = 99_000 },
 			wantInMsg: "auction price mismatch",
 		},
 		{
-			name: "caller snapshot forged",
-			mutate: func(_ *OrderCreationService, in *CreateFromAuctionInput, _ *happyPathAuctionObligationRepo, _ *happyPathPricingTokenRepo, _ *happyPathWinningBidLookup) {
-				copied := *in.PricingSnapshot
-				copied.UnitPrice = money.New(copied.UnitPrice.Int64() - 1_000)
-				in.PricingSnapshot = &copied
-			},
-			wantInMsg: "auction pricing snapshot does not match authoritative pricing token",
-		},
-		{
-			name: "pricing token missing",
-			mutate: func(_ *OrderCreationService, _ *CreateFromAuctionInput, _ *happyPathAuctionObligationRepo, tokenRepo *happyPathPricingTokenRepo, _ *happyPathWinningBidLookup) {
-				tokenRepo.token = nil
-			},
-			wantInMsg: "pricing token not found",
+			name:      "missing token snapshot",
+			mutate:    func(in *CreateFromAuctionInput) { in.PricingSnapshot = nil },
+			wantInMsg: "pricing_snapshot is required",
 		},
 		{
 			name: "payment method supplied for bid-win",
-			mutate: func(_ *OrderCreationService, in *CreateFromAuctionInput, _ *happyPathAuctionObligationRepo, _ *happyPathPricingTokenRepo, _ *happyPathWinningBidLookup) {
+			mutate: func(in *CreateFromAuctionInput) {
 				code := "bank_transfer"
 				in.PaymentMethodCode = &code
 			},
 			wantInMsg: "payment_method_code must be omitted for auction bid-win orders",
 		},
+		{
+			name: "bid-win missing proof",
+			mutate: func(in *CreateFromAuctionInput) {
+				in.AuctionFacts.WinningBidRecordedAt = nil
+				in.AuctionFacts.WinningBidProofPresent = false
+			},
+			wantInMsg: "winning bid proof",
+		},
+		{
+			name:      "bid-win missing shipping resolution",
+			mutate:    func(in *CreateFromAuctionInput) { in.AuctionFacts.ShippingResolvedAt = nil },
+			wantInMsg: "shipping resolution anchor is required",
+		},
+		{
+			name:      "unknown settlement type",
+			mutate:    func(in *CreateFromAuctionInput) { in.AuctionFacts.SettlementType = "other" },
+			wantInMsg: "auction settlement method mismatch",
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			svc, input, orderRepo, auctionRepo, tokenRepo, bidLookup := newBidWinProofFixture(t)
-			tc.mutate(svc, &input, auctionRepo, tokenRepo, bidLookup)
+			svc, input, orderRepo := newBidWinProofFixture(t)
+			tc.mutate(&input)
 
 			tx := &proofTx{}
 			order, err := svc.CreateFromAuction(context.Background(), tx, input)
@@ -203,63 +162,16 @@ func TestCreateFromAuction_BidWinObligationProofRejectsInvalidState(t *testing.T
 			require.Equal(t, 0, orderRepo.createOrderCalls, "rejected proof must persist no Order")
 			require.Equal(t, 0, orderRepo.createOrderItemCalls, "rejected proof must persist no order item")
 			require.Equal(t, 0, tx.execCalls, "rejected proof must write no outbox/audit rows")
-			require.Equal(t, 0, auctionRepo.updateCalls, "rejected proof must not mutate the Auction")
-			if tc.name != "order already bound" {
-				require.Nil(t, auctionRepo.auction.OrderID, "rejected proof must not bind the Auction")
-			}
-		})
-	}
-}
-
-// TestCreateFromAuction_BidWinProofFailsClosedWhenAuthorityUnwired proves a
-// direct service caller cannot bypass obligation proof when a proof authority
-// is not wired.
-func TestCreateFromAuction_BidWinProofFailsClosedWhenAuthorityUnwired(t *testing.T) {
-	tests := []struct {
-		name      string
-		mutate    func(*OrderCreationService)
-		wantInMsg string
-	}{
-		{
-			name:      "auction obligation repository",
-			mutate:    func(svc *OrderCreationService) { svc.auctionObligationRepo = nil },
-			wantInMsg: "auction obligation repository not configured",
-		},
-		{
-			name:      "pricing token authority",
-			mutate:    func(svc *OrderCreationService) { svc.pricingTokenLookup = nil },
-			wantInMsg: "auction pricing token authority not configured",
-		},
-		{
-			name:      "winning bid lookup",
-			mutate:    func(svc *OrderCreationService) { svc.winningBidLookup = nil },
-			wantInMsg: "winning bid authority not configured",
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			svc, input, orderRepo, auctionRepo, _, _ := newBidWinProofFixture(t)
-			tc.mutate(svc)
-
-			tx := &proofTx{}
-			order, err := svc.CreateFromAuction(context.Background(), tx, input)
-
-			require.Error(t, err)
-			require.Contains(t, err.Error(), tc.wantInMsg)
-			require.Nil(t, order)
-			require.Equal(t, 0, orderRepo.createOrderCalls)
-			require.Equal(t, 0, tx.execCalls)
-			require.Equal(t, 0, auctionRepo.updateCalls)
 		})
 	}
 }
 
 // TestCreateFromAuction_BidWinValidWinnerWithExpiredSeller proves a valid
 // bid-win obligation is not blocked by seller subscription expiry (market-entry
-// authority is false) and binds the Order to the Auction in the same call.
+// authority is false). The Order transaction no longer mutates Auction state;
+// that binding is done by the Auction domain command.
 func TestCreateFromAuction_BidWinValidWinnerWithExpiredSeller(t *testing.T) {
-	svc, input, orderRepo, auctionRepo, _, _ := newBidWinProofFixture(t)
-	// Seller subscription expired/lapsed: market-entry authority is false.
+	svc, input, orderRepo := newBidWinProofFixture(t)
 	svc.roleChecker = checkoutFakeRoleChecker{hasCapability: false}
 
 	tx := &proofTx{}
@@ -270,42 +182,28 @@ func TestCreateFromAuction_BidWinValidWinnerWithExpiredSeller(t *testing.T) {
 	require.Equal(t, orderentity.OrderSourceAuction, order.SourceType)
 	require.Equal(t, input.AuctionID, order.SourceID)
 	require.Equal(t, input.BuyerID, order.BuyerID)
-	require.Equal(t, auctionRepo.auction.SellerID, order.SellerID)
+	require.Equal(t, input.AuctionFacts.SellerID, order.SellerID)
 	require.Equal(t, int64(100_000), order.UnitPrice.Int64())
 	require.Nil(t, order.PaymentMethodCode, "bid-win order must be created unbound")
 	require.Equal(t, 1, orderRepo.createOrderCalls)
 	require.Equal(t, 1, orderRepo.createOrderItemCalls)
-	require.Equal(t, 1, auctionRepo.updateCalls)
-	require.NotNil(t, auctionRepo.auction.OrderID)
-	require.Equal(t, order.ID, *auctionRepo.auction.OrderID)
-	require.Equal(t, auctionentity.StatusWaitingSettlement, auctionRepo.auction.Status,
-		"bid-win binding keeps the auction waiting_settlement until payment settles")
-	require.Equal(t, auctionentity.SettlementMethodBidWin, auctionRepo.auction.SettlementMethod)
-	require.NotNil(t, auctionRepo.auction.ShippingResolvedAt)
 	require.WithinDuration(t,
-		auctionRepo.auction.ShippingResolvedAt.Add(24*time.Hour),
+		input.AuctionFacts.ShippingResolvedAt.Add(24*time.Hour),
 		order.PaymentExpiresAt, 2*time.Second)
 }
 
 // TestCreateFromAuction_BidWinOrderAllowedForSuspendedOrBannedSeller proves a
 // valid bid-win obligation remains creatable by the buyer when the seller's
-// account security status is suspended or banned. Seller account status is not
-// Seller Market Authority: the winner's existing transaction obligation is not
-// erased, while seller-side actions still require an active account.
+// account security status is suspended or banned.
 func TestCreateFromAuction_BidWinOrderAllowedForSuspendedOrBannedSeller(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		status string
 		err    error
-	}{
-		{name: "suspended", status: "suspended", err: auth.ErrAccountSuspended},
-		{name: "banned", status: "banned", err: auth.ErrAccountBanned},
-	} {
+	}{{name: "suspended", status: "suspended", err: auth.ErrAccountSuspended}, {name: "banned", status: "banned", err: auth.ErrAccountBanned}} {
 		t.Run(tc.name, func(t *testing.T) {
-			svc, input, orderRepo, auctionRepo, _, _ := newBidWinProofFixture(t)
-			sellerID := auctionRepo.auction.SellerID
-			// Both seller market authority and account security report the
-			// seller as ineligible; the winner's obligation must still settle.
+			svc, input, orderRepo := newBidWinProofFixture(t)
+			sellerID := input.AuctionFacts.SellerID
 			svc.roleChecker = checkoutFakeRoleChecker{hasCapability: false}
 			svc.accountStatusChecker = &completionAccountStatusStub{
 				ensureFn: func(userID uuid.UUID) error {
@@ -334,44 +232,15 @@ func TestCreateFromAuction_BidWinOrderAllowedForSuspendedOrBannedSeller(t *testi
 			require.Nil(t, order.PaymentMethodCode, "bid-win order must be created unbound")
 			require.Equal(t, 1, orderRepo.createOrderCalls)
 			require.Equal(t, 1, orderRepo.createOrderItemCalls)
-			require.Equal(t, 1, auctionRepo.updateCalls)
-			require.NotNil(t, auctionRepo.auction.OrderID)
-			require.Equal(t, order.ID, *auctionRepo.auction.OrderID)
-			require.Equal(t, auctionentity.StatusWaitingSettlement, auctionRepo.auction.Status)
-			require.Equal(t, auctionentity.SettlementMethodBidWin, auctionRepo.auction.SettlementMethod)
 		})
 	}
-}
-
-// TestCreateFromAuction_BidWinDoubleSettlement_Rejected proves a second
-// settlement attempt on the same Auction is rejected by the locked binding.
-func TestCreateFromAuction_BidWinDoubleSettlement_Rejected(t *testing.T) {
-	svc, input, orderRepo, auctionRepo, _, _ := newBidWinProofFixture(t)
-
-	first, err := svc.CreateFromAuction(context.Background(), &proofTx{}, input)
-	require.NoError(t, err)
-	require.NotNil(t, first)
-	require.Equal(t, 1, orderRepo.createOrderCalls)
-	updatesAfterFirst := auctionRepo.updateCalls
-
-	second, err := svc.CreateFromAuction(context.Background(), &proofTx{}, input)
-	require.ErrorIs(t, err, auctionentity.ErrAlreadySettled)
-	require.Nil(t, second)
-	require.Equal(t, 1, orderRepo.createOrderCalls, "no second Order may be created")
-	require.Equal(t, updatesAfterFirst, auctionRepo.updateCalls, "no second Auction binding may be written")
 }
 
 // TestCreateFromAuction_BuyNowStillRequiresMarketAuthority distinguishes a new
 // buy-now sale from an existing bid-win obligation.
 func TestCreateFromAuction_BuyNowStillRequiresMarketAuthority(t *testing.T) {
-	svc, input, orderRepo, auctionRepo, _, _ := newBidWinProofFixture(t)
-	auction := auctionRepo.auction
-	buyNow := int64(100_000)
-	auction.Status = auctionentity.StatusActive
-	auction.SettlementMethod = ""
-	auction.CurrentWinnerID = nil
-	auction.CurrentBid = nil
-	auction.BuyNowPrice = &buyNow
+	svc, input, orderRepo := newBidWinProofFixture(t)
+	input.AuctionFacts.SettlementType = orderentity.AuctionSettlementBuyNow
 	input.PaymentMethodCode = stringPtr("bank_transfer")
 	svc.roleChecker = checkoutFakeRoleChecker{hasCapability: false}
 
@@ -380,7 +249,6 @@ func TestCreateFromAuction_BuyNowStillRequiresMarketAuthority(t *testing.T) {
 	require.ErrorIs(t, err, auth.ErrMarketAuthorityRequired)
 	require.Nil(t, order)
 	require.Equal(t, 0, orderRepo.createOrderCalls)
-	require.Equal(t, 0, auctionRepo.updateCalls)
 }
 
 type completionAccountStatusStub struct {

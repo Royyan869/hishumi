@@ -528,100 +528,34 @@ func TestRequestWithdrawal_VerificationGate_NotSubmitted(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// GUARD 1 — Seller identity gate for RequestWithdrawal (5C)
+// Bank Account / Withdrawal subscription-independence invariant
+// (Owner decision OQ-P1A-01 RESOLVED)
 // ---------------------------------------------------------------------------
-//
-// Matrix under test:
-//
-//   seller identity  | verification | expected
-//   ─────────────────┼──────────────┼──────────────────
-//   never-seller     | approved     | BLOCKED by ErrSellerIdentityRequired
-//   never-seller     | rejected     | BLOCKED by identity gate (before KYC read)
-//   identity unread  | approved     | BLOCKED fail-closed (read error)
-//   seller (expired) | approved     | passes (identity is subscription-row
-//                    |              | existence, not an active subscription)
-
+// RequestWithdrawal no longer requires a seller subscription (active, expired,
+// or even a subscription row). Remaining gates: account-active, KYC approved,
+// ledger authority/balance, single in-flight, reviewed bank, ownership.
 type mockRoleCheckerWithIdentity struct {
 	mockRoleChecker
-	isSeller    bool
-	isSellerErr error
+	called bool
 }
 
 func (m *mockRoleCheckerWithIdentity) IsSeller(ctx context.Context, userID uuid.UUID) (bool, error) {
-	return m.isSeller, m.isSellerErr
+	m.called = true
+	return false, nil
 }
 
-func buildServiceForSellerIdentityGateTest(
-	isSeller bool,
-	isSellerErr error,
-	verificationStatus verificationentity.Status,
-) *WithdrawService {
-	svc := buildServiceForAccountGateTest(nil, verificationStatus)
-	svc.roleChecker = &mockRoleCheckerWithIdentity{isSeller: isSeller, isSellerErr: isSellerErr}
-	return svc
-}
+func TestRequestWithdrawal_DoesNotRequireSellerSubscription(t *testing.T) {
+	identity := &mockRoleCheckerWithIdentity{}
+	svc := buildServiceForAccountGateTest(nil, verificationentity.StatusApproved)
+	svc.roleChecker = identity
 
-func TestRequestWithdrawal_SellerIdentityGate_NonSellerRejected(t *testing.T) {
-	svc := buildServiceForSellerIdentityGateTest(false, nil, verificationentity.StatusApproved)
-	sellerID := uuid.New()
-	_, err := svc.RequestWithdrawal(context.Background(), CanonicalRequestWithdrawalInput{
-		SellerID: sellerID,
-		Amount:   100_000,
-	})
-	if err == nil {
-		t.Fatal("expected error for never-seller, got nil")
-	}
-	var notSeller *ErrSellerIdentityRequired
-	if !errors.As(err, &notSeller) {
-		t.Fatalf("expected ErrSellerIdentityRequired for never-seller, got: %v", err)
-	}
-	if notSeller.SellerID != sellerID {
-		t.Fatalf("expected SellerID %s, got %s", sellerID, notSeller.SellerID)
-	}
-}
-
-func TestRequestWithdrawal_SellerIdentityGate_NonSellerBlockedBeforeKYCGate(t *testing.T) {
-	// Identity precedes verification: even a rejected KYC row must surface
-	// the identity denial, proving no KYC read is required to reject.
-	svc := buildServiceForSellerIdentityGateTest(false, nil, verificationentity.StatusRejected)
-	_, err := svc.RequestWithdrawal(context.Background(), CanonicalRequestWithdrawalInput{
-		SellerID: uuid.New(),
-		Amount:   100_000,
-	})
-	var notSeller *ErrSellerIdentityRequired
-	if !errors.As(err, &notSeller) {
-		t.Fatalf("expected ErrSellerIdentityRequired before KYC evaluation, got: %v", err)
-	}
-}
-
-func TestRequestWithdrawal_SellerIdentityGate_ReadErrorFailsClosed(t *testing.T) {
-	readErr := errors.New("seller identity store unavailable")
-	svc := buildServiceForSellerIdentityGateTest(false, readErr, verificationentity.StatusApproved)
-	_, err := svc.RequestWithdrawal(context.Background(), CanonicalRequestWithdrawalInput{
-		SellerID: uuid.New(),
-		Amount:   100_000,
-	})
-	if err == nil {
-		t.Fatal("expected fail-closed error for identity read failure, got nil")
-	}
-	if !strings.Contains(err.Error(), "check seller identity") {
-		t.Fatalf("expected wrapped identity read error, got: %v", err)
-	}
-	var notSeller *ErrSellerIdentityRequired
-	if errors.As(err, &notSeller) {
-		t.Fatalf("read failure must not masquerade as a business denial, got: %v", err)
-	}
-}
-
-func TestRequestWithdrawal_SellerIdentityGate_SellerPassesToNextGates(t *testing.T) {
-	svc := buildServiceForSellerIdentityGateTest(true, nil, verificationentity.StatusApproved)
 	err := callRequestWithdrawalSafe(svc, uuid.New(), 100_000)
-	if err == nil {
-		t.Fatal("expected downstream error (authority not fully configured), got nil")
+	if identity.called {
+		t.Fatal("RequestWithdrawal must not call IsSeller / seller-subscription identity")
 	}
 	var notSeller *ErrSellerIdentityRequired
 	if errors.As(err, &notSeller) {
-		t.Fatalf("seller should pass the identity gate, got: %v", err)
+		t.Fatalf("withdrawal must not fail with ErrSellerIdentityRequired: %v", err)
 	}
 }
 
@@ -853,7 +787,7 @@ func TestRequestWithdrawal_BankReviewGate_DeletedBank_Rejected(t *testing.T) {
 //   admin role WITHOUT capability   | BLOCKED (forbidden)
 //   finance.withdraw.review + admin | PASS (reaches tx)
 //   no actor in context             | BLOCKED (forbidden)
-//   system caller                   | PASS (bypasses check)
+//   system caller without capability | BLOCKED (sentinel never bypasses security)
 
 func TestMarkProcessed_CapabilityOnly_Passes(t *testing.T) {
 	svc := setupTestService(&mockDB{
@@ -920,7 +854,7 @@ func TestMarkProcessed_NoActorInContext_Blocked(t *testing.T) {
 	}
 }
 
-func TestMarkProcessed_SystemCaller_Bypasses(t *testing.T) {
+func TestMarkProcessed_SystemCaller_CannotBypassCapability(t *testing.T) {
 	svc := setupTestService(&mockDB{
 		WithTxFunc: func(ctx context.Context, fn func(tx db.Tx) error) error {
 			return fn(&mockTx{})
@@ -928,8 +862,8 @@ func TestMarkProcessed_SystemCaller_Bypasses(t *testing.T) {
 	})
 
 	err := svc.MarkProcessed(context.Background(), auth.SystemCallerID, uuid.New())
-	if err != nil && strings.Contains(err.Error(), "forbidden") {
-		t.Fatalf("system caller should bypass capability check, got: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "forbidden") {
+		t.Fatalf("system caller without capability must be forbidden, got: %v", err)
 	}
 }
 

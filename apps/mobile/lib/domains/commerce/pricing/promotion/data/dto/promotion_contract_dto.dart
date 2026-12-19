@@ -32,6 +32,8 @@ class PromotionContractDto {
   // Truthful cause of finalization; null while non-terminal and on historical
   // rows finalized before the reason existed. Never rendered raw to sellers.
   final String? terminalReason;
+  // Optional campaign placement binding (closed V1 placement set).
+  final String? placement;
   // Review lifecycle decision metadata (backend ContractResponse §review).
   // submitted_at is always present; the rest are null until the Admin review
   // decision they describe has happened. review_reason is non-null only on a
@@ -71,6 +73,7 @@ class PromotionContractDto {
     this.pausedAt,
     this.pauseReason,
     this.terminalReason,
+    this.placement,
     required this.submittedAt,
     this.approvedAt,
     this.rejectedAt,
@@ -105,6 +108,7 @@ class PromotionContractDto {
       pausedAt: json['paused_at'] as String?,
       pauseReason: json['pause_reason'] as String?,
       terminalReason: json['terminal_reason'] as String?,
+      placement: json['placement'] as String?,
       submittedAt: json['submitted_at'] as String? ?? '',
       approvedAt: json['approved_at'] as String?,
       rejectedAt: json['rejected_at'] as String?,
@@ -174,7 +178,7 @@ class PromotionContractListDto {
 /// One entry of the promotion product queue in the canonical backend shape.
 ///
 /// WIRE AUTHORITY: the create/preview-funding request `targets[]` array, each
-/// entry carrying `target_type` (for_sale / auction / external_creative) and
+/// entry carrying `target_type` (for_sale / auction / external_ad) and
 /// `target_id` (uuid string). The backend owns every queue rule
 /// (minimum 1, maximum 10, duplicates, kind match, ownership, eligibility).
 /// This is transport only â€” never a mobile business authority.
@@ -321,7 +325,7 @@ class PromotionTargetDto {
 class PromotionContractTargetDto {
   final String id;
   final String contractId;
-  final String targetType; // for_sale | auction | external_creative
+  final String targetType; // for_sale | auction | external_ad
   final String targetId;
   final int position;
   final String addedAt;
@@ -377,6 +381,7 @@ class CreatePromotionContractRequestDto {
   final bool nationwide;
   final List<PromotionTargetDto> targets;
   final PromotionCreativeInputDto? creative;
+  final String? placement;
 
   CreatePromotionContractRequestDto({
     required this.kind,
@@ -386,6 +391,7 @@ class CreatePromotionContractRequestDto {
     required this.nationwide,
     required this.targets,
     this.creative,
+    this.placement,
   });
 
   Map<String, dynamic> toJson() => {
@@ -396,6 +402,7 @@ class CreatePromotionContractRequestDto {
     'nationwide': nationwide,
     if (targets.isNotEmpty) 'targets': targets.map((t) => t.toJson()).toList(),
     if (creative != null) 'creative': creative!.toJson(),
+    if (placement != null && placement!.isNotEmpty) 'placement': placement,
   };
 }
 

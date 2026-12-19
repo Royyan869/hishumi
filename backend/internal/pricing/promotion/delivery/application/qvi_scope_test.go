@@ -65,11 +65,11 @@ func TestBillableForContractKind_Matrix(t *testing.T) {
 
 	require.True(t, promoentity.IsBillableForContractKind(internal, promoentity.TargetTypeForSale))
 	require.True(t, promoentity.IsBillableForContractKind(internal, promoentity.TargetTypeAuction))
-	require.False(t, promoentity.IsBillableForContractKind(internal, promoentity.TargetTypeExternalCreative),
+	require.False(t, promoentity.IsBillableForContractKind(internal, promoentity.TargetTypeExternalAd),
 		"an internal contract must never bill an external creative")
 
-	require.True(t, promoentity.IsBillableForContractKind(external, promoentity.TargetTypeExternalCreative),
-		"an external contract bills its external_creative object")
+	require.True(t, promoentity.IsBillableForContractKind(external, promoentity.TargetTypeExternalAd),
+		"an external contract bills its external_ad object")
 	require.False(t, promoentity.IsBillableForContractKind(external, promoentity.TargetTypeForSale),
 		"an external contract must never bill a for_sale listing")
 	require.False(t, promoentity.IsBillableForContractKind(external, promoentity.TargetTypeAuction))

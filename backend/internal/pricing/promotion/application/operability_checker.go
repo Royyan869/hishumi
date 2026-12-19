@@ -85,9 +85,9 @@ func (c *OperabilityCheckerImpl) checkOperability(
 			return false, "auction_not_found", nil
 		}
 		return c.checkAuctionOperability(ctx, q, lockClause, now, *targetID)
-	case entity.TargetTypeExternalCreative:
+	case entity.TargetTypeExternalAd:
 		if targetID == nil {
-			return false, "external_creative_not_found", nil
+			return false, "external_ad_not_found", nil
 		}
 		return c.checkExternalCreativeOperability(ctx, q, lockClause, now, *targetID)
 	default:
@@ -113,7 +113,7 @@ func (c *OperabilityCheckerImpl) ValidateOwnership(
 			return fmt.Errorf("auction not found")
 		}
 		return c.validateAuctionOwnership(ctx, userID, *targetID)
-	case entity.TargetTypeExternalCreative:
+	case entity.TargetTypeExternalAd:
 		if targetID == nil {
 			return fmt.Errorf("external creative not found")
 		}
@@ -363,15 +363,15 @@ func (c *OperabilityCheckerImpl) checkExternalCreativeOperability(
 	err := q.QueryRow(ctx, query, creativeID).Scan(&status, &normalizedURL, &sellerID)
 	if err != nil {
 		if err == pgx.ErrNoRows {
-			return false, "external_creative_not_found", nil
+			return false, "external_ad_not_found", nil
 		}
 		return false, "", fmt.Errorf("failed to check external creative operability: %w", err)
 	}
 	if status != "active" {
-		return false, "external_creative_invalid", nil
+		return false, "external_ad_invalid", nil
 	}
 	if normalizedURL == "" {
-		return false, "external_creative_invalid", nil
+		return false, "external_ad_invalid", nil
 	}
 	var mediaFound int
 	err = q.QueryRow(ctx, `
@@ -385,7 +385,7 @@ func (c *OperabilityCheckerImpl) checkExternalCreativeOperability(
 	`, creativeID).Scan(&mediaFound)
 	if err != nil {
 		if err == pgx.ErrNoRows {
-			return false, "external_creative_missing_media", nil
+			return false, "external_ad_missing_media", nil
 		}
 		return false, "", fmt.Errorf("failed to check external creative media: %w", err)
 	}

@@ -242,17 +242,49 @@ func (s *FinanceService) ApplyPromotionCreditToBudget(
 		return 0, uuid.Nil, fmt.Errorf("lock promotion allocation balance: %w", err)
 	}
 
-	idempotencyKey := fmt.Sprintf("promotion_credit_allocation_%s", promotionID.String())
-	exists, err := pr.TransactionExistsByKey(ctx, tx, idempotencyKey)
-	if err != nil {
-		return 0, uuid.Nil, fmt.Errorf("promotion credit allocation duplicate-check: %w", err)
-	}
-	if exists {
-		applied := allocationBal.Int64()
-		if applied > budget {
-			applied = budget
+	keyFor := func(n int) string {
+		if n == 0 {
+			return fmt.Sprintf("promotion_credit_allocation_%s", promotionID.String())
 		}
-		return applied, allocationID, nil
+		return fmt.Sprintf("promotion_credit_allocation_%s_reapply_%d", promotionID.String(), n)
+	}
+	reverseKeyFor := func(n int) string {
+		if n == 0 {
+			return fmt.Sprintf("promotion_credit_allocation_reversal_%s", promotionID.String())
+		}
+		return fmt.Sprintf("promotion_credit_allocation_reversal_%s_%d", promotionID.String(), n)
+	}
+	idempotencyKey := keyFor(0)
+	needsApply := true
+	for gen := 0; gen < 1000; gen++ {
+		candidate := keyFor(gen)
+		exists, checkErr := pr.TransactionExistsByKey(ctx, tx, candidate)
+		if checkErr != nil {
+			return 0, uuid.Nil, fmt.Errorf("promotion credit allocation duplicate-check: %w", checkErr)
+		}
+		if !exists {
+			idempotencyKey = candidate
+			needsApply = true
+			break
+		}
+		reversed, revErr := pr.TransactionExistsByKey(ctx, tx, reverseKeyFor(gen))
+		if revErr != nil {
+			return 0, uuid.Nil, fmt.Errorf("promotion credit reversal check: %w", revErr)
+		}
+		if !reversed {
+			applied := allocationBal.Int64()
+			if applied > budget {
+				applied = budget
+			}
+			return applied, allocationID, nil
+		}
+		if gen == 999 {
+			return 0, uuid.Nil, fmt.Errorf("promotion credit generation exhausted for %s", promotionID)
+		}
+		needsApply = false
+	}
+	if !needsApply {
+		return 0, uuid.Nil, fmt.Errorf("promotion credit allocation generation unresolved for %s", promotionID)
 	}
 
 	creditID, err := s.ledgerRepo.GetOrCreateUserAccount(ctx, tx, finance.AccountPromotionCredit, sellerID)
@@ -574,12 +606,42 @@ func (s *FinanceService) RecordPromotionContractFunding(
 	if err != nil {
 		return err
 	}
-	idempotencyKey := fmt.Sprintf("promotion_contract_funding_%s", contractID.String())
-	exists, err := pr.TransactionExistsByKey(ctx, tx, idempotencyKey)
-	if err != nil {
-		return fmt.Errorf("promotion contract funding duplicate-check: %w", err)
+	keyFor := func(n int) string {
+		if n == 0 {
+			return fmt.Sprintf("promotion_contract_funding_%s", contractID.String())
+		}
+		return fmt.Sprintf("promotion_contract_funding_%s_reapply_%d", contractID.String(), n)
 	}
-	if exists {
+	reverseKeyFor := func(n int) string {
+		if n == 0 {
+			return fmt.Sprintf("promotion_contract_funding_reversal_%s", contractID.String())
+		}
+		return fmt.Sprintf("promotion_contract_funding_reversal_%s_%d", contractID.String(), n)
+	}
+	idempotencyKey := keyFor(0)
+	needsApply := false
+	for gen := 0; gen < 1000; gen++ {
+		exists, err := pr.TransactionExistsByKey(ctx, tx, keyFor(gen))
+		if err != nil {
+			return fmt.Errorf("promotion contract funding duplicate-check: %w", err)
+		}
+		if !exists {
+			idempotencyKey = keyFor(gen)
+			needsApply = true
+			break
+		}
+		reversed, err := pr.TransactionExistsByKey(ctx, tx, reverseKeyFor(gen))
+		if err != nil {
+			return fmt.Errorf("promotion contract funding reversal check: %w", err)
+		}
+		if !reversed {
+			return nil
+		}
+		if gen == 999 {
+			return fmt.Errorf("promotion contract funding generation exhausted for %s", contractID)
+		}
+	}
+	if !needsApply {
 		return nil
 	}
 
@@ -603,6 +665,75 @@ func (s *FinanceService) RecordPromotionContractFunding(
 		idempotencyKey, "promotion_contract_funding", contractID, nil, nil, entries,
 	); err != nil {
 		return fmt.Errorf("record promotion contract funding ledger: %w", err)
+	}
+	return nil
+}
+
+// ReversePromotionContractFundingTx reverses the currently active direct
+// funding generation when the Promotion activation transaction failed after
+// Finance funding committed. The reversal is idempotent per generation.
+func (s *FinanceService) ReversePromotionContractFundingTx(
+	ctx context.Context,
+	tx db.Tx,
+	contractID uuid.UUID,
+	sellerID uuid.UUID,
+	amount int64,
+) error {
+	if contractID == uuid.Nil || sellerID == uuid.Nil || amount <= 0 {
+		return fmt.Errorf("ReversePromotionContractFunding: contract_id, seller_id and positive amount required")
+	}
+	pr, err := s.promotionRepo()
+	if err != nil {
+		return err
+	}
+	applyKey := func(n int) string {
+		if n == 0 {
+			return fmt.Sprintf("promotion_contract_funding_%s", contractID.String())
+		}
+		return fmt.Sprintf("promotion_contract_funding_%s_reapply_%d", contractID.String(), n)
+	}
+	reverseKey := func(n int) string {
+		if n == 0 {
+			return fmt.Sprintf("promotion_contract_funding_reversal_%s", contractID.String())
+		}
+		return fmt.Sprintf("promotion_contract_funding_reversal_%s_%d", contractID.String(), n)
+	}
+	for gen := 0; gen < 1000; gen++ {
+		applied, err := pr.TransactionExistsByKey(ctx, tx, applyKey(gen))
+		if err != nil {
+			return fmt.Errorf("promotion contract funding reversal apply-check: %w", err)
+		}
+		if !applied {
+			continue
+		}
+		reversed, err := pr.TransactionExistsByKey(ctx, tx, reverseKey(gen))
+		if err != nil {
+			return fmt.Errorf("promotion contract funding reversal duplicate-check: %w", err)
+		}
+		if reversed {
+			continue
+		}
+		allocationID, err := pr.GetHolderAccountID(ctx, tx, finance.AccountPromotionAllocation, sellerID, contractID)
+		if err != nil {
+			return fmt.Errorf("get promotion allocation account: %w", err)
+		}
+		allocationBal, err := s.ledgerRepo.GetAccountBalanceForUpdate(ctx, tx, allocationID)
+		if err != nil {
+			return fmt.Errorf("lock promotion allocation balance: %w", err)
+		}
+		if allocationBal.Int64() < amount {
+			return ErrPromotionAllocationInsufficient
+		}
+		bankSettlementID, err := s.ledgerRepo.GetSystemAccountID(ctx, tx, finance.AccountBankSettlement)
+		if err != nil {
+			return fmt.Errorf("get bank settlement account: %w", err)
+		}
+		entries := []ledgerepo.Entry{
+			{AccountID: allocationID, Amount: money.New(amount)},
+			{AccountID: bankSettlementID, Amount: money.New(-amount)},
+		}
+		return s.postLedger(ctx, tx, "ReversePromotionContractFunding",
+			reverseKey(gen), "promotion_contract_funding_reversal", contractID, nil, nil, entries)
 	}
 	return nil
 }

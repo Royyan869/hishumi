@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	auctionEntity "github.com/hishumi/backend/internal/commerce/auction/entity"
 	"github.com/hishumi/backend/internal/commerce/forsale/entity"
 	forSaleRepoImpl "github.com/hishumi/backend/internal/commerce/forsale/infrastructure/repository"
 	forSalerepo "github.com/hishumi/backend/internal/commerce/forsale/repository"
@@ -62,22 +61,6 @@ import (
 // Used by OrderCreationService to validate product is not in auction settlement.
 type AuctionStatusChecker interface {
 	GetAuctionStatusByProductID(ctx context.Context, tx db.Tx, productID uuid.UUID) (*string, error)
-}
-
-// AuctionObligationRepository is the canonical locked-Auction boundary used by
-// OrderCreationService to prove an auction settlement obligation (and to bind
-// the created order back onto the auction) inside the order transaction.
-// Implemented by the Commerce/Auction repository; nil fails closed.
-type AuctionObligationRepository interface {
-	GetForUpdate(ctx context.Context, tx db.Tx, auctionID uuid.UUID) (*auctionEntity.Auction, error)
-	UpdateTx(ctx context.Context, tx db.Tx, auction *auctionEntity.Auction) error
-}
-
-// AuctionPricingTokenLookup is the canonical authoritative pricing source for
-// auction checkout: the persisted, locked pricing token row. The request's
-// pricing snapshot is verified against this row; nil fails closed.
-type AuctionPricingTokenLookup interface {
-	GetByTokenForUpdate(ctx context.Context, tx db.Tx, token uuid.UUID) (*pricingtokenentity.PricingToken, error)
 }
 
 // CheckoutAddressResolver resolves and validates a buyer's shipping address
@@ -275,22 +258,24 @@ type OrderCreationService struct {
 	configService          *platformconfigApp.ConfigService
 	commentRepo            contentrepo.CommentRepository
 	auditService           *auditApp.AuditService          // OBSERVABILITY: Audit logging service
-	auctionRepo            AuctionStatusChecker            // BNR: Check auction settlement status
-	auctionObligationRepo  AuctionObligationRepository     // BID-WIN / AUCTION: locked obligation proof + order binding
-	pricingTokenLookup     AuctionPricingTokenLookup       // BID-WIN / AUCTION: authoritative pricing token verification
 	commerceGovRepo        commercegov.Repository          // COMMERCE RESTRICTION: canonical restriction checker
 	buyerKYCGuard          BuyerKYCGuard                   // Canonical global KYC authority for the Buy threshold
 	blockGuard             commerceShared.TxBlockAuthority // BLOCK: bilateral relationship authority for new transactions (fail-closed when unwired)
-	winningBidLookup       WinningBidLookup                // Authoritative winning-bid row proof for bid-win obligation + Block exception
 }
 
-// WinningBidLookup resolves the authoritative winning-bid record for bid-win
-// checkout: the winner's own latest bid on the auction. Implemented by the
-// canonical auction bid repository; it proves both the settlement obligation
-// (bid row exists with the winning amount) and the Block-exception provenance
-// (recorded_at predates the active block episode). A nil lookup fails closed.
-type WinningBidLookup interface {
-	GetUserLastBidForAuction(ctx context.Context, tx db.Tx, bidderID, auctionID uuid.UUID) (*auctionEntity.AuctionBid, error)
+// AuctionCheckoutFacts is the authoritative settlement fact handed to the
+// Order domain by the Auction domain's checkout command. Order never locks or
+// mutates Auction rows itself.
+type AuctionCheckoutFacts struct {
+	AuctionID              uuid.UUID
+	ProductID              uuid.UUID
+	BuyerID                uuid.UUID
+	SellerID               uuid.UUID
+	SettlementType         orderentity.AuctionSettlementType
+	EffectivePrice         int64
+	ShippingResolvedAt     *time.Time
+	WinningBidRecordedAt   *time.Time
+	WinningBidProofPresent bool
 }
 
 // SetBlockGuard wires the canonical bilateral block authority into the order
@@ -299,26 +284,6 @@ type WinningBidLookup interface {
 // refused while this is unwired.
 func (s *OrderCreationService) SetBlockGuard(guard commerceShared.TxBlockAuthority) {
 	s.blockGuard = guard
-}
-
-// SetAuctionObligationRepository wires the canonical locked-Auction
-// repository used to prove auction settlement obligations and bind the created
-// order to the auction inside the same transaction. Fail-closed while unwired.
-func (s *OrderCreationService) SetAuctionObligationRepository(repo AuctionObligationRepository) {
-	s.auctionObligationRepo = repo
-}
-
-// SetPricingTokenLookup wires the canonical persisted pricing-token lookup
-// used to verify auction pricing snapshots against the authoritative token.
-// Fail-closed while unwired.
-func (s *OrderCreationService) SetPricingTokenLookup(lookup AuctionPricingTokenLookup) {
-	s.pricingTokenLookup = lookup
-}
-
-// SetWinningBidLookup wires the authoritative winning-bid resolver used for
-// bid-win obligation proof and the Block exception. Fail-closed while unwired.
-func (s *OrderCreationService) SetWinningBidLookup(lookup WinningBidLookup) {
-	s.winningBidLookup = lookup
 }
 
 // NewOrderCreationService creates a new OrderCreationService.
@@ -331,7 +296,7 @@ func NewOrderCreationService(
 	actorResolver capabilityEntity.ActorResolver, // SERVICE LAYER ENFORCEMENT
 	auditService *auditApp.AuditService, // OBSERVABILITY: Audit service
 	productShippingRepo shippingRepoImpl.ProductShippingSetupRepository, // DI: Product shipping options
-	auctionStatusChecker AuctionStatusChecker, // BNR: Auction status checker (optional)
+	_ AuctionStatusChecker, // retained constructor slot; cross-domain reads go through checkout ports
 ) *OrderCreationService {
 	return &OrderCreationService{
 		repo:                orderRepoImpl.NewOrderRepository(),
@@ -356,7 +321,6 @@ func NewOrderCreationService(
 		configService:        configService,
 		commentRepo:          contentRepoImpl.NewCommentRepository(),
 		auditService:         auditService,
-		auctionRepo:          auctionStatusChecker,
 	}
 }
 
@@ -432,11 +396,10 @@ func (s *OrderCreationService) requireBidWinBlockEligibility(
 	buyerID uuid.UUID,
 	sellerID uuid.UUID,
 	winningBid int64,
-	bid *auctionEntity.AuctionBid,
+	winningBidAmount *int64,
+	winningBidRecordedAt *time.Time,
 ) error {
-	// The caller has already proven the authoritative winning bid row for the
-	// locked auction; nil means the proof was not supplied.
-	if bid == nil {
+	if winningBidAmount == nil || *winningBidAmount != winningBid {
 		return fmt.Errorf("winning bid proof not supplied; refusing bid-win checkout")
 	}
 
@@ -457,7 +420,7 @@ func (s *OrderCreationService) requireBidWinBlockEligibility(
 	// episode start proves nothing: deny as a block denial (never reveal which
 	// side blocked). Strictly-before is required; equality is denied
 	// conservatively.
-	if bid.Amount != winningBid || bid.RecordedAt == nil || !bid.RecordedAt.Before(*episodeStart) {
+	if winningBidRecordedAt == nil || !winningBidRecordedAt.Before(*episodeStart) {
 		return &commerceShared.BlockedByRelationshipError{ActorID: buyerID, CounterpartyID: sellerID}
 	}
 	return nil
@@ -843,9 +806,10 @@ func (s *OrderCreationService) checkShippingQuoteIdempotency(
 // ============================================================================
 
 // CreateFromAuctionInput contains parameters for creating an order from an
-// auction. Settlement type, winner, winning price, seller and shipping-
-// resolution anchor are NOT caller inputs: OrderCreationService derives them
-// from the locked Auction and the verified authoritative pricing token.
+// auction. Settlement type, seller, winning price and shipping-resolution
+// anchor come from the Auction domain's authoritative checkout facts; the
+// pricing snapshot comes from the Pricing domain's consumed token. Order never
+// locks or writes Auction/Pricing tables directly.
 type CreateFromAuctionInput struct {
 	AuctionID       uuid.UUID
 	ProductID       uuid.UUID
@@ -861,11 +825,18 @@ type CreateFromAuctionInput struct {
 	RecipientPhone *string
 	ProvinceCode   string // Deprecated: Use AddressID instead
 	CityCode       string // Deprecated: Use AddressID instead
-	// PricingSnapshot carries the pricing-token reference and (for buy-now
-	// only) the bound payment-method class/fee. The service locks the token and
-	// verifies the authoritative snapshot; caller pricing is never trusted.
+	// PricingSnapshot carries the authoritative pricing-token snapshot (and,
+	// for buy-now only, the bound payment-method class/fee resolved by the
+	// checkout orchestrator). Never built from client-supplied prices.
 	PricingSnapshot *PricingSnapshot
-	IdempotencyKey  *string // Optional: HTTP idempotency key for safe retries
+	// AuctionFacts is the authoritative settlement obligation returned by the
+	// Auction domain's BindOrderForCheckout command.
+	AuctionFacts *AuctionCheckoutFacts
+	// OrderID is the pre-generated identity owned by the checkout intent. When
+	// set, the created order row uses this exact identity so Pricing/Auction
+	// reservations bind to the same order without a cross-domain transaction.
+	OrderID        uuid.UUID
+	IdempotencyKey *string // Optional: HTTP idempotency key for safe retries
 	// PaymentMethodCode is the exact method the buyer selected at checkout. It
 	// is REQUIRED for auction buy-now and MUST be omitted for bid-win (which
 	// selects a method at Order Detail; first payment binds).
@@ -903,8 +874,8 @@ func auctionOrderPaymentExpiry(
 }
 
 // BuildPricingSnapshotFromToken maps the persisted pricing token to the
-// immutable order pricing snapshot. It is the ONE builder shared by HTTP order
-// creation and the application-level auction obligation proof.
+// immutable order pricing snapshot. It is the ONE builder shared by the
+// checkout orchestrator and application-level order creation.
 func BuildPricingSnapshotFromToken(token *pricingtokenentity.PricingToken) *PricingSnapshot {
 	if token == nil {
 		return nil
@@ -950,157 +921,66 @@ func BuildPricingSnapshotFromToken(token *pricingtokenentity.PricingToken) *Pric
 	}
 }
 
-// verifyPricingSnapshotAgainstToken keeps caller-supplied pricing from
-// becoming authority. For bid-win (unbound) every base and charge field must
-// match the persisted token; for buy-now the base fields must match while the
-// handler-bound fee, total and method class are checked separately.
-func verifyPricingSnapshotAgainstToken(
-	requested *PricingSnapshot,
-	authoritative *PricingSnapshot,
-	includeBoundCharges bool,
-) error {
-	if requested == nil {
-		return fmt.Errorf("auction pricing snapshot is required")
+func verifyAuctionCheckoutFacts(input CreateFromAuctionInput, snapshot *PricingSnapshot, facts *AuctionCheckoutFacts) (orderentity.AuctionSettlementType, int64, time.Time, error) {
+	if facts == nil {
+		return "", 0, time.Time{}, fmt.Errorf("auction settlement facts are required")
 	}
-	if authoritative == nil {
-		return fmt.Errorf("authoritative auction pricing snapshot unavailable")
+	if facts.AuctionID != input.AuctionID || facts.ProductID != input.ProductID || facts.BuyerID != input.BuyerID {
+		return "", 0, time.Time{}, fmt.Errorf("auction settlement facts mismatch: auction=%s product=%s buyer=%s",
+			facts.AuctionID, facts.ProductID, facts.BuyerID)
 	}
-	if requested.TokenID != authoritative.TokenID {
-		return fmt.Errorf("auction pricing token id mismatch")
+	if snapshot == nil || snapshot.TokenID == uuid.Nil {
+		return "", 0, time.Time{}, fmt.Errorf("auction pricing token is required")
 	}
-	if requested.UnitPrice.Int64() != authoritative.UnitPrice.Int64() ||
-		requested.Subtotal.Int64() != authoritative.Subtotal.Int64() ||
-		requested.ShippingTotal.Int64() != authoritative.ShippingTotal.Int64() ||
-		requested.CommissionPercent != authoritative.CommissionPercent ||
-		requested.CommissionAmount.Int64() != authoritative.CommissionAmount.Int64() ||
-		requested.EscrowAmount.Int64() != authoritative.EscrowAmount.Int64() ||
-		requested.DiscountAmount.Int64() != authoritative.DiscountAmount.Int64() ||
-		requested.DiscountedProductAmount != authoritative.DiscountedProductAmount ||
-		requested.ShippingSetupName != authoritative.ShippingSetupName ||
-		requested.ShippingTransportType != authoritative.ShippingTransportType ||
-		!sameOptionalUUID(requested.ShippingQuoteID, authoritative.ShippingQuoteID) ||
-		!sameOptionalUUID(requested.ChatID, authoritative.ChatID) {
-		return fmt.Errorf("auction pricing snapshot does not match authoritative pricing token")
+	if snapshot.AuctionID == nil || *snapshot.AuctionID != facts.AuctionID {
+		return "", 0, time.Time{}, fmt.Errorf("pricing token auction mismatch: token=%v auction=%s", snapshot.AuctionID, facts.AuctionID)
 	}
-	if includeBoundCharges {
-		if requested.ServiceFeeAmount.Int64() != authoritative.ServiceFeeAmount.Int64() ||
-			requested.TotalPayableAmount.Int64() != authoritative.TotalPayableAmount.Int64() {
-			return fmt.Errorf("auction pricing snapshot charges do not match authoritative pricing token")
+	if snapshot.UnitPrice.Int64() != facts.EffectivePrice {
+		return "", 0, time.Time{}, fmt.Errorf("auction price mismatch: pricing_token=%d auction=%d", snapshot.UnitPrice.Int64(), facts.EffectivePrice)
+	}
+	if facts.SellerID == uuid.Nil {
+		return "", 0, time.Time{}, fmt.Errorf("auction settlement facts seller is required")
+	}
+	settlementType := facts.SettlementType
+	var shippingResolvedAt time.Time
+	switch settlementType {
+	case orderentity.AuctionSettlementBidWin:
+		if input.PaymentMethodCode != nil && *input.PaymentMethodCode != "" {
+			return "", 0, time.Time{}, fmt.Errorf("payment_method_code must be omitted for auction bid-win orders")
 		}
-	}
-	return nil
-}
-
-// verifyAuctionPricingToken locks the persisted pricing token and verifies its
-// binding (buyer, product, auction, address, shipping mode), its authoritative
-// unit price against the locked Auction, and the caller snapshot against the
-// token. It returns the authoritative token-derived snapshot.
-func (s *OrderCreationService) verifyAuctionPricingToken(
-	ctx context.Context,
-	tx db.Tx,
-	input CreateFromAuctionInput,
-	requested *PricingSnapshot,
-	product *productentity.Product,
-	auction *auctionEntity.Auction,
-	expectedUnitPrice int64,
-	includeBoundCharges bool,
-) (*PricingSnapshot, error) {
-	if s.pricingTokenLookup == nil {
-		return nil, fmt.Errorf("auction pricing token authority not configured; refusing auction checkout")
-	}
-	if requested == nil || requested.TokenID == uuid.Nil {
-		return nil, fmt.Errorf("auction pricing token is required")
-	}
-	token, err := s.pricingTokenLookup.GetByTokenForUpdate(ctx, tx, requested.TokenID)
-	if err != nil {
-		if errors.Is(err, pricingtokenentity.ErrTokenNotFound) {
-			return nil, fmt.Errorf("pricing token not found")
+		if !facts.WinningBidProofPresent {
+			return "", 0, time.Time{}, fmt.Errorf("winning bid proof missing: auction settlement facts lack bid provenance")
 		}
-		return nil, fmt.Errorf("failed to lock pricing token: %w", err)
+		if facts.ShippingResolvedAt == nil {
+			return "", 0, time.Time{}, fmt.Errorf("auction shipping resolution anchor is required for bid-win")
+		}
+		shippingResolvedAt = *facts.ShippingResolvedAt
+	case orderentity.AuctionSettlementBuyNow:
+		if input.PaymentMethodCode == nil || *input.PaymentMethodCode == "" {
+			return "", 0, time.Time{}, fmt.Errorf("payment_method_code is required for auction buy-now orders")
+		}
+		if snapshot.PaymentMethod != PaymentMethodClassForCode(*input.PaymentMethodCode) {
+			return "", 0, time.Time{}, fmt.Errorf("payment method class mismatch for auction buy-now: method=%s class=%s",
+				*input.PaymentMethodCode, snapshot.PaymentMethod)
+		}
+		if facts.ShippingResolvedAt != nil {
+			shippingResolvedAt = *facts.ShippingResolvedAt
+		}
+	default:
+		return "", 0, time.Time{}, fmt.Errorf("auction settlement method mismatch: %q", settlementType)
 	}
-	if token == nil {
-		return nil, fmt.Errorf("pricing token not found")
-	}
-	if token.AuctionID == nil || *token.AuctionID != auction.ID {
-		return nil, fmt.Errorf("pricing token auction mismatch: token=%v auction=%s", token.AuctionID, auction.ID)
-	}
-	if token.UnitPrice.Int64() != expectedUnitPrice {
-		return nil, fmt.Errorf("auction price mismatch: pricing_token=%d auction=%d", token.UnitPrice.Int64(), expectedUnitPrice)
-	}
-	if err := token.ValidateForOrder(
-		input.BuyerID,
-		product.ID,
-		"auction",
-		auction.ID,
-		1,
-		input.AddressID,
-		input.ShippingSetupID,
-	); err != nil {
-		return nil, fmt.Errorf("pricing token validation failed: %w", err)
-	}
-	authoritative := BuildPricingSnapshotFromToken(token)
-	if authoritative == nil {
-		return nil, fmt.Errorf("authoritative auction pricing snapshot unavailable")
-	}
-	if err := verifyPricingSnapshotAgainstToken(requested, authoritative, includeBoundCharges); err != nil {
-		return nil, err
-	}
-	return authoritative, nil
+	return settlementType, facts.EffectivePrice, shippingResolvedAt, nil
 }
 
-// requireAuctionWinningBidProof verifies that the locked Auction's winner and
-// current bid are backed by a valid persisted Bid row for this buyer+auction.
-func (s *OrderCreationService) requireAuctionWinningBidProof(
-	ctx context.Context,
-	tx db.Tx,
-	auction *auctionEntity.Auction,
-	buyerID uuid.UUID,
-	winningBid int64,
-) (*auctionEntity.AuctionBid, error) {
-	if s.winningBidLookup == nil {
-		return nil, fmt.Errorf("winning bid authority not configured; refusing bid-win checkout")
-	}
-	bid, err := s.winningBidLookup.GetUserLastBidForAuction(ctx, tx, buyerID, auction.ID)
-	if err != nil {
-		return nil, fmt.Errorf("resolve winning bid proof failed: %w", err)
-	}
-	if bid == nil {
-		return nil, fmt.Errorf("winning bid proof missing: auction_id=%s bidder=%s", auction.ID, buyerID)
-	}
-	if bid.AuctionID != auction.ID || bid.BidderID != buyerID || bid.Amount != winningBid {
-		return nil, fmt.Errorf("winning bid proof mismatch: auction_id=%s bidder=%s amount=%d expected=%d",
-			auction.ID, buyerID, bid.Amount, winningBid)
-	}
-	return bid, nil
-}
-
-// CreateFromAuction creates an order from an auction.
-//
-// BID-WIN OBLIGATION PROOF (application boundary invariant):
-// Inside the caller's transaction the service locks the Auction row FOR UPDATE
-// and verifies, before any persistence or outbox write:
-//   - Auction exists and is locked; ProductID and SellerID match the canonical Product;
-//   - Auction is not already bound to another Order;
-//   - Settlement is derived from Auction state, never from a caller enum;
-//   - Bid-win requires ended/waiting_settlement + SettlementMethodBidWin +
-//     buyer is the winner + current winning bid has a matching auction_bids row
-//   - settlement deadline has not passed;
-//   - Pricing token is locked and authoritative: same buyer/product/auction/
-//     address/shipping, unit price equals the Auction price, caller snapshot matches;
-//   - The order is created with the authoritative snapshot and the Auction is
-//     bound to the order in the same transaction (double-settlement prevention).
-//
-// ATOMICITY: All operations happen within a caller-provided transaction.
+// CreateFromAuction creates an order from an auction using the authoritative
+// facts supplied by the Auction domain and Pricing domain. The Order local
+// transaction writes ONLY order-owned tables/outbox/audit.
 func (s *OrderCreationService) CreateFromAuction(
 	ctx context.Context,
 	tx db.Tx,
 	input CreateFromAuctionInput,
 ) (*orderentity.Order, error) {
-	// ============================================================
 	// STEP 0: CHECK IDEMPOTENCY KEY (if provided)
-	// ============================================================
-	// Auction orders don't carry a pricing-token in this input; permissive
-	// idempotency is preserved (same buyer+key returns prior order).
 	if input.IdempotencyKey != nil && *input.IdempotencyKey != "" {
 		existingOrder, err := s.repo.GetByIdempotencyKey(ctx, tx, input.BuyerID, *input.IdempotencyKey)
 		if err != nil {
@@ -1111,10 +991,7 @@ func (s *OrderCreationService) CreateFromAuction(
 		}
 	}
 
-	// ============================================================
-	// STEP 0.25: SHIPPING QUOTE IDEMPOTENCY CHECK (SCENARIO 6 FIX)
-	// ============================================================
-	// If using shipping quote, check if it was already used to create an order.
+	// STEP 0.25: SHIPPING QUOTE IDEMPOTENCY CHECK
 	if input.PricingSnapshot != nil && input.PricingSnapshot.ShippingQuoteID != nil {
 		existingOrder, err := s.checkShippingQuoteIdempotency(ctx, tx, *input.PricingSnapshot.ShippingQuoteID, input.BuyerID)
 		if err != nil {
@@ -1128,13 +1005,14 @@ func (s *OrderCreationService) CreateFromAuction(
 		}
 	}
 
-	// ============================================================
-	// PRICING SNAPSHOT REQUIRED (HARD FAIL)
-	// ============================================================
 	if input.PricingSnapshot == nil {
 		return nil, fmt.Errorf("pricing_snapshot is required: all orders must use pricing token")
 	}
-	requestedSnapshot := input.PricingSnapshot
+	snapshot := input.PricingSnapshot
+	settlementType, effectivePrice, shippingResolvedAt, err := verifyAuctionCheckoutFacts(input, snapshot, input.AuctionFacts)
+	if err != nil {
+		return nil, err
+	}
 
 	// Step 1: SERVICE LAYER ENFORCEMENT - CHECK BUYER CAN CHECKOUT
 	actor, err := s.actorResolver.ResolveActor(ctx, input.BuyerID)
@@ -1165,115 +1043,16 @@ func (s *OrderCreationService) CreateFromAuction(
 	if product == nil {
 		return nil, fmt.Errorf("auction product not found: %s", input.ProductID)
 	}
-
-	// Step 4: Lock the Auction and derive/prove the settlement obligation.
-	if s.auctionObligationRepo == nil {
-		return nil, fmt.Errorf("auction obligation repository not configured; refusing auction checkout")
-	}
-	auction, err := s.auctionObligationRepo.GetForUpdate(ctx, tx, input.AuctionID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to lock auction for settlement obligation: %w", err)
-	}
-	if auction == nil {
-		return nil, fmt.Errorf("auction not found: %s", input.AuctionID)
-	}
-	if auction.OrderID != nil {
-		return nil, fmt.Errorf("%w: order_id=%s", auctionEntity.ErrAlreadySettled, *auction.OrderID)
-	}
-	if auction.ID != input.AuctionID || auction.ProductID != product.ID || auction.ProductID != input.ProductID || auction.SellerID != product.SellerID {
-		return nil, fmt.Errorf("auction product or seller mismatch: auction_id=%s input_auction=%s auction_product=%s product=%s auction_seller=%s product_seller=%s",
-			auction.ID, input.AuctionID, auction.ProductID, product.ID, auction.SellerID, product.SellerID)
+	if input.AuctionFacts.SellerID != product.SellerID {
+		return nil, fmt.Errorf("auction product or seller mismatch: auction_seller=%s product_seller=%s", input.AuctionFacts.SellerID, product.SellerID)
 	}
 
-	var (
-		settlementType     orderentity.AuctionSettlementType
-		effectivePrice     int64
-		snapshot           *PricingSnapshot
-		shippingResolvedAt time.Time
-		winningBidRow      *auctionEntity.AuctionBid
-	)
-
-	switch {
-	case auction.Status == auctionEntity.StatusEnded || auction.Status == auctionEntity.StatusWaitingSettlement:
-		// ============================================================
-		// BID-WIN OBLIGATION
-		// ============================================================
-		if auction.SettlementMethod != auctionEntity.SettlementMethodBidWin {
-			return nil, fmt.Errorf("auction settlement method mismatch: auction_id=%s method=%q", auction.ID, auction.SettlementMethod)
-		}
-		if !auction.HasWinner() || auction.WinnerID() == nil || *auction.WinnerID() != input.BuyerID {
-			return nil, auctionEntity.ErrNotWinner
-		}
-		if input.PaymentMethodCode != nil && *input.PaymentMethodCode != "" {
-			return nil, fmt.Errorf("payment_method_code must be omitted for auction bid-win orders")
-		}
-		winningBid := auction.WinningBid()
-		if winningBid == nil {
-			return nil, fmt.Errorf("auction has no winning bid amount: auction_id=%s", auction.ID)
-		}
-		winningBidRow, err = s.requireAuctionWinningBidProof(ctx, tx, auction, input.BuyerID, *winningBid)
-		if err != nil {
-			return nil, err
-		}
-		if auction.SettlementDeadlinePassed(time.Now()) {
-			return nil, auctionEntity.ErrSettlementDeadlinePassed
-		}
-		snapshot, err = s.verifyAuctionPricingToken(
-			ctx, tx, input, requestedSnapshot, product, auction, *winningBid, true,
-		)
-		if err != nil {
-			return nil, err
-		}
-		effectivePrice = *winningBid
-		settlementType = orderentity.AuctionSettlementBidWin
-		if auction.ShippingResolvedAt == nil {
-			if err := auction.ResolveShipping(time.Now()); err != nil {
-				return nil, fmt.Errorf("shipping resolution failed: %w", err)
-			}
-		}
-		shippingResolvedAt = *auction.ShippingResolvedAt
-
-	case auction.Status == auctionEntity.StatusActive && auction.BuyNowPrice != nil:
-		// ============================================================
-		// BUY NOW (new sale, not an existing obligation)
-		// ============================================================
-		if input.PaymentMethodCode == nil || *input.PaymentMethodCode == "" {
-			return nil, fmt.Errorf("payment_method_code is required for auction buy-now orders")
-		}
-		authoritativeSnapshot, err := s.verifyAuctionPricingToken(
-			ctx, tx, input, requestedSnapshot, product, auction, *auction.BuyNowPrice, false,
-		)
-		if err != nil {
-			return nil, err
-		}
-		// Buy-now binds the buyer-selected method at creation. The token is
-		// authoritative for base pricing; only the handler-bound fee, total and
-		// method class are taken from the request snapshot.
-		merged := *authoritativeSnapshot
-		merged.ServiceFeeAmount = requestedSnapshot.ServiceFeeAmount
-		merged.TotalPayableAmount = requestedSnapshot.TotalPayableAmount
-		merged.PaymentMethod = requestedSnapshot.PaymentMethod
-		if merged.PaymentMethod != PaymentMethodClassForCode(*input.PaymentMethodCode) {
-			return nil, fmt.Errorf("payment method class mismatch for auction buy-now: method=%s class=%s",
-				*input.PaymentMethodCode, merged.PaymentMethod)
-		}
-		snapshot = &merged
-		effectivePrice = *auction.BuyNowPrice
-		settlementType = orderentity.AuctionSettlementBuyNow
-
-	default:
-		return nil, fmt.Errorf("auction is not available for checkout: status=%s", auction.Status)
-	}
-
-	// The Auction snapshot is now the sole source for settlement type, price,
-	// seller and shipping-resolution anchor.
 	usesShippingQuote := snapshot.ShippingSource != nil &&
 		*snapshot.ShippingSource == "shipping_quote" &&
 		snapshot.ShippingQuoteID != nil
 
 	// auctionSurface is a synthetic, never-persisted ForSale-shaped view built
-	// solely to reuse validateSaleSurfaceForCheckout's generic
-	// status/visibility/self-purchase/quantity/market-authority guards.
+	// solely to reuse validateSaleSurfaceForCheckout's generic guards.
 	auctionSurface := &entity.ForSale{
 		ID:                input.AuctionID,
 		ProductID:         product.ID,
@@ -1297,8 +1076,6 @@ func (s *OrderCreationService) CreateFromAuction(
 	}
 
 	// Step 3: VALIDATE SALE-SURFACE STATE (UNIFIED)
-	// Bid-win is a transaction obligation (no new market-entry authority);
-	// buy-now is a new sale and requires ActionMarketEntry.
 	authorityAction := seller.ActionMarketEntry
 	if settlementType == orderentity.AuctionSettlementBidWin {
 		authorityAction = seller.ActionTransactionObligation
@@ -1313,11 +1090,11 @@ func (s *OrderCreationService) CreateFromAuction(
 	}
 
 	// BLOCK: Buy Now is always a new transaction and is denied by any active
-	// block. Bid-win allows only the pre-block winning-bid provenance exception;
-	// the obligation proof above already verified the winning bid row.
+	// block. Bid-win allows only the pre-block winning-bid provenance exception.
 	if settlementType == orderentity.AuctionSettlementBidWin {
+		winningBid := effectivePrice
 		if err := s.requireBidWinBlockEligibility(
-			ctx, tx, input.BuyerID, product.SellerID, effectivePrice, winningBidRow,
+			ctx, tx, input.BuyerID, product.SellerID, effectivePrice, &winningBid, input.AuctionFacts.WinningBidRecordedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1325,8 +1102,7 @@ func (s *OrderCreationService) CreateFromAuction(
 		return nil, err
 	}
 
-	// Step 4-7: Check delivery availability and validate the selected shipping
-	// option - SKIPPED when using a shipping quote.
+	// Step 4-7: Check delivery availability and validate the selected shipping option.
 	var selectedOption *shippingApp.DeliveryOption
 	if !usesShippingQuote {
 		deliveryOptions, err := s.shippingService.CheckDeliveryAvailabilityForProduct(ctx, tx, product.ID, addressSnapshot.ProvinceID, addressSnapshot.CityID)
@@ -1346,9 +1122,7 @@ func (s *OrderCreationService) CreateFromAuction(
 		}
 	}
 
-	// ============================================================
 	// STEP 9.5: VALIDATE PAYMENT METHOD (snapshot class)
-	// ============================================================
 	var validPaymentMethod bool
 	switch snapshot.PaymentMethod {
 	case PaymentMethodInstant, PaymentMethodVA, PaymentMethodRetail, PaymentMethodDefault:
@@ -1371,9 +1145,7 @@ func (s *OrderCreationService) CreateFromAuction(
 		}
 	}
 
-	// ============================================================
 	// STEP 10.0: CONSUME THE SHIPPING QUOTE (ONE AUTHORITY)
-	// ============================================================
 	if shippingQuoteID != nil {
 		if err := s.consumeShippingQuoteForOrder(ctx, tx, shippingquoteEntity.CheckoutContext{
 			QuoteID:            *shippingQuoteID,
@@ -1390,7 +1162,6 @@ func (s *OrderCreationService) CreateFromAuction(
 		}
 	}
 
-	// NULLABLE: nil when using a manual shipping quote.
 	var shippingSetupID *uuid.UUID
 	if selectedOption != nil {
 		shippingSetupID = &selectedOption.ShippingSetupID
@@ -1398,63 +1169,59 @@ func (s *OrderCreationService) CreateFromAuction(
 
 	order := orderentity.NewOrderFromSource(
 		input.BuyerID,
-		product.SellerID,               // canonical auction product seller (matches locked Auction seller)
-		orderentity.OrderSourceAuction, // Source type = auction
-		input.AuctionID,                // Source ID = auction ID
-		nil,                            // No negotiation ID
-		1,                              // Quantity = 1
-		winningBidAmount,               // Unit price = authoritative auction price
-		snapshot.Subtotal,              // Subtotal from pricing snapshot
-		snapshot.ShippingTotal,         // Shipping from pricing snapshot
-		snapshot.CommissionPercent,     // Commission percent from pricing snapshot
-		snapshot.CommissionAmount,      // Commission amount from pricing snapshot
-		snapshot.ServiceFeeAmount,      // Buyer service fee from pricing snapshot
-		snapshot.EscrowAmount,          // CANONICAL buyer-funded base PD + S (fee excluded)
-		shippingSetupID,                // NULLABLE: pointer to shipping option ID
-		snapshot.ShippingSetupName,     // Option name from pricing snapshot
-		snapshot.ShippingTransportType, // Transport type from pricing snapshot
-		product.PreparationTime,        // SNAPSHOT: Freeze preparation time from canonical product
-		snapshot.ShippingSource,        // Shipping source from pricing snapshot
-		shippingQuoteID,                // TASK F: Quote ID
-		shippingQuotePrice,             // TASK F: Quote price snapshot
-		&snapshot.TokenID,              // Store pricing token ID (prevents double-ordering)
+		product.SellerID,
+		orderentity.OrderSourceAuction,
+		input.AuctionID,
+		nil,
+		1,
+		winningBidAmount,
+		snapshot.Subtotal,
+		snapshot.ShippingTotal,
+		snapshot.CommissionPercent,
+		snapshot.CommissionAmount,
+		snapshot.ServiceFeeAmount,
+		snapshot.EscrowAmount,
+		shippingSetupID,
+		snapshot.ShippingSetupName,
+		snapshot.ShippingTransportType,
+		product.PreparationTime,
+		snapshot.ShippingSource,
+		shippingQuoteID,
+		shippingQuotePrice,
+		&snapshot.TokenID,
 		auctionOrderPaymentExpiry(settlementType, shippingResolvedAt, snapshot),
 	)
+	if input.OrderID != uuid.Nil {
+		order.ID = input.OrderID
+	}
+	if input.IdempotencyKey != nil && *input.IdempotencyKey != "" {
+		order.IdempotencyKey = input.IdempotencyKey
+	}
 
-	// Bind the buyer's selected payment method only for buy-now; bid-win stays
-	// unbound until the first POST /payments.
 	if settlementType == orderentity.AuctionSettlementBuyNow {
 		order.PaymentMethodCode = input.PaymentMethodCode
 	} else {
 		order.PaymentMethodCode = nil
 	}
 
-	// Apply shipping destination snapshot
 	order.ApplyAddressSnapshot(addressSnapshot)
 
-	// Apply shipping origin snapshot from the seller account's primary address
 	originSnapshot, err := s.getSellerOriginSnapshot(ctx, tx, product.SellerID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get seller origin snapshot: %w", err)
 	}
 	order.ApplyShippingOrigin(originSnapshot)
 
-	// Freeze the seller's canonical store name (seller_profiles.store_name).
 	if err := s.applySellerStoreSnapshot(ctx, tx, order, product.SellerID); err != nil {
 		return nil, err
 	}
-
-	// Freeze the sender contact from the seller profile (never the address).
 	if err := s.resolveSenderContact(ctx, tx, order, product.SellerID); err != nil {
 		return nil, err
 	}
-
-	// Freeze the recipient contact from the explicit checkout values.
 	if err := s.resolveRecipientContact(ctx, tx, order, input.BuyerID, input.RecipientName, input.RecipientPhone); err != nil {
 		return nil, err
 	}
 
-	// Create the order_item with the immutable Product identity/model snapshot.
 	auctionInventoryModel := "unique"
 	orderItem := orderentity.NewOrderItem(
 		order.ID,
@@ -1468,10 +1235,6 @@ func (s *OrderCreationService) CreateFromAuction(
 	)
 	order.MediaSnapshot = snapshotOrderMedia(product)
 
-	// ============================================================
-	// FINALIZE: snapshot integrity check, persistence,
-	// outbox events, audit logging (shared with CreateFromSaleSurface)
-	// ============================================================
 	finalized, err := s.finalizeOrderCreationTx(ctx, tx, finalizeOrderCreationInput{
 		Order:     order,
 		OrderItem: orderItem,
@@ -1480,42 +1243,6 @@ func (s *OrderCreationService) CreateFromAuction(
 	if err != nil {
 		return nil, err
 	}
-
-	// Auction-specific outbox event.
-	type auctionOrderPayload struct {
-		OrderID    string `json:"order_id"`
-		BuyerID    string `json:"buyer_id"`
-		SellerID   string `json:"seller_id"`
-		AuctionID  string `json:"auction_id"`
-		WinningBid int64  `json:"winning_bid"`
-	}
-	payload := auctionOrderPayload{
-		OrderID:    finalized.ID.String(),
-		BuyerID:    finalized.BuyerID.String(),
-		SellerID:   finalized.SellerID.String(),
-		AuctionID:  input.AuctionID.String(),
-		WinningBid: effectivePrice,
-	}
-	p, _ := json.Marshal(payload)
-
-	if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope("auction.order.created", finalized.ID, p)); err != nil {
-		return nil, fmt.Errorf("failed to insert outbox event: %w", err)
-	}
-
-	// Bind the order to the Auction in the SAME transaction. For buy-now the
-	// auction is reserved (active -> waiting_settlement, settlement_method =
-	// buy_now, prior winner cleared). For bid-win it stays waiting_settlement
-	// until payment settles, with the order binding preventing any second order.
-	auction.OrderID = &finalized.ID
-	if settlementType == orderentity.AuctionSettlementBuyNow {
-		if err := auction.BeginBuyNowCommitment(); err != nil {
-			return nil, fmt.Errorf("failed to reserve auction after buy-now: %w", err)
-		}
-	}
-	if err := s.auctionObligationRepo.UpdateTx(ctx, tx, auction); err != nil {
-		return nil, fmt.Errorf("failed to persist auction settlement: %w", err)
-	}
-
 	return finalized, nil
 }
 
@@ -1543,6 +1270,9 @@ type CreateFromSaleSurfaceInput struct {
 	// PaymentMethodCode is the exact method the buyer selected at checkout. It
 	// is bound to the order and enforced by POST /payments.
 	PaymentMethodCode *string
+	// OrderID is the pre-generated identity owned by the checkout intent. When
+	// set, the created order row uses this exact identity.
+	OrderID uuid.UUID
 }
 
 // idempotentOrderRecovery returns the existing order when (buyer, idempotency_key)
@@ -1580,6 +1310,13 @@ func idempotentOrderRecovery(existing *orderentity.Order, requestedPricingTokenI
 //     listing's product linkage is immutable, so it cannot diverge.
 //   - Pricing/money/discount/payment method: bound at creation and frozen on
 //     the order; the recovery returns them unchanged.
+//
+// SamePurchaseIntent exposes the canonical purchase-intent comparison for the
+// checkout orchestrator's idempotent recovery path.
+func SamePurchaseIntent(existing *orderentity.Order, input CreateFromSaleSurfaceInput) bool {
+	return samePurchaseIntent(existing, input)
+}
+
 func samePurchaseIntent(existing *orderentity.Order, input CreateFromSaleSurfaceInput) bool {
 	if existing == nil {
 		return false
@@ -2050,23 +1787,7 @@ func (s *OrderCreationService) CreateFromSaleSurface(
 		}
 	}
 
-	// ============================================================
-	// STEP 2.6: BNR GUARD - Check if sale surface has auction in waiting_settlement
-	// ============================================================
-	// If the sale surface has an auction in waiting_settlement status, reject direct purchase
-	// The auction winner has priority to complete checkout and create the order
-	if s.auctionRepo != nil {
-		auctionStatus, err := s.auctionRepo.GetAuctionStatusByProductID(ctx, tx, forSale.ProductID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to check auction status: %w", err)
-		}
-		if auctionStatus != nil && *auctionStatus == "waiting_settlement" {
-			return nil, fmt.Errorf("sale surface is locked due to auction settlement in progress")
-		}
-	}
-
-	// ============================================================
-	// STEP 3: VALIDATE SALE-SURFACE STATE (UNIFIED)
+	// Step 3: VALIDATE SALE-SURFACE STATE (UNIFIED)
 	// ============================================================
 	// UNIFIED VALIDATION: All checkout paths use the same validation logic
 	if err := s.validateSaleSurfaceForCheckout(ctx, tx, ValidateSaleSurfaceForCheckoutInput{
@@ -2428,8 +2149,12 @@ func (s *OrderCreationService) CreateFromSaleSurface(
 	// (canonical PD = (P - D)); no recalculation at order time.
 
 	// PRE-GENERATE ORDER ID
-	// Generate order ID now so the order item can reference it.
-	orderID := uuid.New()
+	// The checkout intent may supply the identity so cross-domain reservations
+	// (token/discount/auction) reference the exact same order id.
+	orderID := input.OrderID
+	if orderID == uuid.Nil {
+		orderID = uuid.New()
+	}
 	order.ID = orderID
 
 	// Order items are immutable historical records - all data is copied at order creation time.

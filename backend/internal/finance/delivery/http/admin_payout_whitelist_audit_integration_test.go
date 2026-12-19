@@ -49,7 +49,7 @@ func newWhitelistIntegrationRouter(repo financerepo.WhitelistAuditRepository) *g
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	router.Use(func(c *gin.Context) {
-		actor := &capabilityEntity.Actor{ID: uuid.New(), Role: "admin", Capabilities: []string{"finance.withdraw.read"}}
+		actor := &capabilityEntity.Actor{ID: uuid.New(), Role: "admin", Capabilities: []string{capability.CapFinancePayoutWhitelistAuditRead.String()}}
 		c.Request = c.Request.WithContext(capability.WithActor(c.Request.Context(), actor))
 		c.Next()
 	})

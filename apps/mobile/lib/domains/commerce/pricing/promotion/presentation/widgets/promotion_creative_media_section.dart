@@ -13,7 +13,7 @@ import 'package:hishumi/shared/widgets/app_snackbar.dart';
 import 'package:hishumi/shared/widgets/media_tile.dart';
 
 /// Client mirror of the backend creative-media rules
-/// (`external_product_media_limits.go`, `creative_validation.go`,
+/// (`creative_media_limits.go`, `creative_validation.go`,
 /// `mediaupload/handler.go` allow-list).
 ///
 /// Extension allow-list and byte limits are enforced before upload; video

@@ -55,6 +55,12 @@ type ForSaleRepository interface {
 	// updates — the caller holds the seller advisory lock first.
 	HealDeferredListings(ctx context.Context, tx db.Tx, sellerID uuid.UUID, provinceID, cityID string) error
 
+	// SyncSellerOrigin projects a seller primary-address origin change onto
+	// active For Sale rows (empty province/city clears the origin). Called by
+	// the Commerce consumer of Identity's address-changed event; never by
+	// Identity directly.
+	SyncSellerOrigin(ctx context.Context, tx db.Tx, sellerID uuid.UUID, provinceID, cityID string) error
+
 	// GetBySellerIDPaginated retrieves a seller's full history with
 	// SQL-based pagination — OWNER-ONLY inventory authority. Never expose
 	// this through a public/anon path; public seller pages must use

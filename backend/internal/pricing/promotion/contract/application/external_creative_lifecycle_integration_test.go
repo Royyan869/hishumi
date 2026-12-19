@@ -38,8 +38,9 @@ func (h *chainHarness) submitExternalCreative(t *testing.T, seller uuid.UUID, bu
 }
 
 // Acceptance: External submits without any External Product prerequisite; one
-// campaign yields exactly one creative, ordered assets/associations, and one
-// external_creative target. Replay is idempotent.
+// campaign yields exactly one creative, ordered assets/associations, and NO
+// target row (External Advertisement is a configuration model, not a target).
+// Replay is idempotent.
 func TestExternalCreative_SubmissionOwnsEncodedCreative(t *testing.T) {
 	h := newChainHarness(t)
 	h.seedConfig(t, 7500, 10_000)
@@ -54,11 +55,6 @@ func TestExternalCreative_SubmissionOwnsEncodedCreative(t *testing.T) {
 	c := res.Contract
 	require.Equal(t, entity.StatusPendingReview, c.Status)
 
-	var externalProducts int
-	require.NoError(t, h.tdb.Pool().QueryRow(context.Background(),
-		`SELECT COUNT(*) FROM external_products`).Scan(&externalProducts))
-	require.Zero(t, externalProducts, "no External Product may be created")
-
 	var creatives, assets, associations, targets int
 	require.NoError(t, h.tdb.Pool().QueryRow(context.Background(),
 		`SELECT COUNT(*) FROM promotion_contract_creatives WHERE contract_id=$1`, c.ID).Scan(&creatives))
@@ -69,11 +65,11 @@ func TestExternalCreative_SubmissionOwnsEncodedCreative(t *testing.T) {
 		JOIN promotion_contract_creatives cc ON cc.id=m.creative_id
 		WHERE cc.contract_id=$1`, c.ID).Scan(&associations))
 	require.NoError(t, h.tdb.Pool().QueryRow(context.Background(),
-		`SELECT COUNT(*) FROM promotion_contract_targets WHERE contract_id=$1 AND target_type='external_creative'`, c.ID).Scan(&targets))
+		`SELECT COUNT(*) FROM promotion_contract_targets WHERE contract_id=$1`, c.ID).Scan(&targets))
 	require.Equal(t, 1, creatives)
 	require.Equal(t, 2, assets)
 	require.Equal(t, 2, associations)
-	require.Equal(t, 1, targets)
+	require.Zero(t, targets, "External Advertisement has no target rows")
 
 	creative, media, err := h.svc.GetCreative(context.Background(), c.ID)
 	require.NoError(t, err)
@@ -119,7 +115,7 @@ func TestExternalCreative_RejectsLegacyAndUnknownCTA(t *testing.T) {
 }
 
 // Full lifecycle: approval -> direct payment funding -> active -> delivery with
-// the new external_creative target. Invalid creative blocks delivery.
+// the new external_ad target. Invalid creative blocks delivery.
 func TestExternalCreative_ApprovalPaymentDeliveryAndInvalidation(t *testing.T) {
 	h := newChainHarness(t)
 	h.seedConfig(t, 7500, 10_000)
@@ -151,14 +147,14 @@ func TestExternalCreative_ApprovalPaymentDeliveryAndInvalidation(t *testing.T) {
 
 	ticket, err := h.deliver.IssueTicket(context.Background(), deliveryApp.IssueTicketInput{
 		ContractID: active.ID,
-		TargetType: promoentity.TargetTypeExternalCreative,
+		TargetType: promoentity.TargetTypeExternalAd,
 		TargetID:   creative.ID,
 		ViewerID:   viewer,
 		Surface:    deliveryApp.SurfaceFeed,
 		Placement:  deliveryApp.PlacementFeedSlot1,
 	})
 	require.NoError(t, err, "active funded external creative must issue a ticket")
-	require.Equal(t, promoentity.TargetTypeExternalCreative, ticket.TargetType)
+	require.Equal(t, promoentity.TargetTypeExternalAd, ticket.TargetType)
 
 	// Invalidation pauses the active campaign and kills outstanding tickets.
 	require.NoError(t, h.svc.InvalidateCreative(context.Background(), admin, active.ID, "Konten dicabut"))
@@ -169,7 +165,7 @@ func TestExternalCreative_ApprovalPaymentDeliveryAndInvalidation(t *testing.T) {
 
 	_, err = h.deliver.IssueTicket(context.Background(), deliveryApp.IssueTicketInput{
 		ContractID: active.ID,
-		TargetType: promoentity.TargetTypeExternalCreative,
+		TargetType: promoentity.TargetTypeExternalAd,
 		TargetID:   creative.ID,
 		ViewerID:   h.newViewer(t),
 		Surface:    deliveryApp.SurfaceFeed,

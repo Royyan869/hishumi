@@ -517,6 +517,34 @@ func (r *AuctionRepository) List(
 	return auctions, nil
 }
 
+// SyncSellerOrigin projects a seller primary-address origin change onto
+// scheduled/active/lapsed auction rows (empty province/city clears it).
+func (r *AuctionRepository) SyncSellerOrigin(ctx context.Context, tx db.Tx, sellerID uuid.UUID, provinceID, cityID string) error {
+	if sellerID == uuid.Nil {
+		return fmt.Errorf("seller id is required")
+	}
+	if provinceID == "" || cityID == "" {
+		_, err := tx.Exec(ctx, `
+			UPDATE auctions
+			SET province_id = NULL, city_id = NULL, updated_at = NOW()
+			WHERE seller_id = $1 AND status IN ('scheduled', 'active', 'lapsed')
+		`, sellerID)
+		if err != nil {
+			return fmt.Errorf("clear auction origin failed: %w", err)
+		}
+		return nil
+	}
+	_, err := tx.Exec(ctx, `
+		UPDATE auctions
+		SET province_id = $2, city_id = $3, updated_at = NOW()
+		WHERE seller_id = $1 AND status IN ('scheduled', 'active', 'lapsed')
+	`, sellerID, provinceID, cityID)
+	if err != nil {
+		return fmt.Errorf("sync auction origin failed: %w", err)
+	}
+	return nil
+}
+
 // GetAuctionStatusByProductID retrieves the status of an auction for a product.
 // Returns nil if no auction exists for this product.
 func (r *AuctionRepository) GetAuctionStatusByProductID(

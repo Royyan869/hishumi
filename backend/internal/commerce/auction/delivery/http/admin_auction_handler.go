@@ -119,7 +119,22 @@ func (h *AdminAuctionHandler) CancelAuction(c *gin.Context) {
 			AuctionID: auctionID,
 			Reason:    req.Reason,
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		// Mandatory admin audit is atomic with the auction cancellation. An
+		// audit failure rolls back the cancellation transaction.
+		if h.adminAuditLogger != nil {
+			if err := h.adminAuditLogger.RecordTx(ctx, tx, audit.AdminEntry(adminID, audit.ActionAuctionAdminCancelled, audit.TargetTypeAuction, auction.ID, map[string]interface{}{
+				"reason":        req.Reason,
+				"status_before": string(statusBefore),
+				"status_after":  string(auction.Status),
+				"seller_id":     auction.SellerID.String(),
+			})); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 
 	if dispatchErr != nil {
@@ -146,18 +161,6 @@ func (h *AdminAuctionHandler) CancelAuction(c *gin.Context) {
 				zap.Error(dispatchErr),
 			)
 			response.InternalServerError(c, "failed to cancel auction")
-			return
-		}
-	}
-
-	if h.adminAuditLogger != nil {
-		if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(adminID, audit.ActionAuctionAdminCancelled, audit.TargetTypeAuction, auction.ID, map[string]interface{}{
-			"reason":        req.Reason,
-			"status_before": string(statusBefore),
-			"status_after":  string(auction.Status),
-			"seller_id":     auction.SellerID.String(),
-		})); err != nil {
-			response.InternalServerError(c, "Failed to record audit")
 			return
 		}
 	}

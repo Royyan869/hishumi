@@ -348,6 +348,9 @@ func TestAuctionOrderCancel_ReleasesBinding(t *testing.T) {
 		return completionService.Cancel(ctx, tx, orderID, "cancel-key-"+orderID.String(), buyerID, "")
 	})
 	require.NoError(t, err, "cancelling an auction pending_payment order must not fail")
+	dispatchOrderLifecycleOutbox(t, ctx, testDB, orderID, "order.cancelled")
+	// Duplicate event delivery must be idempotent.
+	dispatchOrderLifecycleOutbox(t, ctx, testDB, orderID, "order.cancelled")
 
 	// Buy-now reservation failed: the binding is released and the auction
 	// returns to the market (rescheduled) carrying no stale sale outcome.
@@ -441,6 +444,9 @@ func TestAuctionOrderExpire_ReleasesBinding(t *testing.T) {
 		return completionService.Expire(ctx, tx, orderID)
 	})
 	require.NoError(t, err, "expiring an auction pending_payment order must not fail")
+	dispatchOrderLifecycleOutbox(t, ctx, testDB, orderID, "order.expired")
+	// Duplicate event handling is idempotent (already released -> no-op).
+	dispatchOrderLifecycleOutbox(t, ctx, testDB, orderID, "order.expired")
 
 	err = testDB.WithTx(ctx, func(tx db.Tx) error {
 		auction, err := auctionRepo.GetByID(ctx, tx, auctionID)

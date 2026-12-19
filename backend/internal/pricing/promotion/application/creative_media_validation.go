@@ -36,54 +36,54 @@ const (
 	ErrCodeMediaStorageKeyInvalid  = "INVALID_STORAGE_KEY"
 
 	// Retryable processing-state codes. They are distinct from the permanent
-	// ExternalProductMediaValidationError codes above: the client must retry
+	// CreativeMediaValidationError codes above: the client must retry
 	// attach later, not treat the media as invalid.
 	ErrCodeMediaProcessingNotReady          = "MEDIA_PROCESSING_NOT_READY"
 	ErrCodeMediaProcessingStatusUnavailable = "MEDIA_PROCESSING_STATUS_UNAVAILABLE"
 )
 
-// External Product video processing contract, written by the existing video
+// External Advertisement video processing contract, written by the existing video
 // Lambda in the SAME PutObject that writes the remuxed bytes. The marker is
 // therefore an atomic signal that the body is the final remux, never a signal
 // that can exist on the pre-remux body.
 const (
-	ExternalProductVideoProcessedMetadataKey   = "hishumi-processed"
-	ExternalProductVideoProcessedMetadataValue = "faststart"
+	CreativeVideoProcessedMetadataKey   = "hishumi-processed"
+	CreativeVideoProcessedMetadataValue = "faststart"
 )
 
-// ErrExternalProductMediaValidationUnavailable is returned when the validator
+// ErrCreativeMediaValidationUnavailable is returned when the validator
 // is not wired. Validation is fail-closed: callers must not persist media when
 // the authority is unavailable.
-var ErrExternalProductMediaValidationUnavailable = errors.New("external product media validation unavailable")
+var ErrCreativeMediaValidationUnavailable = errors.New("creative media validation unavailable")
 
-// ExternalProductMediaValidationError is a typed, client-safe media validation
+// CreativeMediaValidationError is a typed, client-safe media validation
 // failure. The raw parser/transport error is retained only as an internal
 // cause and is never serialized.
-type ExternalProductMediaValidationError struct {
+type CreativeMediaValidationError struct {
 	Code    string
 	Message string
 	cause   error
 }
 
-func (e *ExternalProductMediaValidationError) Error() string { return e.Message }
-func (e *ExternalProductMediaValidationError) Unwrap() error { return e.cause }
+func (e *CreativeMediaValidationError) Error() string { return e.Message }
+func (e *CreativeMediaValidationError) Unwrap() error { return e.cause }
 
-// ExternalProductMediaProcessingError is a retryable pre-validation state.
+// CreativeMediaProcessingError is a retryable pre-validation state.
 // It means the object exists but the server cannot yet prove the video is a
 // final, fully processed MP4. It is deliberately NOT an
-// ExternalProductMediaValidationError: processing delay must never become a
+// CreativeMediaValidationError: processing delay must never become a
 // permanent invalid-media verdict.
-type ExternalProductMediaProcessingError struct {
+type CreativeMediaProcessingError struct {
 	Code    string
 	Message string
 	cause   error
 }
 
-func (e *ExternalProductMediaProcessingError) Error() string { return e.Message }
-func (e *ExternalProductMediaProcessingError) Unwrap() error { return e.cause }
+func (e *CreativeMediaProcessingError) Error() string { return e.Message }
+func (e *CreativeMediaProcessingError) Unwrap() error { return e.cause }
 
-// ExternalProductMediaFacts are measured from the actual object.
-type ExternalProductMediaFacts struct {
+// CreativeMediaFacts are measured from the actual object.
+type CreativeMediaFacts struct {
 	ByteSize    int64
 	Format      string
 	Width       int
@@ -92,23 +92,23 @@ type ExternalProductMediaFacts struct {
 	ValidatedAt time.Time
 }
 
-// ValidatedExternalProductMedia is the immutable result of validation. Only
+// ValidatedCreativeMediaFile is the immutable result of validation. Only
 // these server-owned facts are persisted; client URL/metadata are ignored.
-type ValidatedExternalProductMedia struct {
-	MediaType  entity.ExternalProductMediaType
+type ValidatedCreativeMediaFile struct {
+	MediaType  entity.CreativeMediaType
 	StorageKey string
 	URL        string
 	Metadata   json.RawMessage
 }
 
-// ExternalProductMediaObjectStore is the minimal object-inspection surface.
+// CreativeMediaObjectStore is the minimal object-inspection surface.
 //
 // Head is one authority for size, ETag and user metadata. ReadRange is used by
 // image validation; ReadRangeIfMatch is used by video validation so every
 // range read belongs to the exact ETag observed by the readiness HEAD. A
 // concurrent server-side remux therefore fails the read instead of letting the
 // backend validate a mixed pre/post-remux object.
-type ExternalProductMediaObjectStore interface {
+type CreativeMediaObjectStore interface {
 	Head(ctx context.Context, storageKey string) (MediaObjectHead, error)
 	ReadRange(ctx context.Context, storageKey string, offset, length int64) ([]byte, error)
 	ReadRangeIfMatch(ctx context.Context, storageKey, etag string, offset, length int64) ([]byte, error)
@@ -132,23 +132,23 @@ var (
 	ErrMediaObjectChanged     = errors.New("media object changed during read")
 )
 
-// S3ExternalProductMediaObjectStore reads the private media bucket through
+// S3CreativeMediaObjectStore reads the private media bucket through
 // short-lived presigned HEAD/GET URLs. No AWS credentials leave the process.
-type S3ExternalProductMediaObjectStore struct {
+type S3CreativeMediaObjectStore struct {
 	cfg    s3presign.Config
 	client *http.Client
 	ttl    time.Duration
 }
 
-func NewS3ExternalProductMediaObjectStore(cfg s3presign.Config) *S3ExternalProductMediaObjectStore {
-	return &S3ExternalProductMediaObjectStore{
+func NewS3CreativeMediaObjectStore(cfg s3presign.Config) *S3CreativeMediaObjectStore {
+	return &S3CreativeMediaObjectStore{
 		cfg:    cfg,
 		client: &http.Client{Timeout: 30 * time.Second},
 		ttl:    5 * time.Minute,
 	}
 }
 
-func (s *S3ExternalProductMediaObjectStore) Head(ctx context.Context, storageKey string) (MediaObjectHead, error) {
+func (s *S3CreativeMediaObjectStore) Head(ctx context.Context, storageKey string) (MediaObjectHead, error) {
 	url, err := s3presign.PresignHEAD(s.cfg, storageKey, s.ttl)
 	if err != nil {
 		return MediaObjectHead{}, fmt.Errorf("presign media HEAD: %w: %w", ErrMediaObjectUnavailable, err)
@@ -175,11 +175,11 @@ func (s *S3ExternalProductMediaObjectStore) Head(ctx context.Context, storageKey
 	}, nil
 }
 
-func (s *S3ExternalProductMediaObjectStore) ReadRange(ctx context.Context, storageKey string, offset, length int64) ([]byte, error) {
+func (s *S3CreativeMediaObjectStore) ReadRange(ctx context.Context, storageKey string, offset, length int64) ([]byte, error) {
 	return s.readRange(ctx, storageKey, "", offset, length)
 }
 
-func (s *S3ExternalProductMediaObjectStore) ReadRangeIfMatch(
+func (s *S3CreativeMediaObjectStore) ReadRangeIfMatch(
 	ctx context.Context,
 	storageKey, etag string,
 	offset, length int64,
@@ -190,7 +190,7 @@ func (s *S3ExternalProductMediaObjectStore) ReadRangeIfMatch(
 	return s.readRange(ctx, storageKey, etag, offset, length)
 }
 
-func (s *S3ExternalProductMediaObjectStore) readRange(
+func (s *S3CreativeMediaObjectStore) readRange(
 	ctx context.Context,
 	storageKey, etag string,
 	offset, length int64,
@@ -252,16 +252,16 @@ func mediaObjectMetadata(header http.Header) map[string]string {
 	return metadata
 }
 
-// ExternalProductMediaValidator validates one actual S3 object before it can be
-// attached to an External Product.
-type ExternalProductMediaValidator struct {
-	store          ExternalProductMediaObjectStore
+// CreativeMediaFileValidator validates one actual S3 object before it can be
+// attached to an External Advertisement.
+type CreativeMediaFileValidator struct {
+	store          CreativeMediaObjectStore
 	timeout        time.Duration
 	maxImagePixels int64
 }
 
-func NewExternalProductMediaValidator(store ExternalProductMediaObjectStore) *ExternalProductMediaValidator {
-	return &ExternalProductMediaValidator{
+func NewCreativeMediaFileValidator(store CreativeMediaObjectStore) *CreativeMediaFileValidator {
+	return &CreativeMediaFileValidator{
 		store:          store,
 		timeout:        30 * time.Second,
 		maxImagePixels: 25_000_000,
@@ -269,17 +269,17 @@ func NewExternalProductMediaValidator(store ExternalProductMediaObjectStore) *Ex
 }
 
 // Validate inspects the exact storage key the caller wants to attach.
-func (v *ExternalProductMediaValidator) Validate(
+func (v *CreativeMediaFileValidator) Validate(
 	ctx context.Context,
 	userID uuid.UUID,
 	storageKey string,
-	mediaType entity.ExternalProductMediaType,
-) (*ValidatedExternalProductMedia, error) {
+	mediaType entity.CreativeMediaType,
+) (*ValidatedCreativeMediaFile, error) {
 	if v == nil || v.store == nil {
-		return nil, ErrExternalProductMediaValidationUnavailable
+		return nil, ErrCreativeMediaValidationUnavailable
 	}
-	if err := mediaupload.ValidateOwnedExternalProductMediaKey(storageKey, userID, string(mediaType)); err != nil {
-		return nil, &ExternalProductMediaValidationError{
+	if err := mediaupload.ValidateOwnedCreativeMediaKey(storageKey, userID, string(mediaType)); err != nil {
+		return nil, &CreativeMediaValidationError{
 			Code:    ErrCodeMediaStorageKeyInvalid,
 			Message: "storage_key is not an owned commerce creative object",
 			cause:   err,
@@ -289,15 +289,15 @@ func (v *ExternalProductMediaValidator) Validate(
 	ctx, cancel := context.WithTimeout(ctx, v.timeout)
 	defer cancel()
 
-	var facts ExternalProductMediaFacts
+	var facts CreativeMediaFacts
 	var err error
 	switch mediaType {
-	case entity.ExternalProductMediaTypeImage:
+	case entity.CreativeMediaTypeImage:
 		facts, err = v.validateImage(ctx, storageKey)
-	case entity.ExternalProductMediaTypeVideo:
+	case entity.CreativeMediaTypeVideo:
 		facts, err = v.validateVideo(ctx, storageKey)
 	default:
-		return nil, &ExternalProductMediaValidationError{
+		return nil, &CreativeMediaValidationError{
 			Code:    ErrCodeMediaStorageKeyInvalid,
 			Message: "invalid media type",
 		}
@@ -316,7 +316,7 @@ func (v *ExternalProductMediaValidator) Validate(
 		DurationMs: facts.Duration.Milliseconds(),
 	})
 	if err != nil {
-		return nil, &ExternalProductMediaValidationError{
+		return nil, &CreativeMediaValidationError{
 			Code:    ErrCodeMediaStorageKeyInvalid,
 			Message: "failed to record media validation facts",
 			cause:   err,
@@ -328,7 +328,7 @@ func (v *ExternalProductMediaValidator) Validate(
 		readURL = resolved
 	}
 
-	return &ValidatedExternalProductMedia{
+	return &ValidatedCreativeMediaFile{
 		MediaType:  mediaType,
 		StorageKey: storageKey,
 		URL:        readURL,
@@ -345,47 +345,47 @@ type validatedMediaMetadata struct {
 	DurationMs int64  `json:"duration_ms,omitempty"`
 }
 
-func (v *ExternalProductMediaValidator) validateImage(ctx context.Context, storageKey string) (ExternalProductMediaFacts, error) {
+func (v *CreativeMediaFileValidator) validateImage(ctx context.Context, storageKey string) (CreativeMediaFacts, error) {
 	head, err := v.store.Head(ctx, storageKey)
 	if err != nil {
-		return ExternalProductMediaFacts{}, mediaInvalid(ErrCodeImageInvalid, "image could not be read", err)
+		return CreativeMediaFacts{}, mediaInvalid(ErrCodeImageInvalid, "image could not be read", err)
 	}
 	size := head.Size
 	if size <= 0 {
-		return ExternalProductMediaFacts{}, mediaInvalid(ErrCodeImageInvalid, "image is invalid", nil)
+		return CreativeMediaFacts{}, mediaInvalid(ErrCodeImageInvalid, "image is invalid", nil)
 	}
-	if size > entity.ExternalProductImageMaxBytes {
-		return ExternalProductMediaFacts{}, mediaInvalid(ErrCodeImageTooLarge, "image must be 10 MB or smaller", nil)
+	if size > entity.CreativeImageMaxBytes {
+		return CreativeMediaFacts{}, mediaInvalid(ErrCodeImageTooLarge, "image must be 10 MB or smaller", nil)
 	}
 	data, err := v.store.ReadRange(ctx, storageKey, 0, size)
 	if err != nil || int64(len(data)) != size {
-		return ExternalProductMediaFacts{}, mediaInvalid(ErrCodeImageInvalid, "image could not be read", err)
+		return CreativeMediaFacts{}, mediaInvalid(ErrCodeImageInvalid, "image could not be read", err)
 	}
 
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
-		return ExternalProductMediaFacts{}, mediaInvalid(ErrCodeImageInvalid, "image is invalid", err)
+		return CreativeMediaFacts{}, mediaInvalid(ErrCodeImageInvalid, "image is invalid", err)
 	}
-	if cfg.Width < entity.ExternalProductImageMinWidth || cfg.Height < entity.ExternalProductImageMinHeight {
-		return ExternalProductMediaFacts{}, mediaInvalid(
+	if cfg.Width < entity.CreativeImageMinWidth || cfg.Height < entity.CreativeImageMinHeight {
+		return CreativeMediaFacts{}, mediaInvalid(
 			ErrCodeImageDimensionsTooSmall,
-			fmt.Sprintf("image must be at least %dx%d px", entity.ExternalProductImageMinWidth, entity.ExternalProductImageMinHeight),
+			fmt.Sprintf("image must be at least %dx%d px", entity.CreativeImageMinWidth, entity.CreativeImageMinHeight),
 			nil,
 		)
 	}
 	if int64(cfg.Width)*int64(cfg.Height) > v.maxImagePixels {
-		return ExternalProductMediaFacts{}, mediaInvalid(ErrCodeImageInvalid, "image dimensions exceed the safe processing limit", nil)
+		return CreativeMediaFacts{}, mediaInvalid(ErrCodeImageInvalid, "image dimensions exceed the safe processing limit", nil)
 	}
 	if _, decodedFormat, decodeErr := image.Decode(bytes.NewReader(data)); decodeErr != nil {
-		return ExternalProductMediaFacts{}, mediaInvalid(ErrCodeImageInvalid, "image is invalid", decodeErr)
+		return CreativeMediaFacts{}, mediaInvalid(ErrCodeImageInvalid, "image is invalid", decodeErr)
 	} else if decodedFormat != format {
-		return ExternalProductMediaFacts{}, mediaInvalid(ErrCodeImageInvalid, "image format is inconsistent", nil)
+		return CreativeMediaFacts{}, mediaInvalid(ErrCodeImageInvalid, "image format is inconsistent", nil)
 	}
 	if !imageFormatMatchesKey(format, storageKey) {
-		return ExternalProductMediaFacts{}, mediaInvalid(ErrCodeImageInvalid, "image content does not match its file extension", nil)
+		return CreativeMediaFacts{}, mediaInvalid(ErrCodeImageInvalid, "image content does not match its file extension", nil)
 	}
 
-	return ExternalProductMediaFacts{
+	return CreativeMediaFacts{
 		ByteSize: size,
 		Format:   format,
 		Width:    cfg.Width,
@@ -409,40 +409,40 @@ func imageFormatMatchesKey(format, storageKey string) bool {
 	}
 }
 
-func (v *ExternalProductMediaValidator) validateVideo(ctx context.Context, storageKey string) (ExternalProductMediaFacts, error) {
+func (v *CreativeMediaFileValidator) validateVideo(ctx context.Context, storageKey string) (CreativeMediaFacts, error) {
 	head, err := v.store.Head(ctx, storageKey)
 	if err != nil {
 		if errors.Is(err, ErrMediaObjectUnavailable) || errors.Is(err, ErrMediaObjectChanged) {
-			return ExternalProductMediaFacts{}, processingUnavailable("video processing status is unavailable", err)
+			return CreativeMediaFacts{}, processingUnavailable("video processing status is unavailable", err)
 		}
-		return ExternalProductMediaFacts{}, mediaInvalid(ErrCodeVideoInvalid, "video could not be read", err)
+		return CreativeMediaFacts{}, mediaInvalid(ErrCodeVideoInvalid, "video could not be read", err)
 	}
 	if err := requireProcessedVideo(head); err != nil {
-		return ExternalProductMediaFacts{}, err
+		return CreativeMediaFacts{}, err
 	}
 	size := head.Size
 	if size <= 0 {
-		return ExternalProductMediaFacts{}, mediaInvalid(ErrCodeVideoInvalid, "video is invalid", nil)
+		return CreativeMediaFacts{}, mediaInvalid(ErrCodeVideoInvalid, "video is invalid", nil)
 	}
-	if size > entity.ExternalProductVideoMaxBytes {
-		return ExternalProductMediaFacts{}, mediaInvalid(ErrCodeVideoTooLarge, "video must be 100 MB or smaller", nil)
+	if size > entity.CreativeVideoMaxBytes {
+		return CreativeMediaFacts{}, mediaInvalid(ErrCodeVideoTooLarge, "video must be 100 MB or smaller", nil)
 	}
 	if head.ETag == "" {
-		return ExternalProductMediaFacts{}, processingUnavailable("video processing identity is unavailable", nil)
+		return CreativeMediaFacts{}, processingUnavailable("video processing identity is unavailable", nil)
 	}
 	duration, err := inspectMP4Duration(ctx, v.store, storageKey, size, head.ETag)
 	if err != nil {
 		if errors.Is(err, ErrMediaObjectUnavailable) ||
 			errors.Is(err, ErrMediaObjectChanged) ||
 			errors.Is(err, ErrMediaObjectNotFound) {
-			return ExternalProductMediaFacts{}, processingUnavailable("video is still being finalized", err)
+			return CreativeMediaFacts{}, processingUnavailable("video is still being finalized", err)
 		}
-		return ExternalProductMediaFacts{}, mediaInvalid(ErrCodeVideoInvalid, "video is invalid", err)
+		return CreativeMediaFacts{}, mediaInvalid(ErrCodeVideoInvalid, "video is invalid", err)
 	}
-	if duration > entity.ExternalProductVideoMaxDuration {
-		return ExternalProductMediaFacts{}, mediaInvalid(ErrCodeVideoTooLong, "video must be 30 seconds or shorter", nil)
+	if duration > entity.CreativeVideoMaxDuration {
+		return CreativeMediaFacts{}, mediaInvalid(ErrCodeVideoTooLong, "video must be 30 seconds or shorter", nil)
 	}
-	return ExternalProductMediaFacts{
+	return CreativeMediaFacts{
 		ByteSize: size,
 		Format:   "mp4",
 		Duration: duration,
@@ -454,11 +454,11 @@ func (v *ExternalProductMediaValidator) validateVideo(ctx context.Context, stora
 // proves the body is the final remux. The marker is necessary but NOT
 // sufficient: the caller still reads and validates those bytes.
 func requireProcessedVideo(head MediaObjectHead) error {
-	value, ok := head.Metadata[ExternalProductVideoProcessedMetadataKey]
+	value, ok := head.Metadata[CreativeVideoProcessedMetadataKey]
 	if !ok {
 		return processingNotReady("video is still being processed; retry shortly", nil)
 	}
-	if value != ExternalProductVideoProcessedMetadataValue {
+	if value != CreativeVideoProcessedMetadataValue {
 		// Unknown marker: fail closed. This is not a permanent invalid-media
 		// verdict because retrying after the processor settles is the safe
 		// client behavior; attaching is never allowed.
@@ -468,7 +468,7 @@ func requireProcessedVideo(head MediaObjectHead) error {
 }
 
 func processingNotReady(message string, cause error) error {
-	return &ExternalProductMediaProcessingError{
+	return &CreativeMediaProcessingError{
 		Code:    ErrCodeMediaProcessingNotReady,
 		Message: message,
 		cause:   cause,
@@ -476,7 +476,7 @@ func processingNotReady(message string, cause error) error {
 }
 
 func processingUnavailable(message string, cause error) error {
-	return &ExternalProductMediaProcessingError{
+	return &CreativeMediaProcessingError{
 		Code:    ErrCodeMediaProcessingStatusUnavailable,
 		Message: message,
 		cause:   cause,
@@ -484,7 +484,7 @@ func processingUnavailable(message string, cause error) error {
 }
 
 func mediaInvalid(code, message string, cause error) error {
-	return &ExternalProductMediaValidationError{Code: code, Message: message, cause: cause}
+	return &CreativeMediaValidationError{Code: code, Message: message, cause: cause}
 }
 
 // ----------------------------------------------------------------------------
@@ -505,7 +505,7 @@ const (
 // concurrent server-side remux cannot produce a mixed-version validation.
 func inspectMP4Duration(
 	ctx context.Context,
-	store ExternalProductMediaObjectStore,
+	store CreativeMediaObjectStore,
 	storageKey string,
 	objectSize int64,
 	etag string,
@@ -568,7 +568,7 @@ func inspectMP4Duration(
 
 func readBoxHeader(
 	ctx context.Context,
-	store ExternalProductMediaObjectStore,
+	store CreativeMediaObjectStore,
 	storageKey, etag string,
 	offset, objectSize int64,
 ) (string, int64, int64, error) {

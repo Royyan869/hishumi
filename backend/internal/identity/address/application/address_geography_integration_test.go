@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	forSaleRepoImpl "github.com/hishumi/backend/internal/commerce/forsale/infrastructure/repository"
 	addressRepo "github.com/hishumi/backend/internal/identity/address/infrastructure/repository"
 	geography "github.com/hishumi/backend/internal/platform/geography"
 	"github.com/hishumi/backend/pkg/db"
@@ -27,10 +26,6 @@ func TestAddressService_GeographyGate(t *testing.T) {
 		repo: addressRepo.NewAddressRepository(),
 		geo:  geography.NewValidator(),
 		log:  zap.NewNop(),
-		// GEO healing runs inside every address mutation: wire the real
-		// For Sale repository so integration runs exercise the same path
-		// as production.
-		forSaleRepo: forSaleRepoImpl.NewForSaleRepository(),
 	}
 
 	userID := uuid.New()

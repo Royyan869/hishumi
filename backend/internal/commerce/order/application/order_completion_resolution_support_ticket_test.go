@@ -112,7 +112,7 @@ func TestComplete_BlockedByActiveSupportTicket(t *testing.T) {
 	support := &stubSupportRepoForCompletion{count: 1}
 	svc, repo := newSupportGuardCompletionService(t, order, support, false)
 
-	err := svc.Complete(context.Background(), &supportGuardTx{}, auth.SystemCallerID, order.ID, "")
+	err := svc.Complete(context.Background(), &supportGuardTx{}, order.BuyerID, order.ID, "")
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "active support ticket exists")

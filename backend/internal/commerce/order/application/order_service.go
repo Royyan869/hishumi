@@ -107,27 +107,6 @@ func (s *OrderService) SetBlockGuard(guard commerceShared.TxBlockAuthority) {
 	s.creationService.SetBlockGuard(guard)
 }
 
-// SetAuctionObligationRepository wires the canonical locked-Auction
-// repository used by CreateFromAuction to prove settlement obligations and bind
-// the created order to the auction inside the same transaction. Fail-closed
-// while unwired.
-func (s *OrderService) SetAuctionObligationRepository(repo AuctionObligationRepository) {
-	s.creationService.SetAuctionObligationRepository(repo)
-}
-
-// SetPricingTokenLookup wires the persisted pricing-token lookup used by
-// CreateFromAuction to verify the authoritative auction pricing snapshot.
-// Fail-closed while unwired.
-func (s *OrderService) SetPricingTokenLookup(lookup AuctionPricingTokenLookup) {
-	s.creationService.SetPricingTokenLookup(lookup)
-}
-
-// SetWinningBidLookup wires the authoritative winning-bid resolver used for
-// bid-win obligation proof and the Block exception. Fail-closed while unwired.
-func (s *OrderService) SetWinningBidLookup(lookup WinningBidLookup) {
-	s.creationService.SetWinningBidLookup(lookup)
-}
-
 // SetProfileContactResolver wires the canonical profile-contact resolver
 // (user_profiles.username + users.phone_number) into order creation so
 // sender/recipient snapshots resolve from profiles, never addresses.
@@ -147,12 +126,6 @@ func (s *OrderService) SetShippingQuoteService(shippingQuoteService ShippingQuot
 // the order services.
 func (s *OrderService) SetShippingQuoteCheckoutAuthority(a ShippingQuoteCheckoutAuthority) {
 	s.creationService.SetShippingQuoteCheckoutAuthority(a)
-}
-
-// SetCommerceViolationRepo wires the canonical commerce violation/restriction
-// repository into the completion path (auction settlement-failure rollback).
-func (s *OrderService) SetCommerceViolationRepo(repo commercegov.Repository) {
-	s.completionService.SetCommerceViolationRepo(repo)
 }
 
 // SetAddressRepo wires the canonical address repository into the completion
@@ -339,8 +312,22 @@ func (s *OrderService) CancelOverdue(
 	idempotencyKey string,
 	callerID uuid.UUID,
 	reason string,
+	internalAuthority ...bool,
 ) error {
-	return s.completionService.CancelOverdue(ctx, tx, orderID, idempotencyKey, callerID, reason)
+	return s.completionService.CancelOverdue(ctx, tx, orderID, idempotencyKey, callerID, reason, internalAuthority...)
+}
+
+// CancelOverdueBySystem is the explicit worker entrypoint for automatic
+// shipment-timeout cancellation. It carries internal authority without making
+// the reserved system sentinel a capability or ownership bypass.
+func (s *OrderService) CancelOverdueBySystem(
+	ctx context.Context,
+	tx db.Tx,
+	orderID uuid.UUID,
+	idempotencyKey string,
+	reason string,
+) error {
+	return s.completionService.CancelOverdueBySystem(ctx, tx, orderID, idempotencyKey, reason)
 }
 
 // Expire expires an order when payment times out.

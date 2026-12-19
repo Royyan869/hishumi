@@ -53,7 +53,6 @@ func TestStage5_RestoreListingStock_ResolvesSurfaceFromOrderSource(t *testing.T)
 	svc := &OrderCompletionService{
 		repo:        orderRepo,
 		forSaleRepo: forSaleRepo,
-		auctionRepo: auctionRepo,
 	}
 
 	// --- Seed: product + active FPS with 2 units ---
@@ -209,8 +208,8 @@ func TestStage5_RestoreListingStock_ResolvesSurfaceFromOrderSource(t *testing.T)
 		if err != nil {
 			return err
 		}
-		require.Nil(t, auction.OrderID,
-			"auction order binding must be released via order.source_id")
+		require.NotNil(t, auction.OrderID,
+			"Order local transaction must not mutate Auction; the order.expired/cancelled outbox consumer releases it in the Auction domain")
 		return nil
 	}))
 }

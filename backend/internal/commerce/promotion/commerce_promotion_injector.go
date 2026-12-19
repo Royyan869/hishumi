@@ -82,13 +82,13 @@ func (p Placement) acceptedTargets() map[string]struct{} {
 	switch p {
 	case PlacementForSale:
 		return map[string]struct{}{
-			string(promoentity.TargetTypeForSale):          {},
-			string(promoentity.TargetTypeExternalCreative): {},
+			string(promoentity.TargetTypeForSale):    {},
+			string(promoentity.TargetTypeExternalAd): {},
 		}
 	case PlacementAuction:
 		return map[string]struct{}{
-			string(promoentity.TargetTypeAuction):          {},
-			string(promoentity.TargetTypeExternalCreative): {},
+			string(promoentity.TargetTypeAuction):    {},
+			string(promoentity.TargetTypeExternalAd): {},
 		}
 	default:
 		return map[string]struct{}{}
@@ -573,7 +573,7 @@ type auctionCard struct {
 	ImageURL    string
 }
 
-type externalProductCard struct {
+type externalAdCard struct {
 	ID           uuid.UUID
 	Title        string
 	Description  *string
@@ -614,7 +614,7 @@ func (inj *Injector) hydrate(
 			forSaleIDs = append(forSaleIDs, v.TargetID)
 		case promoentity.TargetTypeAuction:
 			auctionIDs = append(auctionIDs, v.TargetID)
-		case promoentity.TargetTypeExternalCreative:
+		case promoentity.TargetTypeExternalAd:
 			externalIDs = append(externalIDs, v.TargetID)
 		}
 	}
@@ -635,9 +635,9 @@ func (inj *Injector) hydrate(
 		}
 		auctionByID = cards
 	}
-	externalByID := map[uuid.UUID]*externalProductCard{}
+	externalByID := map[uuid.UUID]*externalAdCard{}
 	if len(externalIDs) > 0 {
-		cards, err := inj.fetchExternalProductCards(ctx, externalIDs)
+		cards, err := inj.fetchExternalAdCards(ctx, externalIDs)
 		if err != nil {
 			return nil, err
 		}
@@ -677,12 +677,12 @@ func (inj *Injector) hydrate(
 				continue
 			}
 			payload = buildAuctionPayload(v, card, username, farmName, lifecycle)
-		case promoentity.TargetTypeExternalCreative:
+		case promoentity.TargetTypeExternalAd:
 			card, ok := externalByID[v.TargetID]
 			if !ok {
 				continue
 			}
-			payload = buildExternalPayload(v, card, username, farmName, lifecycle)
+			payload = buildExternalAdPayload(v, card, username, farmName, lifecycle)
 		default:
 			continue
 		}
@@ -750,7 +750,7 @@ func (inj *Injector) fetchAuctionCards(ctx context.Context, ids []uuid.UUID) (ma
 	return out, rows.Err()
 }
 
-func (inj *Injector) fetchExternalProductCards(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*externalProductCard, error) {
+func (inj *Injector) fetchExternalAdCards(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*externalAdCard, error) {
 	rows, err := inj.db.Query(ctx, `
 		SELECT cc.id, cc.object_name, cc.description, cc.normalized_destination_url, cc.cta_type,
 		       a.url, a.media_type, a.thumbnail_url
@@ -772,9 +772,9 @@ func (inj *Injector) fetchExternalProductCards(ctx context.Context, ids []uuid.U
 	}
 	defer rows.Close()
 
-	out := make(map[uuid.UUID]*externalProductCard)
+	out := make(map[uuid.UUID]*externalAdCard)
 	for rows.Next() {
-		var card externalProductCard
+		var card externalAdCard
 		var mediaURL, mediaType, thumbURL *string
 		if err := rows.Scan(
 			&card.ID, &card.Title, &card.Description, &card.ExternalURL, &card.CTAType,
@@ -889,7 +889,7 @@ func buildAuctionPayload(v *promoTargetView, card *auctionCard, username, farmNa
 	return payload
 }
 
-func buildExternalPayload(v *promoTargetView, card *externalProductCard, username, farmName, lifecycle string) map[string]interface{} {
+func buildExternalAdPayload(v *promoTargetView, card *externalAdCard, username, farmName, lifecycle string) map[string]interface{} {
 	mediaURL := ""
 	if card != nil && card.MediaURL != nil {
 		mediaURL = *card.MediaURL
@@ -897,7 +897,7 @@ func buildExternalPayload(v *promoTargetView, card *externalProductCard, usernam
 	payload := map[string]interface{}{
 		"type":               "promoted_external",
 		"contract_id":        v.ContractID.String(),
-		"target_type":        string(promoentity.TargetTypeExternalCreative),
+		"target_type":        string(promoentity.TargetTypeExternalAd),
 		"target_id":          v.TargetID.String(),
 		"promoted":           true,
 		"image_url":          mediaURL,

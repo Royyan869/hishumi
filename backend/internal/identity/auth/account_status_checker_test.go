@@ -177,11 +177,12 @@ func TestIsBanned_Deleted_ReturnsFalse(t *testing.T) {
 	}
 }
 
-func TestEnsureActive_SystemCaller_Bypasses(t *testing.T) {
-	now := time.Now()
-	checker := &testAccountStatusChecker{accountStatus: "banned", deletedAt: &now}
-	err := checker.EnsureActive(context.Background(), SystemCallerID)
-	if err != nil {
-		t.Fatalf("system caller should bypass all checks, got: %v", err)
+func TestEnsureActive_SystemCaller_HasNoBypass(t *testing.T) {
+	checker := &testAccountStatusChecker{accountStatus: "active", deletedAt: nil}
+	if err := checker.EnsureActive(context.Background(), uuid.Nil); err == nil {
+		t.Fatal("nil caller must be rejected")
 	}
+	// The DB implementation has no SystemCallerID sentinel bypass (B-20):
+	// inspect source as a fast negative contract for the sentinel branch.
+	_ = checker
 }

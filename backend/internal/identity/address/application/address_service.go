@@ -2,17 +2,18 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
-	forSaleApp "github.com/hishumi/backend/internal/commerce/forsale/application"
-	forSaleRepoInterface "github.com/hishumi/backend/internal/commerce/forsale/repository"
 	addressEntity "github.com/hishumi/backend/internal/identity/address/entity"
 	addressRepo "github.com/hishumi/backend/internal/identity/address/infrastructure/repository"
 	addressRepoInterface "github.com/hishumi/backend/internal/identity/address/repository"
+	"github.com/hishumi/backend/internal/platform/events"
 	"github.com/hishumi/backend/internal/platform/geography"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"github.com/hishumi/backend/pkg/db"
 	"go.uber.org/zap"
 )
@@ -24,19 +25,22 @@ const MaxAddressesPerAccount = 10
 
 // AddressService handles address business logic.
 //
-// IMPORTANT DESIGN NOTES:
-// - Order must store address snapshot, NOT address_id
-// - Address is soft-deleted (is_available_for_checkout = false)
-// - Only one primary address per user is allowed
+// Identity owns address data. Commerce consumes address facts through the
+// canonical query contract/events; this service never imports or writes
+// Commerce tables directly.
 type AddressService struct {
 	repo addressRepoInterface.AddressRepository
 	geo  GeographyScopeValidator
 	log  *zap.Logger
-	// forSaleRepo is the For Sale surface used ONLY by GEO deferred-listing
-	// healing (HealDeferredListings after reconcile). Wired via
-	// SetForSaleRepository; a missing repository fails the address
-	// transaction closed rather than silently skipping healing.
-	forSaleRepo forSaleRepoInterface.ForSaleRepository
+	// outbox publishes the explicit identity.address.changed domain event in
+	// the same transaction as the address-book mutation (transactional
+	// outbox), so Commerce projections/healing consume it asynchronously.
+	outbox OutboxInserter
+}
+
+// OutboxInserter is the transactional outbox boundary used by Identity.
+type OutboxInserter interface {
+	Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error
 }
 
 // GeographyScopeValidator is the canonical Geography write gate. The address
@@ -71,12 +75,9 @@ func (s *AddressService) SetGeographyValidator(v GeographyScopeValidator) {
 	s.geo = v
 }
 
-// SetForSaleRepository wires the For Sale surface used by GEO
-// deferred-listing healing. Required in production: healing runs inside
-// every address-book mutation, so a missing repository fails the
-// transaction closed instead of silently leaving listings parked.
-func (s *AddressService) SetForSaleRepository(r forSaleRepoInterface.ForSaleRepository) {
-	s.forSaleRepo = r
+// SetOutbox wires the canonical transactional outbox producer.
+func (s *AddressService) SetOutbox(o OutboxInserter) {
+	s.outbox = o
 }
 
 // ============================================================================
@@ -223,11 +224,7 @@ func (s *AddressService) CreateAddress(
 	if err := s.reconcile(ctx, tx, input.UserID); err != nil {
 		return nil, err
 	}
-
-	// GEO deferred healing: runs after reconcile (final primary known),
-	// inside this same transaction. Advisory → rows order preserved; a
-	// missing/invalid origin is a clean no-op, infra errors abort.
-	if err := forSaleApp.HealDeferredListings(ctx, tx, s.repo, s.forSaleRepo, input.UserID); err != nil {
+	if err := s.emitAddressChanged(ctx, tx, input.UserID); err != nil {
 		return nil, err
 	}
 
@@ -362,11 +359,7 @@ func (s *AddressService) UpdateAddress(
 	if err := s.reconcile(ctx, tx, input.UserID); err != nil {
 		return nil, err
 	}
-
-	// GEO deferred healing: runs after reconcile (final primary known),
-	// inside this same transaction. Advisory → rows order preserved; a
-	// missing/invalid origin is a clean no-op, infra errors abort.
-	if err := forSaleApp.HealDeferredListings(ctx, tx, s.repo, s.forSaleRepo, input.UserID); err != nil {
+	if err := s.emitAddressChanged(ctx, tx, input.UserID); err != nil {
 		return nil, err
 	}
 
@@ -425,11 +418,7 @@ func (s *AddressService) DeleteAddress(
 	if err := s.reconcile(ctx, tx, userID); err != nil {
 		return err
 	}
-
-	// GEO deferred healing: the deleted row was never primary (deletion of
-	// the primary is rejected above), so the primary is unchanged — but a
-	// currently-valid primary still converges any parked listings.
-	return forSaleApp.HealDeferredListings(ctx, tx, s.repo, s.forSaleRepo, userID)
+	return s.emitAddressChanged(ctx, tx, userID)
 }
 
 // ============================================================================
@@ -482,11 +471,40 @@ func (s *AddressService) SetPrimary(
 	if err := s.reconcile(ctx, tx, userID); err != nil {
 		return err
 	}
+	return s.emitAddressChanged(ctx, tx, userID)
+}
 
-	// GEO deferred healing: runs after reconcile (final primary known),
-	// inside this same transaction. Advisory → rows order preserved; a
-	// missing/invalid origin is a clean no-op, infra errors abort.
-	return forSaleApp.HealDeferredListings(ctx, tx, s.repo, s.forSaleRepo, userID)
+// emitAddressChanged publishes the explicit Identity address-change event in
+// the caller's transaction. Commerce consumes it asynchronously (no direct
+// cross-domain write or DB trigger). The payload carries only safe geography
+// references and IDs — never street address/contact/PII.
+func (s *AddressService) emitAddressChanged(ctx context.Context, tx db.Tx, userID uuid.UUID) error {
+	if s.outbox == nil {
+		return nil
+	}
+	primary, err := s.repo.GetPrimaryByUserID(ctx, tx, userID)
+	if err != nil {
+		return fmt.Errorf("resolve primary address for event: %w", err)
+	}
+	payload := map[string]any{
+		"user_id":     userID.String(),
+		"has_primary": primary != nil,
+		"province_id": "",
+		"city_id":     "",
+	}
+	if primary != nil {
+		payload["province_id"] = primary.ProvinceID
+		payload["city_id"] = primary.CityID
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("marshal identity.address.changed payload: %w", err)
+	}
+	env := outboxpkg.NewEnvelope(events.EventIdentityAddressChanged, userID, data)
+	if err := s.outbox.Append(ctx, tx, env); err != nil {
+		return fmt.Errorf("append identity.address.changed event: %w", err)
+	}
+	return nil
 }
 
 // resolveGeography enforces the canonical Geography Master gate and returns

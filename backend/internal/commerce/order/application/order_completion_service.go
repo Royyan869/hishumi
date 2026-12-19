@@ -17,12 +17,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	auctionEntity "github.com/hishumi/backend/internal/commerce/auction/entity"
-	auctionRepoImpl "github.com/hishumi/backend/internal/commerce/auction/infrastructure/repository"
 	forsaleentity "github.com/hishumi/backend/internal/commerce/forsale/entity"
 	forSaleRepoImpl "github.com/hishumi/backend/internal/commerce/forsale/infrastructure/repository"
 	forSalerepo "github.com/hishumi/backend/internal/commerce/forsale/repository"
-	"github.com/hishumi/backend/internal/commerce/governance/commercegov"
 	"github.com/hishumi/backend/internal/commerce/order/entity"
 	orderRepoImpl "github.com/hishumi/backend/internal/commerce/order/infrastructure/repository"
 	orderrepository "github.com/hishumi/backend/internal/commerce/order/repository"
@@ -67,24 +64,22 @@ var ErrRefundReleaseGuardNotConfigured = fmt.Errorf(
 // ESCROW INTEGRATION:
 // - Uses EscrowService to read/flip the canonical escrow row (sole authority)
 type OrderCompletionService struct {
-	repo                  orderrepository.OrderRepository
-	forSaleRepo           forSalerepo.ForSaleRepository
-	auctionRepo           *auctionRepoImpl.AuctionRepository // PASS_20B: auction order-binding release on cancel/expire
-	commerceViolationRepo commercegov.Repository             // Canonical violation/restriction authority for settlement failure
-	ownership             *auth.OwnershipValidator
-	accountStatusChecker  auth.AccountStatusChecker
-	outboxRepo            *outboxRepo.OutboxRepository
-	idempotencyRepo       *idempotencyRepo.Repository
-	paymentService        *OrderPaymentService
-	paymentRepo           *paymentRepo.PaymentRepository
-	supportRepo           supportrepo.Repository
-	shippingQuoteService  ShippingQuoteService
-	escrowService         *escrowApp.EscrowService // Canonical escrow authority (existence/state reads + lifecycle flips)
-	resolutionGuard       ResolutionCaseGuard      // Canonical: active Resolution Case blocks completion
-	refundReleaseGuard    RefundReleaseGuard       // Canonical: block release while a refund must be respected
-	buyerKYCGuard         BuyerKYCGuard            // Canonical global KYC authority for the Rp1,000,000 purchase threshold
-	logger                *zap.Logger
-	addressRepo           addressRepo.AddressRepository // GEO-2.2A: optional; stamps restored geo. Nil = skip stamp (legacy/test path).
+	repo                 orderrepository.OrderRepository
+	forSaleRepo          forSalerepo.ForSaleRepository
+	ownership            *auth.OwnershipValidator
+	accountStatusChecker auth.AccountStatusChecker
+	outboxRepo           *outboxRepo.OutboxRepository
+	idempotencyRepo      *idempotencyRepo.Repository
+	paymentService       *OrderPaymentService
+	paymentRepo          *paymentRepo.PaymentRepository
+	supportRepo          supportrepo.Repository
+	shippingQuoteService ShippingQuoteService
+	escrowService        *escrowApp.EscrowService // Canonical escrow authority (existence/state reads + lifecycle flips)
+	resolutionGuard      ResolutionCaseGuard      // Canonical: active Resolution Case blocks completion
+	refundReleaseGuard   RefundReleaseGuard       // Canonical: block release while a refund must be respected
+	buyerKYCGuard        BuyerKYCGuard            // Canonical global KYC authority for the Rp1,000,000 purchase threshold
+	logger               *zap.Logger
+	addressRepo          addressRepo.AddressRepository // GEO-2.2A: optional; stamps restored geo. Nil = skip stamp (legacy/test path).
 }
 
 // ResolutionCaseGuard answers whether an order has an active Resolution Case.
@@ -99,8 +94,6 @@ var ErrResolutionCaseActive = errors.New("order: active resolution case blocks c
 // ShippingQuoteService defines the interface for shipping quote operations.
 type ShippingQuoteService interface {
 	ReactivateQuoteIfEligible(ctx context.Context, tx db.Tx, quoteID uuid.UUID) error
-	// InvalidateQuotesBySource invalidates eligible quotes for one auction lifecycle.
-	InvalidateQuotesBySource(ctx context.Context, tx db.Tx, productID uuid.UUID, sourceType string, sourceID uuid.UUID) error
 }
 
 // RefundReleaseGuard answers the ONE question the order lifecycle must ask
@@ -152,13 +145,6 @@ func (s *OrderCompletionService) SetAddressRepo(repo addressRepo.AddressReposito
 	s.addressRepo = repo
 }
 
-// SetCommerceViolationRepo wires the canonical commerce violation/restriction
-// repository used when an auction order expires unpaid and its auction
-// auto-reschedules. Called post-construction from serverboot.
-func (s *OrderCompletionService) SetCommerceViolationRepo(repo commercegov.Repository) {
-	s.commerceViolationRepo = repo
-}
-
 // NewOrderCompletionService creates a new OrderCompletionService.
 func NewOrderCompletionService(
 	accountStatusChecker auth.AccountStatusChecker,
@@ -171,7 +157,6 @@ func NewOrderCompletionService(
 	return &OrderCompletionService{
 		repo:                 orderRepoImpl.NewOrderRepository(),
 		forSaleRepo:          forSaleRepoImpl.NewForSaleRepository(),
-		auctionRepo:          auctionRepoImpl.NewAuctionRepository(),
 		ownership:            auth.NewOwnershipValidator(),
 		accountStatusChecker: accountStatusChecker,
 		outboxRepo:           outboxRepo,
@@ -264,53 +249,15 @@ func (s *OrderCompletionService) MarkPaid(
 		return err
 	}
 
-	// Settlement success: when this is an auction-sourced order and the auction
-	// is still in waiting_settlement, settle the auction to ended atomically
-	// with payment success. BOTH sale paths reserve in waiting_settlement:
-	// bid-win (winner checkout) and buy-now. Buy Now therefore only becomes a
-	// completed sale here — its auction was reserved, not ended, at order
-	// creation. An auction already ended/auto-rescheduled is a no-op.
-	if order.SourceType == entity.OrderSourceAuction {
-		if err := s.settleAuctionOnPaymentSuccess(ctx, tx, order); err != nil {
-			return err
-		}
-	}
+	// Auction settlement is an Auction-domain concern. The order.paid outbox
+	// event emitted below is consumed idempotently by the Auction lifecycle
+	// handler in its own local transaction (AP-04: no cross-domain DB tx).
 
 	// Step 5: Emit outbox event
 	if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope(events.EventOrderPaid, order.ID, buildOrderPayload(order))); err != nil {
 		return err
 	}
 
-	return nil
-}
-
-// settleAuctionOnPaymentSuccess settles an auction reservation
-// (waiting_settlement) to ended once its bound order is paid. This covers BOTH
-// sale paths — a bid-win winner checkout and a Buy Now purchase — because both
-// reserve the auction in waiting_settlement and only become a completed sale on
-// payment settlement. Idempotent: an auction already ended (or auto-rescheduled
-// by a concurrent expiry) is a no-op.
-func (s *OrderCompletionService) settleAuctionOnPaymentSuccess(
-	ctx context.Context,
-	tx db.Tx,
-	order *entity.Order,
-) error {
-	auction, err := s.auctionRepo.GetForUpdate(ctx, tx, order.SourceID)
-	if err != nil {
-		return fmt.Errorf("failed to lock auction for payment settlement: %w", err)
-	}
-	if auction.Status != auctionEntity.StatusWaitingSettlement {
-		// Already ended or auto-rescheduled by a concurrent expiry — nothing
-		// to settle. The settlement_method recorded when the auction was
-		// reserved (bid_win / buy_now) is preserved on the ended row.
-		return nil
-	}
-	if err := auction.Settle(); err != nil {
-		return fmt.Errorf("failed to settle auction on payment success: %w", err)
-	}
-	if err := s.auctionRepo.UpdateTx(ctx, tx, auction); err != nil {
-		return fmt.Errorf("failed to persist auction settlement: %w", err)
-	}
 	return nil
 }
 
@@ -362,19 +309,16 @@ func (s *OrderCompletionService) MarkShipped(
 		return err
 	}
 
-	// AUTHORIZATION: Only seller can mark as shipped (or system caller)
-	if !auth.IsSystemCaller(callerID) && !s.ownership.IsSeller(callerID, order.SellerID) {
+	// AUTHORIZATION: Only the seller can mark as shipped. The reserved system
+	// sentinel is attribution, never an ownership or account-status bypass.
+	if !s.ownership.IsSeller(callerID, order.SellerID) {
 		return auth.ErrSellerRequired
 	}
 
-	// MODERATION DOMAIN HARD CHECK (STEP 1 & 2):
-	// - banned users CANNOT mark shipped
-	// - banned seller cannot control order after ban
-	// - only system can proceed
-	if !auth.IsSystemCaller(callerID) {
-		if err := s.accountStatusChecker.EnsureActive(ctx, callerID); err != nil {
-			return fmt.Errorf("seller cannot mark shipped: %w", err)
-		}
+	// MODERATION DOMAIN HARD CHECK: banned/suspended sellers cannot control
+	// order fulfillment.
+	if err := s.accountStatusChecker.EnsureActive(ctx, callerID); err != nil {
+		return fmt.Errorf("seller cannot mark shipped: %w", err)
 	}
 
 	if err := order.MarkShipped(proofType, shippingReference, shippingProofMedia, note); err != nil {
@@ -514,23 +458,23 @@ func (s *OrderCompletionService) complete(
 		}
 	}
 
-	// AUTHORIZATION: Only buyer can complete order (or system caller)
-	if !auth.IsSystemCaller(callerID) && !s.ownership.IsBuyer(callerID, order.BuyerID) {
+	// In addition to the buyer-ownership check below, internal entrypoints
+	// (auto-release deadline and final Resolution release) carry an explicit
+	// authority flag; the reserved system sentinel alone never bypasses buyer
+	// authorization or account-status checks.
+	internalAuthority := allowActiveCase || requireAutoReleaseDeadline
+	if !internalAuthority && !s.ownership.IsBuyer(callerID, order.BuyerID) {
 		return auth.ErrBuyerRequired
 	}
 
-	// MODERATION DOMAIN HARD CHECK (STEP 1 & 2):
-	// - banned buyers CANNOT complete orders (release escrow)
-	// - banned sellers: system handles completion flow
-	// - check BOTH parties for safe completion
-	if !auth.IsSystemCaller(callerID) {
-		// Check buyer (actor) status
+	// MODERATION DOMAIN HARD CHECK: buyer-invoked completion requires an
+	// active buyer account and active seller account. Internal auto-release /
+	// Resolution authority is authorized by its own explicit flags.
+	if !internalAuthority {
 		if err := s.accountStatusChecker.EnsureActive(ctx, callerID); err != nil {
 			return fmt.Errorf("buyer cannot complete order: %w", err)
 		}
 
-		// seller account security: non-active seller requires system/resolution
-		// intervention, never buyer completion as a security bypass.
 		sellerStatus, err := s.accountStatusChecker.GetStatus(ctx, order.SellerID)
 		if err == nil && sellerStatus != "active" {
 			return fmt.Errorf("cannot complete order: seller account is not active, system must handle completion")
@@ -731,11 +675,9 @@ func (s *OrderCompletionService) ExtendConfirmation(
 		return err
 	}
 
-	// ACCOUNT STATUS: Check if buyer's account is active (system caller bypasses)
-	if !auth.IsSystemCaller(callerID) {
-		if err := s.accountStatusChecker.EnsureActive(ctx, callerID); err != nil {
-			return err
-		}
+	// ACCOUNT STATUS: buyer must be active. No sentinel bypass.
+	if err := s.accountStatusChecker.EnsureActive(ctx, callerID); err != nil {
+		return err
 	}
 
 	// ============================================================
@@ -749,7 +691,7 @@ func (s *OrderCompletionService) ExtendConfirmation(
 	// ============================================================
 	// STEP 3: AUTHORIZATION - Only buyer can extend confirmation
 	// ============================================================
-	if !auth.IsSystemCaller(callerID) && !s.ownership.IsBuyer(callerID, order.BuyerID) {
+	if !s.ownership.IsBuyer(callerID, order.BuyerID) {
 		return auth.ErrBuyerRequired
 	}
 
@@ -867,7 +809,7 @@ func (s *OrderCompletionService) Cancel(
 	// ============================================================
 	// STEP 3: AUTHORIZATION - Only buyer can cancel order (or system caller)
 	// ============================================================
-	if !auth.IsSystemCaller(callerID) && !s.ownership.IsBuyer(callerID, order.BuyerID) {
+	if !s.ownership.IsBuyer(callerID, order.BuyerID) {
 		return auth.ErrBuyerRequired
 	}
 
@@ -953,6 +895,33 @@ func (s *OrderCompletionService) CancelOverdue(
 	idempotencyKey string,
 	callerID uuid.UUID,
 	reason string,
+	internalAuthority ...bool,
+) error {
+	internal := len(internalAuthority) > 0 && internalAuthority[0]
+	return s.cancelOverdue(ctx, tx, orderID, idempotencyKey, callerID, reason, internal)
+}
+
+// CancelOverdueBySystem is the worker auto-cancellation entrypoint. It uses
+// explicit internal authority to skip buyer ownership; the reserved system
+// sentinel passed to the public CancelOverdue method never grants that skip.
+func (s *OrderCompletionService) CancelOverdueBySystem(
+	ctx context.Context,
+	tx db.Tx,
+	orderID uuid.UUID,
+	idempotencyKey string,
+	reason string,
+) error {
+	return s.cancelOverdue(ctx, tx, orderID, idempotencyKey, auth.SystemCallerID, reason, true)
+}
+
+func (s *OrderCompletionService) cancelOverdue(
+	ctx context.Context,
+	tx db.Tx,
+	orderID uuid.UUID,
+	idempotencyKey string,
+	callerID uuid.UUID,
+	reason string,
+	internalAuthority bool,
 ) error {
 	// ============================================================
 	// STEP 0: ADVISORY-FIRST ORIGIN RESOLUTION (GEO-2.2A)
@@ -993,9 +962,10 @@ func (s *OrderCompletionService) CancelOverdue(
 	}
 
 	// ============================================================
-	// STEP 3: AUTHORIZATION - Only buyer can cancel overdue order
+	// STEP 3: AUTHORIZATION - buyer caller must own the order; the worker's
+	// explicit internal entrypoint skips this buyer-ownership check.
 	// ============================================================
-	if !auth.IsSystemCaller(callerID) && !s.ownership.IsBuyer(callerID, order.BuyerID) {
+	if !internalAuthority && !s.ownership.IsBuyer(callerID, order.BuyerID) {
 		return auth.ErrBuyerRequired
 	}
 
@@ -1374,7 +1344,9 @@ func (s *OrderCompletionService) restoreForSaleStock(
 	origin *restoreOriginOutcome,
 ) error {
 	if order.SourceType == entity.OrderSourceAuction {
-		return s.releaseAuctionOrderBinding(ctx, tx, order)
+		// Auction order release is an Auction-domain concern, handled
+		// idempotently from the order.cancelled / order.expired outbox event.
+		return nil
 	}
 	return s.restoreForSaleSurfaceStock(ctx, tx, order, origin)
 }
@@ -1480,96 +1452,6 @@ func (s *OrderCompletionService) restoreForSaleSurfaceStock(
 	// Persist the stock restoration
 	if err := s.forSaleRepo.UpdateStock(ctx, tx, forSale); err != nil {
 		return err
-	}
-
-	return nil
-}
-
-// releaseAuctionOrderBinding handles an auction-sourced order that is being
-// cancelled or expired before payment succeeded.
-//
-// Bid-win checkout: the auction stays in waiting_settlement with OrderID
-// bound until payment succeeds. When the bound order is cancelled/expired
-// unpaid, the settlement has FAILED: release the binding, record the buyer's
-// commerce violation (buyer_bnr), apply/extend the buyer restriction, and
-// AUTO-RESCHEDULE the auction (scheduled, start=now) so the same auction
-// record re-enters the market on a fresh run. All in the caller's transaction.
-//
-// Buy-now flow: the auction was RESERVED at order creation (active ->
-// waiting_settlement, settlement_method = buy_now), not ended. Cancelling or
-// expiring the unpaid order therefore follows the SAME settlement-failure path
-// as a bid-win: release the binding and return the auction to the market
-// (RescheduleAfterSettlementFailure). A failed Buy Now must never leave the
-// item unavailable or falsely reported as sold.
-//
-// Idempotent: an auction with OrderID already nil or already rescheduled by a
-// prior partial attempt is a no-op.
-func (s *OrderCompletionService) releaseAuctionOrderBinding(
-	ctx context.Context,
-	tx db.Tx,
-	order *entity.Order,
-) error {
-	auction, err := s.auctionRepo.GetForUpdate(ctx, tx, order.SourceID)
-	if err != nil {
-		return fmt.Errorf("failed to lock auction for order release: %w", err)
-	}
-
-	if auction.OrderID == nil {
-		// Already released (idempotent retry).
-		return nil
-	}
-
-	// Release the binding first (validates the order actually belongs to this
-	// auction).
-	if err := auction.ReleaseUnpaidOrder(order.ID); err != nil {
-		return fmt.Errorf("failed to release auction order binding: %w", err)
-	}
-
-	if auction.Status == auctionEntity.StatusWaitingSettlement {
-		// Auction reservation failed (payment window elapsed, buyer cancelled).
-		// The buyer violation + restriction is specific to a BID-WIN settlement
-		// (the buyer won by bidding and then failed to pay). A Buy Now
-		// reservation that lapses is handled as a plain release: the item must
-		// simply return to the market without a buyer penalty.
-		if auction.SettlementMethod != auctionEntity.SettlementMethodBuyNow {
-			if s.commerceViolationRepo == nil {
-				return fmt.Errorf("commerce violation repo not wired; cannot auto-reschedule auction %s safely", auction.ID)
-			}
-			if _, _, err := commercegov.RecordViolationAndRestrict(
-				ctx, tx, s.commerceViolationRepo, commercegov.RecordInput{
-					UserID:        order.BuyerID,
-					ViolationType: commercegov.ViolationBuyerBNR,
-					SourceType:    commercegov.SourceTypeAuction,
-					SourceID:      auction.ID,
-					Reason:        "buyer failed to pay after shipping was resolved (payment window elapsed)",
-					Metadata: map[string]any{
-						"order_id":             order.ID.String(),
-						"shipping_resolved_at": auction.ShippingResolvedAt,
-					},
-				},
-			); err != nil {
-				return fmt.Errorf("failed to record buyer violation for expired auction order: %w", err)
-			}
-		}
-		// BOTH sale paths return the auction to the market on settlement
-		// failure. RescheduleAfterSettlementFailure (resetForRelist) clears the
-		// order binding, winner, bid state AND settlement_method, so the
-		// released auction carries no stale outcome.
-		if err := auction.RescheduleAfterSettlementFailure(); err != nil {
-			return fmt.Errorf("failed to auto-reschedule auction on payment failure: %w", err)
-		}
-		// CROSS-LIFECYCLE ISOLATION: invalidate all ACTIVE shipping quotes
-		// for this product so no stale quote from the previous settlement
-		// lifecycle can be used in the next lifecycle.
-		if s.shippingQuoteService != nil {
-			if err := s.shippingQuoteService.InvalidateQuotesBySource(ctx, tx, auction.ProductID, "auction", auction.ID); err != nil {
-				return fmt.Errorf("failed to invalidate shipping quotes on settlement failure: %w", err)
-			}
-		}
-	}
-
-	if err := s.auctionRepo.UpdateTx(ctx, tx, auction); err != nil {
-		return fmt.Errorf("failed to persist auction order release: %w", err)
 	}
 
 	return nil

@@ -95,7 +95,7 @@ const CAPABILITY_GROUP_DESCRIPTIONS: Record<string, string> = {
   Finance: 'Financial operations and withdrawal management',
   Governance: 'User management and system administration',
   Moderation: 'Post moderation and community management',
-  Promotion: 'Promotion packages, campaigns, and external product review',
+  Promotion: 'Promotion campaigns, contracts, and review',
   Seller: 'Seller verification and subscription operations',
   Order: 'Order management',
   Config: 'Platform configuration',

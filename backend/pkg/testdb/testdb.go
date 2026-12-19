@@ -333,17 +333,14 @@ func (tdb *TestDB) TruncateAll(ctx context.Context) error {
 
 	pool := cleanupDB.Pool()
 
-	// Collect all user table names. schema_migrations is the ledger,
-	// canonical_geographies is the ONE Geography Master, and
-	// promotion_cutover_freeze is the cutover authority — all three are
-	// reference/environment state that must survive per-test truncation
-	// (the freeze row is seeded once per test binary and individual tests
-	// toggle it; truncation must never delete it).
+	// Collect all user table names. schema_migrations is the ledger and
+	// canonical_geographies is the ONE Geography Master; both are
+	// reference/environment state that must survive per-test truncation.
 	rows, err := pool.Query(ctx, `
 		SELECT tablename
 		FROM pg_tables
 		WHERE schemaname = 'public'
-		  AND tablename NOT IN ('schema_migrations', 'canonical_geographies', 'promotion_cutover_freeze')
+		  AND tablename NOT IN ('schema_migrations', 'canonical_geographies')
 		ORDER BY tablename;
 	`)
 	if err != nil {
@@ -744,20 +741,8 @@ func runMigrationsRaw(cfg *config.Config, logf func(string, ...any)) error {
 	}
 	defer runPool.Close()
 
-	// Cutover freeze authority: the canonical baseline carries
-	// public.promotion_cutover_freeze (table + unfrozen seed row), so no
-	// pre-migration operator bootstrap is needed. The flag is normalized to
-	// unfrozen after the run; tests toggle it per test. (Pre-baseline, the
-	// standalone ops artifact had to be applied first because migration
-	// 000211 asserted the authority before creating anything.)
 	if err := migration.Run(migrateCtx, runPool, migrationsDir); err != nil {
 		return fmt.Errorf("run migrations: %w", err)
-	}
-
-	if _, err := runPool.Exec(migrateCtx,
-		`UPDATE public.promotion_cutover_freeze SET frozen = false, generation = generation + 1, frozen_at = NULL, reason = 'testdb bootstrap', updated_at = clock_timestamp() WHERE id = 1`,
-	); err != nil {
-		return fmt.Errorf("unfreeze after migration: %w", err)
 	}
 
 	// Seed the ONE canonical Geography Master so every testdb-backed test

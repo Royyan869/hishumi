@@ -64,6 +64,9 @@ func (r *fakeGuardContractRepo) Update(context.Context, db.Tx, *contractEntity.C
 func (r *fakeGuardContractRepo) Approve(context.Context, db.Tx, *contractEntity.Contract) error {
 	return errors.New("unexpected Approve")
 }
+func (r *fakeGuardContractRepo) SetAllocationAccountID(context.Context, db.Tx, uuid.UUID, uuid.UUID) error {
+	return errors.New("unexpected SetAllocationAccountID")
+}
 func (r *fakeGuardContractRepo) Reject(context.Context, db.Tx, *contractEntity.Contract) error {
 	return errors.New("unexpected Reject")
 }
@@ -128,8 +131,19 @@ type fakeGuardCreativeRepo struct {
 func (r *fakeGuardCreativeRepo) CreateCreative(context.Context, db.Tx, *contractEntity.Creative) error {
 	return errors.New("unexpected CreateCreative")
 }
-func (r *fakeGuardCreativeRepo) GetCreativeByContract(context.Context, db.Tx, uuid.UUID) (*contractEntity.Creative, error) {
-	return nil, errors.New("unexpected GetCreativeByContract")
+func (r *fakeGuardCreativeRepo) GetCreativeByContract(_ context.Context, tx db.Tx, contractID uuid.UUID) (*contractEntity.Creative, error) {
+	r.getCalls++
+	r.txSeen = tx
+	guardRecord(r.events, "get_creative")
+	if r.creativeErr != nil {
+		return nil, r.creativeErr
+	}
+	for _, c := range r.creatives {
+		if c != nil && c.ContractID == contractID {
+			return c, nil
+		}
+	}
+	return nil, nil
 }
 func (r *fakeGuardCreativeRepo) GetCreativeForUpdateByContract(context.Context, db.Tx, uuid.UUID) (*contractEntity.Creative, error) {
 	return nil, errors.New("unexpected GetCreativeForUpdateByContract")
@@ -320,13 +334,6 @@ func TestLockPromotionContractForPayment_ExternalCreativeGate(t *testing.T) {
 		c := readyContract(now)
 		c.Kind = contractEntity.KindExternal
 		f.contractRepo.contract = c
-		target := &contractEntity.ContractTarget{
-			ID:         uuid.New(),
-			ContractID: c.ID,
-			TargetType: promoentity.TargetTypeExternalCreative,
-			TargetID:   creativeID,
-		}
-		f.targetRepo.targets = []*contractEntity.ContractTarget{target}
 		creative := &contractEntity.Creative{
 			ID:                       creativeID,
 			ContractID:               c.ID,
@@ -337,24 +344,6 @@ func TestLockPromotionContractForPayment_ExternalCreativeGate(t *testing.T) {
 		f.creativeRepo.media[creativeID] = true
 		return f, c, creative
 	}
-
-	t.Run("no external target", func(t *testing.T) {
-		f, c, _ := setupExternal(t)
-		f.targetRepo.targets = nil
-
-		_, err := f.service.LockPromotionContractForPayment(context.Background(), f.tx, guardBilling(c.ID), now)
-		require.ErrorIs(t, err, ErrPromotionCreativeInvalidated)
-		require.Equal(t, f.tx, f.targetRepo.txSeen)
-	})
-
-	t.Run("non-external target only", func(t *testing.T) {
-		f, c, _ := setupExternal(t)
-		f.targetRepo.targets[0].TargetType = promoentity.TargetTypeForSale
-		f.targetRepo.targets[0].TargetID = uuid.New()
-
-		_, err := f.service.LockPromotionContractForPayment(context.Background(), f.tx, guardBilling(c.ID), now)
-		require.ErrorIs(t, err, ErrPromotionCreativeInvalidated)
-	})
 
 	t.Run("creative missing", func(t *testing.T) {
 		f, c, _ := setupExternal(t)
@@ -394,9 +383,10 @@ func TestLockPromotionContractForPayment_ExternalCreativeGate(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, c.FundingExpiresAt, deadline)
 		require.Equal(t, f.tx, f.contractRepo.txSeen)
-		require.Equal(t, f.tx, f.targetRepo.txSeen)
 		require.Equal(t, f.tx, f.creativeRepo.txSeen)
 		require.Equal(t, creative.ID, f.creativeRepo.creatives[creativeID].ID)
+		require.Zero(t, f.targetRepo.calls, "external config has no target queue")
+		require.GreaterOrEqual(t, f.creativeRepo.getCalls, 1)
 		require.GreaterOrEqual(t, f.creativeRepo.mediaCalls, 1)
 	})
 }

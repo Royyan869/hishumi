@@ -147,16 +147,7 @@ func (h *AdminHandler) Decide(c *gin.Context) {
 		mapDecisionError(c, err)
 		return
 	}
-	if h.audit != nil {
-		if err := h.audit.Record(c.Request.Context(), audit.AdminEntry(adminID, audit.ActionResolutionDecided, audit.TargetTypeResolutionCase, id, map[string]interface{}{
-			"decision":          string(decision),
-			"amount":            cs.AdminDecisionAmount,
-			"settlement_status": cs.SettlementStatus,
-		})); err != nil {
-			response.InternalServerError(c, "Failed to record audit")
-			return
-		}
-	}
+	// Mandatory audit was written atomically inside Service.AdminDecide.
 	response.Success(c, cs)
 }
 

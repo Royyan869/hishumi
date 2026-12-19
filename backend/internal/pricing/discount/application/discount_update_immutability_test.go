@@ -72,6 +72,10 @@ func (f *fakeDiscountRepo) GetUsageByUserAndOrder(context.Context, db.Tx, uuid.U
 	return nil, nil
 }
 
+func (f *fakeDiscountRepo) ReleaseUsage(context.Context, db.Tx, uuid.UUID, uuid.UUID, uuid.UUID) (bool, error) {
+	return false, nil
+}
+
 func newStoredDiscount(usageCount int) *entity.Discount {
 	sellerID := uuid.New()
 	d, err := entity.NewDiscount(

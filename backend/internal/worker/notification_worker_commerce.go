@@ -637,9 +637,6 @@ func (h *NotificationEventHandler) handleAuctionEndedNoWinner(ctx context.Contex
 }
 
 // =============================================================================
-// EXTERNAL PRODUCT REVIEW NOTIFICATION HANDLERS
-// =============================================================================
-
 // =============================================================================
 // PROMOTION CAMPAIGN REVIEW NOTIFICATION HANDLERS
 // =============================================================================

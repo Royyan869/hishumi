@@ -29,7 +29,6 @@ import (
 	"github.com/hishumi/backend/internal/integration/payment/infrastructure/repository"
 	alertapp "github.com/hishumi/backend/internal/platform/alert/application"
 	alertentity "github.com/hishumi/backend/internal/platform/alert/entity"
-	"github.com/hishumi/backend/internal/pricing/promotion/cutover"
 	"github.com/hishumi/backend/pkg/db"
 	"github.com/hishumi/backend/pkg/midtrans"
 	"go.uber.org/zap"
@@ -65,39 +64,6 @@ const webhookFailureRecordTimeout = 5 * time.Second
 // purposes and short-circuits as it always has.
 func webhookEventIsReprocessable(existingStatus string) bool {
 	return existingStatus == repository.PaymentWebhookEventStatusFailed
-}
-
-// systemRoleChecker is a minimal RoleChecker implementation for system operations.
-// For webhooks and other system-initiated operations, we use a simplified checker
-// that only recognizes the system caller as having admin privileges.
-type systemRoleChecker struct{}
-
-func (s *systemRoleChecker) IsAdmin(ctx context.Context, userID uuid.UUID) (bool, error) {
-	return auth.IsSystemCaller(userID), nil
-}
-
-func (s *systemRoleChecker) IsSeller(ctx context.Context, userID uuid.UUID) (bool, error) {
-	return auth.IsSystemCaller(userID), nil
-}
-
-func (s *systemRoleChecker) HasActiveSellerCapability(ctx context.Context, userID uuid.UUID) (bool, error) {
-	return auth.IsSystemCaller(userID), nil
-}
-
-// systemAccountStatusChecker is a no-op AccountStatusChecker for system operations.
-// Webhooks and workers use SystemCallerID, which bypasses account status checks.
-type systemAccountStatusChecker struct{}
-
-func (s *systemAccountStatusChecker) EnsureActive(ctx context.Context, userID uuid.UUID) error {
-	return nil // System operations bypass account status checks
-}
-
-func (s *systemAccountStatusChecker) GetStatus(ctx context.Context, userID uuid.UUID) (string, error) {
-	return "active", nil // System operations bypass account status checks
-}
-
-func (s *systemAccountStatusChecker) IsBanned(ctx context.Context, userID uuid.UUID) (bool, error) {
-	return false, nil // System operations bypass account status checks
 }
 
 // PaymentWebhookService handles Midtrans webhook notifications
@@ -164,8 +130,9 @@ func NewPaymentWebhookService(
 	escrowService *escrowApp.EscrowService,
 	log *zap.Logger,
 ) *PaymentWebhookService {
-	roleChecker := &systemRoleChecker{}
-	accountStatusChecker := &systemAccountStatusChecker{}
+	// Real security authorities; webhooks never receive a sentinel bypass.
+	roleChecker := auth.NewRoleCheckerDB(db, nil)
+	accountStatusChecker := auth.NewAccountStatusCheckerDB(db)
 
 	// Create settlement service
 	settlementSvc := repository.NewPaymentSettlementService()
@@ -185,6 +152,14 @@ func NewPaymentWebhookService(
 		billingService:     billingapp.NewBillingService(roleChecker, accountStatusChecker),
 		billingRepo:        billingrepo.NewBillingRepository(),
 		log:                log,
+	}
+}
+
+// SetBillingService wires the canonical BillingService instance so webhook
+// settlement uses the same billing authority/orchestrator as discovery.
+func (s *PaymentWebhookService) SetBillingService(service *billingapp.BillingService) {
+	if service != nil {
+		s.billingService = service
 	}
 }
 
@@ -534,16 +509,6 @@ func (s *PaymentWebhookService) handleWebhookInTransaction(
 			payment.ReferenceType == "billing" &&
 			payment.ReferenceID != nil &&
 			!payment.IsSettled() {
-			// Cutover freeze: the late-capture refund is a Promotion money
-			// write. While frozen the transaction rolls back; the durable
-			// 'failed' event plus the discovery worker recover it after
-			// unfreeze. The payment row is already locked by this path —
-			// safe because the freeze transaction never waits on row locks.
-			if err := cutover.AssertWritable(ctx, tx); err != nil {
-				errMsg := fmt.Sprintf("promotion cutover freeze: %v", err)
-				_ = s.updateWebhookEventStatus(ctx, tx, notificationKey, "failed", &payment.ID, &errMsg)
-				return fmt.Errorf("promotion cutover freeze blocks late capture: %w", err)
-			}
 			fee := int64(0)
 			if payment.ServiceFeeAmount.Int64() > 0 {
 				fee = payment.ServiceFeeAmount.Int64()
@@ -686,18 +651,6 @@ func (s *PaymentWebhookService) handleWebhookInTransaction(
 		// This handles non-order payments without touching the order domain
 		if payment.ReferenceType == "billing" && payment.ReferenceID != nil && *payment.ReferenceID != uuid.Nil {
 			billingID := *payment.ReferenceID
-
-			// Cutover freeze: settling the payment row and funding the
-			// contract is a Promotion money write. While frozen the
-			// transaction rolls back; the durable 'failed' event plus the
-			// discovery worker recover it after unfreeze. The payment row
-			// is already locked by this path — safe because the freeze
-			// transaction never waits on row locks.
-			if err := cutover.AssertWritable(ctx, tx); err != nil {
-				errMsg := fmt.Sprintf("promotion cutover freeze: %v", err)
-				_ = s.updateWebhookEventStatus(ctx, tx, notificationKey, "failed", &payment.ID, &errMsg)
-				return fmt.Errorf("promotion cutover freeze blocks billing settlement: %w", err)
-			}
 
 			// CANONICAL PAYMENT TRUTH: settle the payment row in the same
 			// transaction as the billing finalization. Without this the payment

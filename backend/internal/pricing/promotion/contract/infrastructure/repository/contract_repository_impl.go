@@ -42,6 +42,7 @@ const contractColumns = `
 	finalized_at, paused_at, total_paused_seconds, pause_reason, terminal_reason,
 	submitted_at, approved_at, rejected_at, reviewed_at,
 	approved_by, rejected_by, review_reason, approval_source,
+	COALESCE(placement, '') AS placement,
 	created_at, updated_at`
 
 func (r *ContractRepositoryImpl) Create(ctx context.Context, tx db.Tx, c *entity.Contract) error {
@@ -56,10 +57,10 @@ func (r *ContractRepositoryImpl) Create(ctx context.Context, tx db.Tx, c *entity
 			finalized_at, paused_at, total_paused_seconds, pause_reason, terminal_reason,
 			submitted_at, approved_at, rejected_at, reviewed_at,
 			approved_by, rejected_by, review_reason, approval_source,
-			created_at, updated_at
+			placement, created_at, updated_at
 		)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-		        $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
+		        $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29)
 	`,
 		c.ID,
 		c.SellerID,
@@ -87,6 +88,7 @@ func (r *ContractRepositoryImpl) Create(ctx context.Context, tx db.Tx, c *entity
 		c.RejectedBy,
 		c.ReviewReason,
 		nullableApprovalSource(c.ApprovalSource),
+		nullableText(c.Placement),
 		c.CreatedAt,
 		c.UpdatedAt,
 	)
@@ -126,6 +128,7 @@ func (r *ContractRepositoryImpl) ListBySeller(ctx context.Context, tx db.Tx, sel
 			&c.FinalizedAt, &c.PausedAt, &c.TotalPausedSeconds, &pauseReason, &terminalReason,
 			&c.SubmittedAt, &c.ApprovedAt, &c.RejectedAt, &c.ReviewedAt,
 			&c.ApprovedBy, &c.RejectedBy, &c.ReviewReason, &approvalSource,
+			&c.Placement,
 			&c.CreatedAt, &c.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan promotion contract failed: %w", err)
@@ -171,6 +174,7 @@ func (r *ContractRepositoryImpl) scanContract(ctx context.Context, tx db.Tx, id 
 		&c.FinalizedAt, &c.PausedAt, &c.TotalPausedSeconds, &pauseReason, &terminalReason,
 		&c.SubmittedAt, &c.ApprovedAt, &c.RejectedAt, &c.ReviewedAt,
 		&c.ApprovedBy, &c.RejectedBy, &c.ReviewReason, &approvalSource,
+		&c.Placement,
 		&c.CreatedAt, &c.UpdatedAt,
 	)
 	if err != nil {
@@ -296,6 +300,7 @@ func (r *ContractRepositoryImpl) Approve(ctx context.Context, tx db.Tx, c *entit
 		    funding_expires_at = $9,
 		    planned_start = $10,
 		    planned_finish = $11,
+		    allocation_account_id = COALESCE(NULLIF($12::uuid, '00000000-0000-0000-0000-000000000000'::uuid), allocation_account_id),
 		    updated_at = clock_timestamp()
 		WHERE id = $1
 		  AND status = 'pending_review'
@@ -311,6 +316,7 @@ func (r *ContractRepositoryImpl) Approve(ctx context.Context, tx db.Tx, c *entit
 		nullableTime(c.FundingExpiresAt),
 		nullableTime(c.PlannedStart),
 		nullableTime(c.PlannedFinish),
+		c.AllocationAccountID,
 	)
 	if err != nil {
 		return fmt.Errorf("approve promotion contract failed: %w", err)
@@ -349,6 +355,24 @@ func (r *ContractRepositoryImpl) Reject(ctx context.Context, tx db.Tx, c *entity
 	}
 	if tag.RowsAffected() != 1 {
 		return fmt.Errorf("reject promotion contract: contract is no longer pending_review")
+	}
+	return nil
+}
+
+// SetAllocationAccountID binds the Finance-owned allocation account id after
+// the Finance local command created it. Replaying the same id is a no-op and
+// never rewrites an already-bound account.
+func (r *ContractRepositoryImpl) SetAllocationAccountID(ctx context.Context, tx db.Tx, id, allocationAccountID uuid.UUID) error {
+	if id == uuid.Nil || allocationAccountID == uuid.Nil {
+		return fmt.Errorf("set promotion allocation account: id and account_id required")
+	}
+	_, err := tx.Exec(ctx, `
+		UPDATE promotion_contracts
+		SET allocation_account_id = $2, updated_at = clock_timestamp()
+		WHERE id = $1 AND allocation_account_id = '00000000-0000-0000-0000-000000000000'::uuid
+	`, id, allocationAccountID)
+	if err != nil {
+		return fmt.Errorf("set promotion allocation account failed: %w", err)
 	}
 	return nil
 }
@@ -393,6 +417,7 @@ func (r *ContractRepositoryImpl) ListByStatus(
 			&c.FinalizedAt, &c.PausedAt, &c.TotalPausedSeconds, &pauseReason, &terminalReason,
 			&c.SubmittedAt, &c.ApprovedAt, &c.RejectedAt, &c.ReviewedAt,
 			&c.ApprovedBy, &c.RejectedBy, &c.ReviewReason, &approvalSource,
+			&c.Placement,
 			&c.CreatedAt, &c.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan promotion contract failed: %w", err)
@@ -495,6 +520,13 @@ func (r *ContractRepositoryImpl) ListActiveContractIDsAfter(
 		return nil, fmt.Errorf("iterate active promotion contract ids: %w", err)
 	}
 	return out, nil
+}
+
+func nullableText(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
 }
 
 // nullableApprovalSource renders the empty source as SQL NULL (pending rows).

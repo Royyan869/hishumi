@@ -83,7 +83,7 @@ type WithdrawService struct {
 	db                   Transactor
 	withdrawRepo         *repository.WithdrawRepository
 	bankAccountRepo      *bankaccountrepo.BankAccountRepository
-	roleChecker          auth.RoleChecker
+	roleChecker          auth.RoleChecker // retained; subscription identity is not a withdrawal gate
 	accountStatusChecker auth.AccountStatusChecker
 	ownership            *auth.OwnershipValidator
 	adminAuditLogger     audit.Port
@@ -190,11 +190,10 @@ func (e *ErrSellerNotVerified) Error() string {
 	return fmt.Sprintf("withdraw: seller %s is not verified", e.SellerID)
 }
 
-// ErrSellerIdentityRequired is returned when a user who never activated a
-// seller subscription attempts to withdraw. Seller identity (canonical
-// IsSeller: owns a seller_subscriptions row, active or expired) is payout's
-// seller authority and is independent of the selling (market) authority, so
-// expired sellers still pass this gate.
+// ErrSellerIdentityRequired is retired: request withdrawal no longer requires
+// a seller-subscription identity (Owner decision OQ-P1A-01 RESOLVED). Kept
+// only as a deprecated sentinel so existing consumers can compile during
+// convergence; no production path returns it.
 type ErrSellerIdentityRequired struct {
 	SellerID uuid.UUID
 }
@@ -333,22 +332,16 @@ func (s *WithdrawService) RequestWithdrawal(
 		return nil, fmt.Errorf("withdraw: seller account not active: %w", err)
 	}
 
-	// GUARD 1 - Seller identity (canonical IsSeller: owns a seller
-	// subscription row, active or expired). Withdrawal is seller-only;
-	// expired sellers keep their payout rights but never-sellers are
-	// rejected here even if they somehow hold a SELLER_PAYABLE balance.
-	// Identity rows are append-only, so no tx-scoped lock is required;
-	// a read error fail-closes (never an implicit approval).
-	isSeller, err := s.roleChecker.IsSeller(ctx, input.SellerID)
-	if err != nil {
-		return nil, fmt.Errorf("check seller identity: %w", err)
-	}
-	if !isSeller {
-		return nil, &ErrSellerIdentityRequired{SellerID: input.SellerID}
-	}
+	// GUARD 1 — Owner decision (OQ-P1A-01 RESOLVED): requesting a withdrawal
+	// does NOT require an active seller subscription (nor a seller-subscription
+	// identity row). The act is gated instead by active account (GUARD 0),
+	// approved KYC (GUARD 2), canonical ledger withdrawal authority and
+	// balance ceiling (GUARD 3), single in-flight withdrawal (GUARD 4), a
+	// reviewed default bank account (GUARD 5), and approved-account ownership
+	// (GUARD 6). No subscription/identity lookup is performed here.
 
 	var output *CanonicalRequestWithdrawalOutput
-	err = s.db.WithTx(ctx, func(tx db.Tx) error {
+	err := s.db.WithTx(ctx, func(tx db.Tx) error {
 		// Canonical configured seller withdrawal fee (Rp0 allowed).
 		// Snapshotted onto the withdrawal row; settlement splits
 		// net_payout = amount - fee via RecordWithdrawalComplete.
@@ -514,12 +507,10 @@ func (s *WithdrawService) ApproveWithdraw(
 		return err
 	}
 
-	// 🔥 P0 SECURITY: Capability check for withdrawal approval
-	// System caller bypasses capability check
-	if !auth.IsSystemCaller(callerID) {
-		if !capability.HasCapability(ctx, capability.CapFinanceWithdrawReview.String()) {
-			return fmt.Errorf("forbidden: missing capability %s", capability.CapFinanceWithdrawReview.String())
-		}
+	// P0 SECURITY: Capability check for withdrawal approval. No caller,
+	// including the reserved system sentinel, bypasses this check.
+	if !capability.HasCapability(ctx, capability.CapFinanceWithdrawReview.String()) {
+		return fmt.Errorf("forbidden: missing capability %s", capability.CapFinanceWithdrawReview.String())
 	}
 
 	if s.canonicalAuthority == nil {
@@ -691,12 +682,10 @@ func (s *WithdrawService) RejectWithdraw(
 		return err
 	}
 
-	// 🔥 P0 SECURITY: Capability check for withdrawal rejection
-	// System caller bypasses capability check
-	if !auth.IsSystemCaller(callerID) {
-		if !capability.HasCapability(ctx, capability.CapFinanceWithdrawReview.String()) {
-			return fmt.Errorf("forbidden: missing capability %s", capability.CapFinanceWithdrawReview.String())
-		}
+	// P0 SECURITY: Capability check for withdrawal rejection. No system
+	// caller bypass.
+	if !capability.HasCapability(ctx, capability.CapFinanceWithdrawReview.String()) {
+		return fmt.Errorf("forbidden: missing capability %s", capability.CapFinanceWithdrawReview.String())
 	}
 
 	if s.canonicalAuthority == nil {
@@ -809,12 +798,10 @@ func (s *WithdrawService) MarkProcessed(
 		return err
 	}
 
-	// AUTHORIZATION: Capability check for manual withdrawal completion
-	// System caller bypasses capability check (workers/webhooks)
-	if !auth.IsSystemCaller(callerID) {
-		if !capability.HasCapability(ctx, capability.CapFinanceWithdrawReview.String()) {
-			return fmt.Errorf("forbidden: missing capability %s", capability.CapFinanceWithdrawReview.String())
-		}
+	// AUTHORIZATION: Capability check for manual withdrawal completion. The
+	// reserved system sentinel never bypasses this authorization check.
+	if !capability.HasCapability(ctx, capability.CapFinanceWithdrawReview.String()) {
+		return fmt.Errorf("forbidden: missing capability %s", capability.CapFinanceWithdrawReview.String())
 	}
 
 	if s.canonicalAuthority == nil {

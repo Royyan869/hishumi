@@ -47,10 +47,6 @@ func recordIntentEvent(events *[]string, name string) {
 }
 
 func (t *fakeIntentTx) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
-	if strings.Contains(sql, "pg_advisory_xact_lock_shared") {
-		recordIntentEvent(t.events, "cutover_assert")
-		return pgconn.CommandTag{}, nil
-	}
 	return pgconn.CommandTag{}, fmt.Errorf("unexpected Exec: %s", sql)
 }
 
@@ -60,13 +56,6 @@ func (t *fakeIntentTx) Query(_ context.Context, sql string, _ ...any) (pgx.Rows,
 
 func (t *fakeIntentTx) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
 	switch {
-	case strings.Contains(sql, "promotion_cutover_freeze"):
-		recordIntentEvent(t.events, "cutover_read")
-		return fakeIntentRow{scan: func(dest ...any) error {
-			*(dest[0].(*bool)) = false
-			*(dest[1].(*int64)) = 0
-			return nil
-		}}
 	case strings.Contains(sql, "clock_timestamp"):
 		recordIntentEvent(t.events, "db_clock")
 		return fakeIntentRow{scan: func(dest ...any) error {
@@ -364,7 +353,7 @@ func TestClaimBillingPaymentWithoutActive_CreatesPaymentAndPreservesLockOrder(t 
 	require.Equal(t, deadline, payment.ExpiredAt)
 
 	assertIntentEventsInOrder(t, *f.events,
-		"cutover_assert", "cutover_read", "lock_billing", "find_active",
+		"lock_billing", "find_active",
 		"db_clock", "guard_lock_contract", "create_payment")
 	assertNoIntentEvent(t, *f.events, "lock_payment", "mark_failed_expire", "mark_failed_cancel")
 	require.Equal(t, 1, f.guard.calls)
@@ -429,7 +418,7 @@ func TestClaimBillingPaymentWithActive_LockOrderAndPendingReuse(t *testing.T) {
 	require.Empty(t, f.paymentRepo.markedStatuses)
 	require.Zero(t, f.paymentRepo.createCalls)
 	assertIntentEventsInOrder(t, *f.events,
-		"cutover_assert", "cutover_read", "lock_payment", "lock_billing",
+		"lock_payment", "lock_billing",
 		"db_clock", "guard_lock_contract", "find_pending")
 	require.Equal(t, 1, f.paymentRepo.lockCalls)
 	require.Equal(t, 1, f.billingRepo.calls)

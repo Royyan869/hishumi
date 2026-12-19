@@ -7,8 +7,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	financeapp "github.com/hishumi/backend/internal/finance/application"
 	configapp "github.com/hishumi/backend/internal/platform/config/application"
 	"github.com/hishumi/backend/internal/pricing/promotion/contract/entity"
+	contractRepoImpl "github.com/hishumi/backend/internal/pricing/promotion/contract/infrastructure/repository"
 	contractRepo "github.com/hishumi/backend/internal/pricing/promotion/contract/repository"
 	promoentity "github.com/hishumi/backend/internal/pricing/promotion/entity"
 	"github.com/hishumi/backend/pkg/db"
@@ -39,7 +41,7 @@ type DeliveryCandidate struct {
 	SellerID   uuid.UUID
 	// Kind is the contract kind ("internal"/"external"). It travels with the
 	// candidate because billability is kind-aware: an external contract bills
-	// its external_creative target while an internal contract bills
+	// its external_ad target while an internal contract bills
 	// for_sale/auction. It is copied from the already-selected contract row,
 	// so no extra query is introduced.
 	Kind       string
@@ -64,7 +66,7 @@ type SelectionOperabilityChecker interface {
 //   - Target truth comes from the rolling queue
 //     (promotion_contract_targets) resolved through the shared commerce
 //     OperabilityChecker â€” Promotion never duplicates For Sale / Auction /
-//     External Product lifecycle state.
+//     External Advertisement lifecycle state.
 //   - Allocation sufficiency is read from the holder-scoped
 //     PROMOTION_ALLOCATION ledger account balance (financial_accounts) â€”
 //     ledger balance is the financial truth; mutable counters never are.
@@ -78,8 +80,10 @@ type DeliveryHandoffService struct {
 	db          *db.DB
 	contracts   contractRepo.Repository
 	targets     contractRepo.ContractTargetRepository
+	creatives   contractRepo.CreativeRepository
 	operability SelectionOperabilityChecker
 	config      *configapp.ConfigService
+	finance     *financeapp.FinanceService
 }
 
 // NewDeliveryHandoffService wires the canonical contract selection boundary.
@@ -92,12 +96,16 @@ func NewDeliveryHandoffService(
 	operability SelectionOperabilityChecker,
 	configService *configapp.ConfigService,
 ) *DeliveryHandoffService {
+	financeSvc := financeapp.NewFinanceService()
+	financeSvc.SetDB(dbConn)
 	return &DeliveryHandoffService{
 		db:          dbConn,
 		contracts:   contracts,
 		targets:     targets,
+		creatives:   contractRepoImpl.NewCreativeRepository(),
 		operability: operability,
 		config:      configService,
+		finance:     financeSvc,
 	}
 }
 
@@ -203,7 +211,9 @@ func (s *DeliveryHandoffService) SelectForDeliveryTargets(
 			}
 			// Rolling queue resolution: first operable entry, skipping
 			// inoperable targets without duplicating commerce authority.
-			target, err := s.resolveEffectiveTarget(ctx, tx, c.ID)
+			// External Advertisement has no target queue; its promoted object
+			// is the campaign-owned creative configuration.
+			target, err := s.resolveEffectiveTarget(ctx, tx, c)
 			if err != nil {
 				return err
 			}
@@ -310,26 +320,47 @@ func (s *DeliveryHandoffService) listCandidateContracts(
 // allocationHasBalance reports whether the holder-scoped allocation account
 // still carries a positive ledger balance (PROMOTION_ALLOCATION is the
 // financial truth for usable budget).
-func (s *DeliveryHandoffService) allocationHasBalance(ctx context.Context, tx db.Tx, allocationAccountID uuid.UUID) (bool, error) {
-	var balance int64
-	err := tx.QueryRow(ctx, `
-		SELECT balance FROM financial_accounts WHERE id = $1
-	`, allocationAccountID).Scan(&balance)
+func (s *DeliveryHandoffService) allocationHasBalance(ctx context.Context, _ db.Tx, allocationAccountID uuid.UUID) (bool, error) {
+	if s.finance == nil {
+		return false, fmt.Errorf("promotion finance query port is not configured")
+	}
+	balance, err := s.finance.PromotionAllocationBalanceByAccount(ctx, allocationAccountID)
 	if err != nil {
 		return false, fmt.Errorf("read promotion allocation balance: %w", err)
 	}
 	return balance > 0, nil
 }
 
-// resolveEffectiveTarget returns the first operable queue entry for the
-// contract, or nil when every queued target is inoperable / the queue is
-// empty. The checker defers to the canonical commerce OperabilityChecker.
-func (s *DeliveryHandoffService) resolveEffectiveTarget(ctx context.Context, tx db.Tx, contractID uuid.UUID) (*entity.ContractTarget, error) {
+// resolveEffectiveTarget returns the first operable promoted subject for the
+// contract, or nil when none is operable. Internal contracts resolve their
+// rolling target queue; External Advertisements resolve their single
+// campaign-owned creative configuration (never a target row).
+func (s *DeliveryHandoffService) resolveEffectiveTarget(ctx context.Context, tx db.Tx, c *entity.Contract) (*entity.ContractTarget, error) {
 	checker := func(tt promoentity.TargetType, tid *uuid.UUID) (bool, string, error) {
 		if s.operability == nil {
 			return true, "", nil
 		}
 		return s.operability.CheckOperability(ctx, string(tt), tid)
 	}
-	return s.targets.ResolveEffectiveTarget(ctx, tx, contractID, checker)
+	if c.Kind == entity.KindExternal {
+		if s.creatives == nil {
+			return nil, nil
+		}
+		creative, err := s.creatives.GetCreativeByContract(ctx, tx, c.ID)
+		if err != nil || creative == nil {
+			return nil, err
+		}
+		ok, _, err := checker(promoentity.TargetTypeExternalAd, &creative.ID)
+		if err != nil || !ok {
+			return nil, nil
+		}
+		return &entity.ContractTarget{
+			ID:         creative.ID,
+			ContractID: c.ID,
+			TargetType: promoentity.TargetTypeExternalAd,
+			TargetID:   creative.ID,
+			Position:   0,
+		}, nil
+	}
+	return s.targets.ResolveEffectiveTarget(ctx, tx, c.ID, checker)
 }

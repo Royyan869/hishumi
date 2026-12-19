@@ -5,7 +5,7 @@
 // prefixes (content + commerce) are therefore reclaimed SERVER-SIDE by this
 // worker: list objects older than a safety TTL, keep every object still
 // referenced by a valid entity (post_media, comment_media,
-// products.media_urls, external_product_media), presigned-DELETE the rest.
+// products.media_urls, promotion_creative_media_assets), presigned-DELETE the rest.
 //
 // This NEVER deletes media owned by a valid entity: the reference check is
 // an OR over every table that can legitimately cite those prefixes, and the
@@ -27,7 +27,6 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/hishumi/backend/internal/platform/s3presign"
-	"github.com/hishumi/backend/internal/pricing/promotion/cutover"
 	"github.com/hishumi/backend/pkg/db"
 )
 
@@ -184,32 +183,6 @@ func (w *MediaOrphanReconciliationWorker) loop() {
 // (crash between S3 DELETE and staging finalize). These are cleaned up by
 // simply removing the row — no S3 call needed.
 func (w *MediaOrphanReconciliationWorker) runOnce(ctx context.Context) (int, error) {
-	// Cutover freeze: full pause. Hold a session-level shared advisory lock
-	// for the whole sweep so a freeze request waits for this sweep to finish
-	// (drain), and skip the entire sweep when the freeze is already active.
-	// No S3 delete and no staging mutation may run during freeze.
-	sweepConn, err := w.db.Pool().Acquire(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("orphan sweep freeze lock: acquire connection: %w", err)
-	}
-	defer sweepConn.Release()
-	if err := cutover.AcquireSharedSession(ctx, sweepConn); err != nil {
-		return 0, err
-	}
-	defer func() {
-		_ = cutover.ReleaseSharedSession(context.Background(), sweepConn)
-	}()
-	var frozen bool
-	if err := sweepConn.QueryRow(ctx,
-		`SELECT frozen FROM public.promotion_cutover_freeze WHERE id = 1`,
-	).Scan(&frozen); err != nil {
-		return 0, fmt.Errorf("orphan sweep freeze check: %w", err)
-	}
-	if frozen {
-		w.log.Info("media orphan reconciliation skipped: cutover freeze active")
-		return 0, nil
-	}
-
 	deleted := 0
 	// Track every S3 key we saw in this sweep so the dead-staging pass can
 	// distinguish "object still exists" from "object already deleted".
@@ -366,10 +339,10 @@ func shouldDeleteMediaOrphan(lastModified, now time.Time, minAge time.Duration, 
 // as wildcards. This prevents both substring false-positives (key "abc" vs
 // "xabc") AND wildcard false-positives (key "a%b.jpg" vs "axb.jpg").
 //
-// The four authorities are:
+// The live authorities are:
 //   - post_media.media_url
 //   - comment_media.media_url
-//   - external_product_media.url
+//   - promotion_creative_media_assets.url (campaign-owned creative media)
 //   - products.media_urls (jsonb array of {type,url,blurhash,...})
 func (w *MediaOrphanReconciliationWorker) isReferenced(ctx context.Context, key string) (bool, error) {
 	if key == "" {
@@ -390,11 +363,6 @@ func (w *MediaOrphanReconciliationWorker) isReferenced(ctx context.Context, key 
 				   OR position('/' || $1 || '?' in media_url) > 0
 				UNION ALL
 				SELECT 1 FROM promotion_creative_media_assets
-				WHERE url = $1
-				   OR right(url, length($1) + 1) = '/' || $1
-				   OR position('/' || $1 || '?' in url) > 0
-				UNION ALL
-				SELECT 1 FROM external_product_media
 				WHERE url = $1
 				   OR right(url, length($1) + 1) = '/' || $1
 				   OR position('/' || $1 || '?' in url) > 0

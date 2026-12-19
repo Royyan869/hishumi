@@ -41,7 +41,6 @@ func TestBillingPaymentIntent_CanonicalOwnership(t *testing.T) {
 		"func (s *BillingPaymentInitiationService) ClaimBillingPaymentIntent(",
 		"func (s *BillingPaymentInitiationService) claimBillingPaymentWithActive(",
 		"func (s *BillingPaymentInitiationService) claimBillingPaymentWithoutActive(",
-		"cutover.AssertWritable(ctx, tx)",
 		"SELECT clock_timestamp()",
 		"PromotionFundingPaymentGuard",
 	} {

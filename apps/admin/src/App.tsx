@@ -260,7 +260,7 @@ function App() {
         <Route
           path="/payouts/whitelist-audit"
           element={
-            <RequireCapability cap="finance.withdraw.read">
+            <RequireCapability cap="finance.payout_whitelist_audit.read">
               <PayoutWhitelistAuditPage />
             </RequireCapability>
           }

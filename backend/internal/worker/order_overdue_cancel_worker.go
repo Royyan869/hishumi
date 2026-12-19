@@ -335,10 +335,10 @@ func (w *OrderOverdueCancelWorker) processOrder(ctx context.Context, orderID uui
 			return nil // Order already processed, skip
 		}
 
-		// CancelOverdue: gateway refund + escrow flip + cancelled_timeout status.
-		// System caller ID bypasses ownership check for auto-cancellation.
+		// CancelOverdue with explicit internal worker authority (the system
+		// sentinel alone never bypasses buyer ownership).
 		// Idempotency key is per-order (stable across retries and restarts).
-		if err := w.orderService.CancelOverdue(ctx, tx, orderID, overdueCancelIdempotencyKey(orderID), auth.SystemCallerID, ""); err != nil {
+		if err := w.orderService.CancelOverdue(ctx, tx, orderID, overdueCancelIdempotencyKey(orderID), auth.SystemCallerID, "", true); err != nil {
 			return fmt.Errorf("failed to cancel overdue order: %w", err)
 		}
 

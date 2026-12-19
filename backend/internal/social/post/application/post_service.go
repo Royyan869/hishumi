@@ -605,7 +605,7 @@ func (s *PostService) DeletePost(
 
 	// AUTHORIZATION: Owner-only (system caller aside). No admin override
 	// exists on content mutation.
-	if !auth.IsSystemCaller(callerID) && post.AuthorID != callerID {
+	if post.AuthorID != callerID {
 		return auth.ErrOwnerRequired
 	}
 
@@ -643,7 +643,7 @@ func (s *PostService) HidePost(
 
 	// AUTHORIZATION: Owner-only (system caller aside). No admin override
 	// exists on content mutation.
-	if !auth.IsSystemCaller(callerID) && post.AuthorID != callerID {
+	if post.AuthorID != callerID {
 		return auth.ErrOwnerRequired
 	}
 
@@ -681,7 +681,7 @@ func (s *PostService) UnhidePost(
 
 	// AUTHORIZATION: Owner-only (system caller aside). No admin override
 	// exists on content mutation.
-	if !auth.IsSystemCaller(callerID) && post.AuthorID != callerID {
+	if post.AuthorID != callerID {
 		return auth.ErrOwnerRequired
 	}
 
@@ -1032,7 +1032,7 @@ func (s *PostService) AddMedia(
 	}
 
 	// AUTHORIZATION: Only author can add media
-	if !auth.IsSystemCaller(callerID) && post.AuthorID != callerID {
+	if post.AuthorID != callerID {
 		return auth.ErrOwnerRequired
 	}
 
@@ -1305,7 +1305,7 @@ func (s *PostService) UpdateCaptionAndVisibility(
 	}
 
 	// AUTHORIZATION: Only author can update
-	if !auth.IsSystemCaller(callerID) && post.AuthorID != callerID {
+	if post.AuthorID != callerID {
 		return auth.ErrOwnerRequired
 	}
 

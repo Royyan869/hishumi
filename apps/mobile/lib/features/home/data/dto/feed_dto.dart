@@ -422,10 +422,10 @@ class PromotedFeedItemDto {
   /// Canonical contract identity (promotion_contracts.id) carried on the
   /// wire as `contract_id`. The legacy `promotion_instance_id` key is purged.
   final String contractId;
-  // Canonical wire target kinds: for_sale, auction, external_creative.
-  // (The historical external_product value is archive-only and never
+  // Canonical wire target kinds: for_sale, auction, external_ad.
+  // (The historical external_product/external_creative values are archive-only and never
   // produced by new campaigns.)
-  final String targetType; // for_sale, auction, external_creative
+  final String targetType; // for_sale, auction, external_ad
 
   /// Canonical exposure identity. Present ONLY on canonical promotion cards
   /// (server-issued when the card was included in the feed response). When

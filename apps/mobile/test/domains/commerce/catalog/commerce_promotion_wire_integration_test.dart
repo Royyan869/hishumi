@@ -66,7 +66,7 @@ Map<String, dynamic> _promotedExternalVideo() => <String, dynamic>{
   'type': 'promoted_external',
   'contract_id': 'contract-external',
   // Canonical wire vocabulary for External campaigns.
-  'target_type': 'external_creative',
+  'target_type': 'external_ad',
   'placement': 'marketplace_auction',
   'inject_at': 0,
   'title': 'External Video',

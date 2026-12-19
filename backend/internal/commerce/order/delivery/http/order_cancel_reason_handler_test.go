@@ -24,7 +24,10 @@ func TestCancelOrderHandler_BindsAndForwardsReason(t *testing.T) {
 	start := strings.Index(source, "func (h *OrderHandler) CancelOrder(")
 	require.Greater(t, start, 0, "CancelOrder handler must exist")
 	end := strings.Index(source[start:], "\nfunc (h *OrderHandler) ")
-	require.Greater(t, end, 0, "next handler must delimit CancelOrder")
+	if end < 0 {
+		end = len(source) - start
+	}
+	require.Greater(t, end, 0, "CancelOrder body must be delimited")
 	body := source[start : start+end]
 
 	require.Contains(t, body, "`json:\"reason\"`",

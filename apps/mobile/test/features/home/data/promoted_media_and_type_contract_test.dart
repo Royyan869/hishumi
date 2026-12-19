@@ -20,7 +20,7 @@ void main() {
       'type': 'promoted_external',
       'contract_id': 'contract-1',
       // Canonical wire vocabulary for External campaigns.
-      'target_type': 'external_creative',
+      'target_type': 'external_ad',
       'title': 'Video product',
       'external_url': 'https://shop.example.com/product',
       'external_media_url': 'https://cdn.example.com/product.mp4',

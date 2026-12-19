@@ -117,7 +117,7 @@ class _CanonicalPromotionQueueScreenState
         return context.l10n.resourceTypeForSale;
       case 'auction':
         return context.l10n.resourceTypeAuction;
-      case 'external_creative':
+      case 'external_ad':
         return context.l10n.promotionTargetTypeExternal;
       default:
         return type;

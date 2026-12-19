@@ -15,23 +15,23 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	forsaleentity "github.com/hishumi/backend/internal/commerce/forsale/entity"
 	forSalerepo "github.com/hishumi/backend/internal/commerce/forsale/repository"
 	"github.com/hishumi/backend/internal/commerce/order/entity"
 	orderrepository "github.com/hishumi/backend/internal/commerce/order/repository"
+	commerceshared "github.com/hishumi/backend/internal/commerce/shared"
 	escrowApp "github.com/hishumi/backend/internal/core/escrow/application"
 	escrowEntity "github.com/hishumi/backend/internal/core/escrow/entity"
 	escrowrepo "github.com/hishumi/backend/internal/core/escrow/repository"
 	addressEntity "github.com/hishumi/backend/internal/identity/address/entity"
 	addressRepo "github.com/hishumi/backend/internal/identity/address/repository"
 	"github.com/hishumi/backend/internal/identity/auth"
-	commerceshared "github.com/hishumi/backend/internal/commerce/shared"
 	idempotencyRepo "github.com/hishumi/backend/internal/platform/idempotency/repository"
 	outboxRepo "github.com/hishumi/backend/internal/platform/outbox/infrastructure/repository"
 	"github.com/hishumi/backend/pkg/db"
 	"github.com/hishumi/backend/pkg/money"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"go.uber.org/zap"
 )
 
@@ -82,11 +82,11 @@ func (r f1Row) Scan(_ ...any) error { return r.err }
 // f1OrderRepo stubs the order reads/writes used by F1.
 type f1OrderRepo struct {
 	orderrepository.OrderRepository
-	order              *entity.Order
+	order                *entity.Order
 	getForUpdateOverride *entity.Order
-	items              []*entity.OrderItem
-	updated            *entity.Order
-	updateCalls        int
+	items                []*entity.OrderItem
+	updated              *entity.Order
+	updateCalls          int
 }
 
 func (r *f1OrderRepo) GetByID(_ context.Context, _ db.Tx, _ uuid.UUID) (*entity.Order, error) {
@@ -110,7 +110,7 @@ func (r *f1OrderRepo) UpdateStatusTx(_ context.Context, _ db.Tx, order *entity.O
 // f1ForSaleRepo stubs the listing lock + persist used by F1.
 type f1ForSaleRepo struct {
 	forSalerepo.ForSaleRepository
-	sale            *forsaleentity.ForSale
+	sale             *forsaleentity.ForSale
 	updateStockCalls int
 }
 
@@ -262,7 +262,7 @@ func newF1Fixture(saleStatus forsaleentity.ForSaleStatus, saleQty int, orderStat
 func TestF1_Cancel_ValidOrigin_ReactivatesWithGeo(t *testing.T) {
 	fx := newF1Fixture(forsaleentity.ForSaleStatusSold, 0, entity.StatusPending)
 
-	err := fx.svc.Cancel(context.Background(), fx.tx, fx.orderID, "k1", auth.SystemCallerID, "")
+	err := fx.svc.Cancel(context.Background(), fx.tx, fx.orderID, "k1", fx.buyerID, "")
 	if err != nil {
 		t.Fatalf("Cancel: %v", err)
 	}
@@ -290,7 +290,7 @@ func TestF1_Cancel_MissingPrimary_DetersNotFails(t *testing.T) {
 	fx := newF1Fixture(forsaleentity.ForSaleStatusSold, 0, entity.StatusPending)
 	fx.addrs.primary = nil // no primary address
 
-	err := fx.svc.Cancel(context.Background(), fx.tx, fx.orderID, "k1", auth.SystemCallerID, "")
+	err := fx.svc.Cancel(context.Background(), fx.tx, fx.orderID, "k1", fx.buyerID, "")
 	if err != nil {
 		t.Fatalf("Cancel with business-invalid origin must still complete: %v", err)
 	}
@@ -312,7 +312,7 @@ func TestF1_Cancel_BlankGeo_Deters(t *testing.T) {
 	fx := newF1Fixture(forsaleentity.ForSaleStatusSold, 0, entity.StatusPending)
 	fx.addrs.primary = &addressEntity.Address{ProvinceID: "", CityID: "", IsPrimary: true, IsAvailableForCheckout: true}
 
-	if err := fx.svc.Cancel(context.Background(), fx.tx, fx.orderID, "k1", auth.SystemCallerID, ""); err != nil {
+	if err := fx.svc.Cancel(context.Background(), fx.tx, fx.orderID, "k1", fx.buyerID, ""); err != nil {
 		t.Fatalf("Cancel: %v", err)
 	}
 	if fx.sales.sale.Status != forsaleentity.ForSaleStatusDeferred {
@@ -324,7 +324,7 @@ func TestF1_NilAddressRepo_IsInfraErrorNeverDefer(t *testing.T) {
 	fx := newF1Fixture(forsaleentity.ForSaleStatusSold, 0, entity.StatusPending)
 	fx.svc.addressRepo = nil
 
-	err := fx.svc.Cancel(context.Background(), fx.tx, fx.orderID, "k1", auth.SystemCallerID, "")
+	err := fx.svc.Cancel(context.Background(), fx.tx, fx.orderID, "k1", fx.buyerID, "")
 	if err == nil {
 		t.Fatal("nil address repo must fail the transaction")
 	}
@@ -346,7 +346,7 @@ func TestF1_AddressQueryFailure_RollsBack(t *testing.T) {
 	fx := newF1Fixture(forsaleentity.ForSaleStatusSold, 0, entity.StatusPending)
 	fx.addrs.primaryErr = errors.New("connection refused")
 
-	err := fx.svc.Cancel(context.Background(), fx.tx, fx.orderID, "k1", auth.SystemCallerID, "")
+	err := fx.svc.Cancel(context.Background(), fx.tx, fx.orderID, "k1", fx.buyerID, "")
 	if err == nil {
 		t.Fatal("address query failure must abort")
 	}
@@ -363,7 +363,7 @@ func TestF1_IdentityMismatch_Aborts(t *testing.T) {
 	changed.SellerID = uuid.New()
 	fx.orders.getForUpdateOverride = &changed
 
-	err := fx.svc.Cancel(context.Background(), fx.tx, fx.orderID, "k1", auth.SystemCallerID, "")
+	err := fx.svc.Cancel(context.Background(), fx.tx, fx.orderID, "k1", fx.buyerID, "")
 	if !errors.Is(err, ErrOrderIdentityChanged) {
 		t.Fatalf("want ErrOrderIdentityChanged, got %v", err)
 	}
@@ -375,13 +375,13 @@ func TestF1_IdentityMismatch_Aborts(t *testing.T) {
 func TestF1_DuplicateCancel_NoDoubleRestore(t *testing.T) {
 	fx := newF1Fixture(forsaleentity.ForSaleStatusSold, 0, entity.StatusPending)
 
-	if err := fx.svc.Cancel(context.Background(), fx.tx, fx.orderID, "k1", auth.SystemCallerID, ""); err != nil {
+	if err := fx.svc.Cancel(context.Background(), fx.tx, fx.orderID, "k1", fx.buyerID, ""); err != nil {
 		t.Fatalf("first Cancel: %v", err)
 	}
 	// Second attempt reuses the SHARED idempotency key set (as a committed
 	// row would), with a fresh tx object.
 	fx.tx = &f1Tx{keys: fx.tx.keys}
-	if err := fx.svc.Cancel(context.Background(), fx.tx, fx.orderID, "k1", auth.SystemCallerID, ""); err != nil {
+	if err := fx.svc.Cancel(context.Background(), fx.tx, fx.orderID, "k1", fx.buyerID, ""); err != nil {
 		t.Fatalf("duplicate Cancel must be a nil no-op, got %v", err)
 	}
 	if fx.sales.updateStockCalls != 1 {
@@ -395,7 +395,7 @@ func TestF1_DuplicateCancel_NoDoubleRestore(t *testing.T) {
 func TestF1_DuplicateCancelOverdue_NoDoubleRestore(t *testing.T) {
 	fx := newF1Fixture(forsaleentity.ForSaleStatusSold, 0, entity.StatusPaid)
 
-	if err := fx.svc.CancelOverdue(context.Background(), fx.tx, fx.orderID, "worker_overdue_cancel_"+fx.orderID.String(), auth.SystemCallerID, ""); err != nil {
+	if err := fx.svc.CancelOverdue(context.Background(), fx.tx, fx.orderID, "worker_overdue_cancel_"+fx.orderID.String(), fx.buyerID, ""); err != nil {
 		t.Fatalf("first CancelOverdue: %v", err)
 	}
 	wantKey := "system_refund_buyer_overdue_" + fx.orderID.String()
@@ -404,7 +404,7 @@ func TestF1_DuplicateCancelOverdue_NoDoubleRestore(t *testing.T) {
 	}
 
 	fx.tx = &f1Tx{keys: fx.tx.keys}
-	if err := fx.svc.CancelOverdue(context.Background(), fx.tx, fx.orderID, "worker_overdue_cancel_"+fx.orderID.String(), auth.SystemCallerID, ""); err != nil {
+	if err := fx.svc.CancelOverdue(context.Background(), fx.tx, fx.orderID, "worker_overdue_cancel_"+fx.orderID.String(), fx.buyerID, ""); err != nil {
 		t.Fatalf("duplicate CancelOverdue must be a nil no-op, got %v", err)
 	}
 	if fx.sales.updateStockCalls != 1 {
@@ -463,7 +463,7 @@ func TestF1_CancelOverdue_UnavailablePrimary_Deters(t *testing.T) {
 	fx := newF1Fixture(forsaleentity.ForSaleStatusSold, 0, entity.StatusPaid)
 	fx.addrs.primary = nil // primary unavailable → GetPrimaryByUserID finds none
 
-	if err := fx.svc.CancelOverdue(context.Background(), fx.tx, fx.orderID, "worker_overdue_cancel_"+fx.orderID.String(), auth.SystemCallerID, ""); err != nil {
+	if err := fx.svc.CancelOverdue(context.Background(), fx.tx, fx.orderID, "worker_overdue_cancel_"+fx.orderID.String(), fx.buyerID, ""); err != nil {
 		t.Fatalf("CancelOverdue with business-invalid origin must still complete: %v", err)
 	}
 	if fx.sales.sale.Status != forsaleentity.ForSaleStatusDeferred {

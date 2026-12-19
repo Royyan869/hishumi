@@ -238,14 +238,34 @@ const (
 	ActionBankAccountRejected = "bank_account_rejected"
 
 	ActionAuctionAdminCancelled = "auction_admin_cancelled"
+
+	ActionPromotionContractSubmitted         = "promotion_contract_submitted"
+	ActionPromotionContractApproved          = "promotion_contract_approved"
+	ActionPromotionContractRejected          = "promotion_contract_rejected"
+	ActionPromotionContractAdminStopped      = "promotion_contract_admin_stopped"
+	ActionPromotionContractFinalized         = "promotion_contract_finalized"
+	ActionPromotionContractPaused            = "promotion_contract_paused"
+	ActionPromotionContractResumed           = "promotion_contract_resumed"
+	ActionPromotionCreativeInvalidated       = "promotion_creative_invalidated"
+	ActionPromotionCreativeRestored          = "promotion_creative_restored"
+	ActionPromotionContractFundingFailed     = "promotion_contract_funding_failed"
+	ActionPromotionContractActivated         = "promotion_contract_activated"
+	ActionPromotionContractAutoPaused        = "promotion_contract_auto_paused"
+	ActionPromotionQualifiedImpressionRecord = "promotion_qualified_impression_recorded"
 )
 
 // Target types for admin audit records.
 const (
-	TargetTypeUser           = "user"
-	TargetTypeWithdrawal     = "withdrawal"
-	TargetTypeRefund         = "refund"
-	TargetTypeResolutionCase = "resolution_case"
-	TargetTypeAuction        = "auction"
-	TargetTypeBankAccount    = "bank_account"
+	TargetTypeUser                         = "user"
+	TargetTypeWithdrawal                   = "withdrawal"
+	TargetTypeRefund                       = "refund"
+	TargetTypeResolutionCase               = "resolution_case"
+	TargetTypeAuction                      = "auction"
+	TargetTypeBankAccount                  = "bank_account"
+	TargetTypePromotionContract            = "promotion_contract"
+	TargetTypePromotionCreative            = "promotion_creative"
+	TargetTypePlatformConfig               = "platform_config"
+	TargetTypeSubscriptionConfig           = "subscription_config"
+	TargetTypePaymentMethod                = "payment_method"
+	TargetTypePromotionQualifiedImpression = "promotion_qualified_impression"
 )

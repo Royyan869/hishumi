@@ -123,7 +123,7 @@ func TestComplete_BlockedByRefundBlockingRelease(t *testing.T) {
 	guard := &stubRefundReleaseGuard{blocks: true}
 	svc := newCompletionServiceWithGuard(guard, order, t)
 
-	err := svc.Complete(context.Background(), &refundGuardNoopTx{}, auth.SystemCallerID, order.ID, "")
+	err := svc.Complete(context.Background(), &refundGuardNoopTx{}, order.BuyerID, order.ID, "")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "refund still blocking release")
 	assert.True(t, guard.called, "the refund release guard must be consulted")
@@ -136,7 +136,7 @@ func TestComplete_NotBlockedWhenNoRefundBlocks(t *testing.T) {
 
 	// Will panic downstream (nil supportRepo etc.) — recover and verify the
 	// refund guard was NOT the cause.
-	err := safeComplete(svc, order.ID)
+	err := safeComplete(svc, order.ID, order.BuyerID)
 	if err != nil {
 		assert.NotContains(t, err.Error(), "refund still blocking release")
 	}
@@ -146,7 +146,7 @@ func TestComplete_FailsClosedWhenResolutionGuardNil(t *testing.T) {
 	order := newCompletableOrder()
 	svc := newCompletionServiceWithGuard(&stubRefundReleaseGuard{}, order, t)
 	svc.resolutionGuard = nil
-	err := safeComplete(svc, order.ID)
+	err := safeComplete(svc, order.ID, order.BuyerID)
 	if err == nil || !strings.Contains(err.Error(), "resolution case guard not configured") {
 		t.Fatalf("expected fail-closed resolution guard, got %v", err)
 	}
@@ -156,7 +156,7 @@ func TestComplete_BlockedByActiveResolutionCase(t *testing.T) {
 	order := newCompletableOrder()
 	svc := newCompletionServiceWithGuard(&stubRefundReleaseGuard{}, order, t)
 	svc.resolutionGuard = activeResolutionGuard{}
-	err := safeComplete(svc, order.ID)
+	err := safeComplete(svc, order.ID, order.BuyerID)
 	if !errors.Is(err, ErrResolutionCaseActive) {
 		t.Fatalf("expected ErrResolutionCaseActive, got %v", err)
 	}
@@ -173,7 +173,7 @@ func TestComplete_FailsClosedWhenGuardNil(t *testing.T) {
 	order := newCompletableOrder()
 	svc := newCompletionServiceWithGuard(nil, order, t)
 
-	err := safeComplete(svc, order.ID)
+	err := safeComplete(svc, order.ID, order.BuyerID)
 	if err == nil {
 		t.Fatal("expected ErrRefundReleaseGuardNotConfigured, got nil")
 	}
@@ -188,7 +188,7 @@ func TestComplete_PassesOrderRefundWindowToGuard(t *testing.T) {
 	// Window CLOSED: deadline already passed.
 	closed := newCompletableOrder()
 	closedGuard := &stubRefundReleaseGuard{blocks: false}
-	_ = safeComplete(newCompletionServiceWithGuard(closedGuard, closed, t), closed.ID)
+	_ = safeComplete(newCompletionServiceWithGuard(closedGuard, closed, t), closed.ID, closed.BuyerID)
 	if !closedGuard.observedWindowWasPass || closedGuard.observedWindowOpen {
 		t.Fatalf("closed window must be passed as false, got %v (passed=%v)",
 			closedGuard.observedWindowOpen, closedGuard.observedWindowWasPass)
@@ -205,7 +205,7 @@ func TestComplete_PassesOrderRefundWindowToGuard(t *testing.T) {
 	open.AutoReleaseAt = &autoRelease
 
 	openGuard := &stubRefundReleaseGuard{blocks: false}
-	_ = safeComplete(newCompletionServiceWithGuard(openGuard, open, t), open.ID)
+	_ = safeComplete(newCompletionServiceWithGuard(openGuard, open, t), open.ID, open.BuyerID)
 	if !openGuard.observedWindowWasPass || !openGuard.observedWindowOpen {
 		t.Fatalf("open window must be passed as true, got %v (passed=%v)",
 			openGuard.observedWindowOpen, openGuard.observedWindowWasPass)
@@ -215,7 +215,7 @@ func TestComplete_PassesOrderRefundWindowToGuard(t *testing.T) {
 // safeComplete calls Complete and recovers from panics caused by nil
 // downstream dependencies (supportRepo, paymentRepo, etc.). Returns the
 // error from Complete or a synthetic error wrapping the panic value.
-func safeComplete(svc *OrderCompletionService, orderID uuid.UUID) (retErr error) {
+func safeComplete(svc *OrderCompletionService, orderID, buyerID uuid.UUID) (retErr error) {
 	defer func() {
 		if r := recover(); r != nil {
 			// Downstream nil-pointer panic — expected in minimal test harness.
@@ -223,7 +223,7 @@ func safeComplete(svc *OrderCompletionService, orderID uuid.UUID) (retErr error)
 			retErr = fmt.Errorf("downstream panic: %v", r)
 		}
 	}()
-	return svc.Complete(context.Background(), &refundGuardNoopTx{}, auth.SystemCallerID, orderID, "")
+	return svc.Complete(context.Background(), &refundGuardNoopTx{}, buyerID, orderID, "")
 }
 
 // --- test doubles for db.Tx ---

@@ -457,7 +457,7 @@ func TestRequestUploadURL_UsesOwnedCommercePosterKey(t *testing.T) {
 		handler.RequestUploadURL(c)
 	})
 
-	storageKey := "videos/1712345678901_" + userID.String() + ".mp4_poster.jpg"
+	storageKey := "videos/commerce/1712345678901_" + userID.String() + ".mp4_poster.jpg"
 	body, err := json.Marshal(UploadURLRequest{
 		ContentType: "image/jpeg",
 		Folder:      "images/content",
@@ -588,13 +588,13 @@ func TestRequestUploadURL_ReadURLCanonical_NoPublicURL(t *testing.T) {
 // contract tests (which described a design that was explicitly rejected) and
 // locks the decision so a future implementation cannot silently reintroduce
 // the endpoint without revisiting it.
-func TestValidateOwnedExternalProductMediaKey(t *testing.T) {
+func TestValidateOwnedCreativeMediaKey(t *testing.T) {
 	userID := uuid.MustParse("62d7e998-f5d8-4486-be84-63d81f9c0e6f")
 	imageKey := "images/commerce/1712345678901_" + userID.String() + ".jpg"
 	videoKey := "videos/commerce/1712345678901_" + userID.String() + ".mp4"
 
-	require.NoError(t, ValidateOwnedExternalProductMediaKey(imageKey, userID, "image"))
-	require.NoError(t, ValidateOwnedExternalProductMediaKey(videoKey, userID, "video"))
+	require.NoError(t, ValidateOwnedCreativeMediaKey(imageKey, userID, "image"))
+	require.NoError(t, ValidateOwnedCreativeMediaKey(videoKey, userID, "video"))
 
 	cases := []struct {
 		name      string
@@ -609,7 +609,7 @@ func TestValidateOwnedExternalProductMediaKey(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := ValidateOwnedExternalProductMediaKey(tc.key, userID, tc.mediaType); err == nil {
+			if err := ValidateOwnedCreativeMediaKey(tc.key, userID, tc.mediaType); err == nil {
 				t.Fatalf("expected rejection for %q (%s)", tc.key, tc.mediaType)
 			}
 		})
@@ -624,7 +624,7 @@ func TestRequestUploadURL_RejectsReuploadOfAttachedExternalProductKey(t *testing
 		zap.NewNop(),
 	)
 	unattachedCheckerForTest(handler)
-	handler.SetAttachedExternalProductMediaKeyChecker(func(context.Context, string) (bool, error) {
+	handler.SetAttachedCreativeMediaKeyChecker(func(context.Context, string) (bool, error) {
 		return true, nil
 	})
 	router := gin.New()
@@ -663,7 +663,7 @@ func TestRequestUploadURL_AttachedKeyCheckFailureFailsClosed(t *testing.T) {
 		zap.NewNop(),
 	)
 	unattachedCheckerForTest(handler)
-	handler.SetAttachedExternalProductMediaKeyChecker(func(context.Context, string) (bool, error) {
+	handler.SetAttachedCreativeMediaKeyChecker(func(context.Context, string) (bool, error) {
 		return false, context.DeadlineExceeded
 	})
 	router := gin.New()
@@ -716,7 +716,7 @@ func TestNoDeleteMediaEndpoint_OwnerDecisionLocked(t *testing.T) {
 // unattached, so every fixed-key success path installs this fake instead
 // of relying on the nil default.
 func unattachedCheckerForTest(h *Handler) {
-	h.SetAttachedExternalProductMediaKeyChecker(func(context.Context, string) (bool, error) {
+	h.SetAttachedCreativeMediaKeyChecker(func(context.Context, string) (bool, error) {
 		return false, nil
 	})
 }

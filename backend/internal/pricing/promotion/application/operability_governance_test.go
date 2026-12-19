@@ -45,7 +45,7 @@ func TestMapReasonToStopReason_SellerGovernanceReasons(t *testing.T) {
 		for _, targetType := range []entity.TargetType{
 			entity.TargetTypeForSale,
 			entity.TargetTypeAuction,
-			entity.TargetTypeExternalProduct,
+			entity.TargetTypeExternalAd,
 		} {
 			got := checker.mapReasonToStopReason(targetType, reason)
 			if got != entity.StopReasonSellerGovernance {
@@ -180,7 +180,7 @@ func TestGovernanceDoctrineAlignment_ExternalProductUserReasons(t *testing.T) {
 	}
 
 	for _, tc := range userReasons {
-		got := checker.mapReasonToStopReason(entity.TargetTypeExternalProduct, tc.reason)
+		got := checker.mapReasonToStopReason(entity.TargetTypeExternalAd, tc.reason)
 		if got != entity.StopReasonSellerGovernance {
 			t.Errorf("external product doctrine(%s): reason %q → %q, want %q",
 				tc.status, tc.reason, got, entity.StopReasonSellerGovernance)

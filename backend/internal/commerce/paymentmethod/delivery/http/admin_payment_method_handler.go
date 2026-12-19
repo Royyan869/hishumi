@@ -333,7 +333,14 @@ func (h *AdminPaymentMethodHandler) UpdateMethod(c *gin.Context) {
 			RateSourceNote:     reconciled.RateSourceNote,
 			MerchantVerifiedAt: merchantVerifiedAt,
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		return h.adminAuditLogger.RecordTx(ctx, tx, audit.AdminEntry(actor.ID, "payment_method_updated", audit.TargetTypePaymentMethod, actor.ID, map[string]interface{}{
+			"method_code": code,
+			"before":      toMethodResponse(*before),
+			"after":       toMethodResponse(*after),
+		}))
 	})
 
 	if err != nil {
@@ -351,15 +358,6 @@ func (h *AdminPaymentMethodHandler) UpdateMethod(c *gin.Context) {
 	}
 	if conflict != "" {
 		response.Conflict(c, conflict)
-		return
-	}
-
-	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(actor.ID, "payment_method_updated", "payment_method", actor.ID, map[string]interface{}{
-		"method_code": code,
-		"before":      toMethodResponse(*before),
-		"after":       toMethodResponse(*after),
-	})); err != nil {
-		response.InternalServerError(c, "Failed to record audit")
 		return
 	}
 

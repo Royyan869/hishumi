@@ -6,10 +6,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	forSaleRepoInterface "github.com/hishumi/backend/internal/commerce/forsale/repository"
 	addressEntity "github.com/hishumi/backend/internal/identity/address/entity"
 	addressRepoInterface "github.com/hishumi/backend/internal/identity/address/repository"
+	"github.com/hishumi/backend/internal/platform/events"
 	"github.com/hishumi/backend/internal/platform/geography"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"github.com/hishumi/backend/pkg/db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -55,28 +56,22 @@ func (passthroughGeography) ResolveAddressScope(
 }
 
 func newTestAddressService(repo addressRepoInterface.AddressRepository) *AddressService {
-	return &AddressService{repo: repo, geo: passthroughGeography{}, log: zap.NewNop(), forSaleRepo: &stubHealingForSaleRepo{}}
+	return &AddressService{repo: repo, geo: passthroughGeography{}, log: zap.NewNop(), outbox: &recordingAddressOutbox{}}
 }
 
-// stubHealingForSaleRepo records HealDeferredListings calls for the GEO
-// healing path. All other ForSaleRepository methods panic via the embedded
-// nil interface — address tests never reach them.
-type stubHealingForSaleRepo struct {
-	forSaleRepoInterface.ForSaleRepository
-
-	healCalls  int
-	healErr    error
-	lastSeller uuid.UUID
-	lastProv   string
-	lastCity   string
+// recordingAddressOutbox records identity.address.changed envelopes emitted in
+// the caller's transaction.
+type recordingAddressOutbox struct {
+	envelopes []outboxpkg.Envelope
+	err       error
 }
 
-func (s *stubHealingForSaleRepo) HealDeferredListings(_ context.Context, _ db.Tx, sellerID uuid.UUID, provinceID, cityID string) error {
-	s.healCalls++
-	s.lastSeller = sellerID
-	s.lastProv = provinceID
-	s.lastCity = cityID
-	return s.healErr
+func (r *recordingAddressOutbox) Append(_ context.Context, _ db.Tx, env outboxpkg.Envelope) error {
+	if r.err != nil {
+		return r.err
+	}
+	r.envelopes = append(r.envelopes, env)
+	return nil
 }
 
 type fakeAddressRepository struct {
@@ -257,8 +252,8 @@ func makeAddress(
 func TestCreateAddress_FirstAddressBecomesPrimary(t *testing.T) {
 	userID := uuid.New()
 	repo := newFakeAddressRepository()
-	heal := &stubHealingForSaleRepo{}
-	svc := &AddressService{repo: repo, geo: passthroughGeography{}, log: zap.NewNop(), forSaleRepo: heal}
+	outbox := &recordingAddressOutbox{}
+	svc := &AddressService{repo: repo, geo: passthroughGeography{}, log: zap.NewNop(), outbox: outbox}
 
 	input := validAddressInput()
 	input.UserID = userID
@@ -269,10 +264,9 @@ func TestCreateAddress_FirstAddressBecomesPrimary(t *testing.T) {
 	require.NotNil(t, address)
 	require.True(t, address.IsPrimary, "the first address of an account is auto-primary")
 	require.True(t, repo.addresses[address.ID].IsPrimary)
-	// Advisory is taken once by the mutation and once by the heal resolve
-	// inside the same transaction (re-entrant, same lock, order preserved).
-	require.Equal(t, 2, repo.lockCalls, "create runs under the per-account address-book lock")
-	require.Equal(t, 1, heal.healCalls, "create must reach deferred healing after reconcile")
+	require.Equal(t, 1, repo.lockCalls, "create runs under the per-account address-book lock")
+	require.Len(t, outbox.envelopes, 1, "create must emit identity.address.changed in the same tx")
+	require.Equal(t, events.EventIdentityAddressChanged, outbox.envelopes[0].EventType)
 }
 
 // TestCreateAddress_SecondAddressKeepsPrimary locks the other half: once the
@@ -303,16 +297,16 @@ func TestSetPrimary_ChangesPrimary(t *testing.T) {
 	first := makeAddress(userID, uuid.New(), time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC), true, true)
 	second := makeAddress(userID, uuid.New(), time.Date(2026, 7, 2, 10, 0, 0, 0, time.UTC), false, true)
 	repo := newFakeAddressRepository(first, second)
-	heal := &stubHealingForSaleRepo{}
-	svc := &AddressService{repo: repo, geo: passthroughGeography{}, log: zap.NewNop(), forSaleRepo: heal}
+	outbox := &recordingAddressOutbox{}
+	svc := &AddressService{repo: repo, geo: passthroughGeography{}, log: zap.NewNop(), outbox: outbox}
 
 	err := svc.SetPrimary(context.Background(), addressServiceTx{}, second.ID, userID)
 
 	require.NoError(t, err)
 	require.False(t, repo.addresses[first.ID].IsPrimary)
 	require.True(t, repo.addresses[second.ID].IsPrimary)
-	require.Equal(t, 2, repo.lockCalls, "set-primary runs under the per-account address-book lock (mutation + heal resolve)")
-	require.Equal(t, 1, heal.healCalls, "set-primary must reach deferred healing after reconcile")
+	require.Equal(t, 1, repo.lockCalls, "set-primary runs under the per-account address-book lock")
+	require.Len(t, outbox.envelopes, 1, "set-primary must emit identity.address.changed")
 }
 
 // TestDeleteNonPrimary_PreservesPrimary: deleting a non-primary leaves the
@@ -322,16 +316,16 @@ func TestDeleteNonPrimary_PreservesPrimary(t *testing.T) {
 	primary := makeAddress(userID, uuid.New(), time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC), true, true)
 	other := makeAddress(userID, uuid.New(), time.Date(2026, 7, 2, 10, 0, 0, 0, time.UTC), false, true)
 	repo := newFakeAddressRepository(primary, other)
-	heal := &stubHealingForSaleRepo{}
-	svc := &AddressService{repo: repo, geo: passthroughGeography{}, log: zap.NewNop(), forSaleRepo: heal}
+	outbox := &recordingAddressOutbox{}
+	svc := &AddressService{repo: repo, geo: passthroughGeography{}, log: zap.NewNop(), outbox: outbox}
 
 	err := svc.DeleteAddress(context.Background(), addressServiceTx{}, other.ID, userID)
 
 	require.NoError(t, err)
 	require.True(t, repo.addresses[primary.ID].IsPrimary)
 	require.False(t, repo.addresses[other.ID].IsAvailableForCheckout)
-	require.Equal(t, 2, repo.lockCalls, "delete runs under the per-account address-book lock (mutation + heal resolve)")
-	require.Equal(t, 1, heal.healCalls, "delete must reach deferred healing after reconcile")
+	require.Equal(t, 1, repo.lockCalls, "delete runs under the per-account address-book lock")
+	require.Len(t, outbox.envelopes, 1, "delete must emit identity.address.changed")
 }
 
 // TestUpdateAddress_HealsWithLatestGeo: updating the primary's geography
@@ -341,24 +335,22 @@ func TestUpdateAddress_HealsWithLatestGeo(t *testing.T) {
 	userID := uuid.New()
 	primary := makeAddress(userID, uuid.New(), time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC), true, true)
 	repo := newFakeAddressRepository(primary)
-	heal := &stubHealingForSaleRepo{}
-	svc := &AddressService{repo: repo, geo: passthroughGeography{}, log: zap.NewNop(), forSaleRepo: heal}
+	outbox := &recordingAddressOutbox{}
+	svc := &AddressService{repo: repo, geo: passthroughGeography{}, log: zap.NewNop(), outbox: outbox}
 
 	input := UpdateAddressInput{
-		AddressID: primary.ID,
-		UserID:    userID,
-		Nickname:  "Home",
-		ProvinceID: "34",
-		CityID:     "3404",
-		DistrictID: "340401",
-		VillageID:  "3404012001",
+		AddressID:     primary.ID,
+		UserID:        userID,
+		Nickname:      "Home",
+		ProvinceID:    "34",
+		CityID:        "3404",
+		DistrictID:    "340401",
+		VillageID:     "3404012001",
 		StreetAddress: "Jl. Baru",
 	}
 	_, err := svc.UpdateAddress(context.Background(), addressServiceTx{}, input)
 	require.NoError(t, err)
-	require.Equal(t, 1, heal.healCalls, "update must reach deferred healing after reconcile")
-	require.Equal(t, "34", heal.lastProv, "healing must stamp the latest submitted origin")
-	require.Equal(t, "3404", heal.lastCity)
+	require.Len(t, outbox.envelopes, 1, "update must emit identity.address.changed")
 }
 
 // TestDeletePrimary_Rejected locks the business rule: the current primary can

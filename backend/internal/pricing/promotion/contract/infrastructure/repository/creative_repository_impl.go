@@ -115,7 +115,7 @@ func (r *CreativeRepositoryImpl) GetAssetByStorageKey(ctx context.Context, tx db
 		}
 		return nil, fmt.Errorf("get creative media asset: %w", err)
 	}
-	a.MediaType = promoentity.ExternalProductMediaType(mediaType)
+	a.MediaType = promoentity.CreativeMediaType(mediaType)
 	if len(metadata) > 0 {
 		a.Metadata = json.RawMessage(metadata)
 	}
@@ -194,7 +194,7 @@ func (r *CreativeRepositoryImpl) ListCreativeAssetsInOrder(ctx context.Context, 
 		if err := rows.Scan(&a.ID, &a.OwnerUserID, &mediaType, &a.StorageKey, &a.URL, &a.ThumbnailURL, &metadata, &a.Origin, &a.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan creative asset: %w", err)
 		}
-		a.MediaType = promoentity.ExternalProductMediaType(mediaType)
+		a.MediaType = promoentity.CreativeMediaType(mediaType)
 		if len(metadata) > 0 {
 			a.Metadata = json.RawMessage(metadata)
 		}

@@ -15,7 +15,6 @@ import (
 	refundapp "github.com/hishumi/backend/internal/finance/refund/application"
 	refundentity "github.com/hishumi/backend/internal/finance/refund/entity"
 	paymentRepo "github.com/hishumi/backend/internal/integration/payment/infrastructure/repository"
-	"github.com/hishumi/backend/internal/pricing/promotion/cutover"
 	"github.com/hishumi/backend/pkg/db"
 	"github.com/hishumi/backend/pkg/midtrans"
 	"github.com/jackc/pgx/v5"
@@ -822,13 +821,6 @@ func (w *PaymentDiscoveryWorker) finalizeBillingPayment(
 		}
 		if payment == nil {
 			return nil
-		}
-		// Cutover freeze: the billing settlement below is a Promotion money
-		// write. While frozen the transaction rolls back and the next poll
-		// retries after unfreeze. The payment row is already locked by this
-		// path — safe because the freeze transaction never waits on row locks.
-		if err := cutover.AssertWritable(ctx, tx); err != nil {
-			return fmt.Errorf("promotion cutover freeze blocks billing discovery: %w", err)
 		}
 		if payment.ReferenceID == nil || *payment.ReferenceID == uuid.Nil {
 			return fmt.Errorf("billing payment %s has no reference_id", paymentID)

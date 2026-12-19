@@ -48,4 +48,8 @@ type DiscountRepository interface {
 	// GetUsageByUserAndOrder retrieves usage record for a specific user and order.
 	// Useful for idempotency checks.
 	GetUsageByUserAndOrder(ctx context.Context, tx db.Tx, userID, orderID uuid.UUID) (*entity.DiscountUsage, error)
+
+	// ReleaseUsage removes a usage row for the given user+order and decrements
+	// the discount counter once. Idempotent: returns false when no usage existed.
+	ReleaseUsage(ctx context.Context, tx db.Tx, discountID, userID, orderID uuid.UUID) (bool, error)
 }

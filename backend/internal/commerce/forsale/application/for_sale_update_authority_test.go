@@ -61,6 +61,10 @@ func (r *fakeForSaleRepository) UpdateStatus(_ context.Context, _ db.Tx, _ *enti
 func (r *fakeForSaleRepository) HealDeferredListings(_ context.Context, _ db.Tx, _ uuid.UUID, _, _ string) error {
 	return nil
 }
+
+func (r *fakeForSaleRepository) SyncSellerOrigin(_ context.Context, _ db.Tx, _ uuid.UUID, _, _ string) error {
+	return nil
+}
 func (r *fakeForSaleRepository) GetBySellerIDPaginated(_ context.Context, _ db.Tx, _ uuid.UUID, _, _ int, _ bool) ([]*entity.ForSale, error) {
 	return nil, nil
 }

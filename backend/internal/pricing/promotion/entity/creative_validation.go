@@ -10,17 +10,17 @@ import (
 // Creative content limits (technical reuse of the Owner-approved headline
 // bound; no new marketing policy).
 const (
-	ExternalProductHeadlineMaxRunes    = 60
-	ExternalProductDescriptionMaxRunes = 120
+	CreativeHeadlineMaxRunes    = 60
+	CreativeDescriptionMaxRunes = 120
 )
 
-// ExternalProductValidationError is a typed creative validation failure.
-type ExternalProductValidationError struct {
+// CreativeValidationError is a typed creative validation failure.
+type CreativeValidationError struct {
 	Code    string
 	Message string
 }
 
-func (e *ExternalProductValidationError) Error() string { return e.Message }
+func (e *CreativeValidationError) Error() string { return e.Message }
 
 const (
 	ErrCodeHeadlineRequired   = "HEADLINE_REQUIRED"
@@ -32,12 +32,12 @@ const (
 func ValidateTitle(title string) (string, error) {
 	trimmed := strings.TrimSpace(title)
 	if trimmed == "" {
-		return "", &ExternalProductValidationError{Code: ErrCodeHeadlineRequired, Message: "headline is required"}
+		return "", &CreativeValidationError{Code: ErrCodeHeadlineRequired, Message: "headline is required"}
 	}
-	if utf8.RuneCountInString(trimmed) > ExternalProductHeadlineMaxRunes {
-		return "", &ExternalProductValidationError{
+	if utf8.RuneCountInString(trimmed) > CreativeHeadlineMaxRunes {
+		return "", &CreativeValidationError{
 			Code:    ErrCodeHeadlineTooLong,
-			Message: fmt.Sprintf("headline must be %d characters or fewer", ExternalProductHeadlineMaxRunes),
+			Message: fmt.Sprintf("headline must be %d characters or fewer", CreativeHeadlineMaxRunes),
 		}
 	}
 	return trimmed, nil
@@ -48,10 +48,10 @@ func ValidateDescription(description *string) (*string, error) {
 	if description == nil {
 		return nil, nil
 	}
-	if utf8.RuneCountInString(strings.TrimSpace(*description)) > ExternalProductDescriptionMaxRunes {
-		return nil, &ExternalProductValidationError{
+	if utf8.RuneCountInString(strings.TrimSpace(*description)) > CreativeDescriptionMaxRunes {
+		return nil, &CreativeValidationError{
 			Code:    ErrCodeDescriptionTooLong,
-			Message: fmt.Sprintf("description must be %d characters or fewer", ExternalProductDescriptionMaxRunes),
+			Message: fmt.Sprintf("description must be %d characters or fewer", CreativeDescriptionMaxRunes),
 		}
 	}
 	return description, nil
@@ -83,7 +83,7 @@ func NormalizeExternalURL(raw string) (string, error) {
 }
 
 // ValidateMediaType validates the canonical media type.
-func ValidateMediaType(mediaType ExternalProductMediaType) error {
+func ValidateMediaType(mediaType CreativeMediaType) error {
 	if !mediaType.IsValid() {
 		return fmt.Errorf("invalid media type: %s", mediaType)
 	}

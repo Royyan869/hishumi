@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	forSaleRepoImpl "github.com/hishumi/backend/internal/commerce/forsale/infrastructure/repository"
 	addressRepo "github.com/hishumi/backend/internal/identity/address/infrastructure/repository"
 	geography "github.com/hishumi/backend/internal/platform/geography"
 	"github.com/hishumi/backend/pkg/db"
@@ -32,10 +31,6 @@ func setupPrimaryInvariantTest(t *testing.T) (*testdb.TestDB, *AddressService, f
 		// the same canonical validator production does.
 		geo: geography.NewValidator(),
 		log: zap.NewNop(),
-		// GEO healing runs inside every address mutation: wire the real
-		// For Sale repository so integration runs exercise the same path
-		// as production.
-		forSaleRepo: forSaleRepoImpl.NewForSaleRepository(),
 	}
 
 	return tdb, svc, cleanup

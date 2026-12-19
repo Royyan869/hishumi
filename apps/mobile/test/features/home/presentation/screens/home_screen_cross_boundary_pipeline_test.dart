@@ -131,7 +131,7 @@ Map<String, dynamic> feedPromotedExternalItem({
     'type': 'promoted_external',
     'contract_id': instanceId,
     // Canonical wire vocabulary for External campaigns.
-    'target_type': 'external_creative',
+    'target_type': 'external_ad',
     'title': title,
     'external_url': externalUrl,
     'external_media_url': 'https://example.com/external.jpg',

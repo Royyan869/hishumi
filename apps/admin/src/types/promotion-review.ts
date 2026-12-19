@@ -51,6 +51,7 @@ export interface PromotionContract {
   reviewed_at?: string | null
   review_reason?: string | null
   approval_source?: string | null
+  placement?: string | null
   city_ids: string[]
   creative?: PromotionCreative | null
 }

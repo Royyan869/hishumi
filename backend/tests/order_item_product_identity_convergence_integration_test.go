@@ -26,7 +26,6 @@ import (
 	shippingquoteRepo "github.com/hishumi/backend/internal/commerce/shipping/quote/infrastructure/repository"
 	capabilityEntity "github.com/hishumi/backend/internal/platform/capability/entity"
 	outboxinfra "github.com/hishumi/backend/internal/platform/outbox/infrastructure/repository"
-	pricingtokenRepo "github.com/hishumi/backend/internal/pricing/token/infrastructure/repository"
 	socialRepo "github.com/hishumi/backend/internal/social/graph/infrastructure/repository"
 	"github.com/hishumi/backend/pkg/db"
 	"github.com/hishumi/backend/pkg/money"
@@ -121,9 +120,6 @@ func newStage5OrderService() *orderApp.OrderCreationService {
 	// dedicated block-convergence tests prove denial with real user_blocks rows.
 	svc.SetBlockGuard(socialRepo.NewSocialRepository())
 	svc.SetCommerceGovRepository(commercegovrepo.NewRepository())
-	svc.SetWinningBidLookup(auctioninfra.NewAuctionBidRepository())
-	svc.SetAuctionObligationRepository(auctioninfra.NewAuctionRepository())
-	svc.SetPricingTokenLookup(pricingtokenRepo.NewPricingTokenRepository())
 	svc.SetProfileContactResolver(rateProfileContactResolver{})
 	return svc
 }
@@ -487,7 +483,9 @@ func TestOrderItemProductIdentity_Convergence_RuntimeProof(t *testing.T) {
 	option3 := stage5Shipping(t, ctx, tdb, sellerID, product3)
 	auction3ID := stage5BidWinAuction(t, ctx, tdb, product3, sellerID, buyerID, 500_000)
 	auctionSnapshot3 := stage5Snapshot(uuid.New(), 500_000)
+	auctionSnapshot3.AuctionID = &auction3ID
 	stage5AuctionPricingToken(t, ctx, tdb, auctionSnapshot3, buyerID, product3, auction3ID, buyerAddressID, option3)
+	auctionResolvedAt := time.Now()
 	var auctionOrderID uuid.UUID
 	require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
 		order, err := svc.CreateFromAuction(ctx, tx, orderApp.CreateFromAuctionInput{
@@ -497,8 +495,15 @@ func TestOrderItemProductIdentity_Convergence_RuntimeProof(t *testing.T) {
 			AddressID:       buyerAddressID,
 			ShippingSetupID: option3,
 			PricingSnapshot: auctionSnapshot3,
-			RecipientName:   orderRecipientName(),
-			RecipientPhone:  orderRecipientPhone(),
+			AuctionFacts: &orderApp.AuctionCheckoutFacts{
+				AuctionID: auction3ID, ProductID: product3, BuyerID: buyerID,
+				SellerID: sellerID, SettlementType: orderentity.AuctionSettlementBidWin,
+				EffectivePrice:     500_000,
+				ShippingResolvedAt: &auctionResolvedAt, WinningBidRecordedAt: &auctionResolvedAt,
+				WinningBidProofPresent: true,
+			},
+			RecipientName:  orderRecipientName(),
+			RecipientPhone: orderRecipientPhone(),
 		})
 		if err != nil {
 			return err
@@ -517,7 +522,9 @@ func TestOrderItemProductIdentity_Convergence_RuntimeProof(t *testing.T) {
 	option4 := stage5Shipping(t, ctx, tdb, sellerID, product4)
 	reuseAuctionID := stage5BidWinAuction(t, ctx, tdb, product4, sellerID, buyerID, 400_000)
 	reuseSnapshot := stage5Snapshot(uuid.New(), 400_000)
+	reuseSnapshot.AuctionID = &reuseAuctionID
 	stage5AuctionPricingToken(t, ctx, tdb, reuseSnapshot, buyerID, product4, reuseAuctionID, buyerAddressID, option4)
+	reuseResolvedAt := time.Now()
 	var reuseAuctionOrderID uuid.UUID
 	require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
 		order, err := svc.CreateFromAuction(ctx, tx, orderApp.CreateFromAuctionInput{
@@ -527,8 +534,15 @@ func TestOrderItemProductIdentity_Convergence_RuntimeProof(t *testing.T) {
 			AddressID:       buyerAddressID,
 			ShippingSetupID: option4,
 			PricingSnapshot: reuseSnapshot,
-			RecipientName:   orderRecipientName(),
-			RecipientPhone:  orderRecipientPhone(),
+			AuctionFacts: &orderApp.AuctionCheckoutFacts{
+				AuctionID: reuseAuctionID, ProductID: product4, BuyerID: buyerID,
+				SellerID: sellerID, SettlementType: orderentity.AuctionSettlementBidWin,
+				EffectivePrice:     400_000,
+				ShippingResolvedAt: &reuseResolvedAt, WinningBidRecordedAt: &reuseResolvedAt,
+				WinningBidProofPresent: true,
+			},
+			RecipientName:  orderRecipientName(),
+			RecipientPhone: orderRecipientPhone(),
 		})
 		if err != nil {
 			return err

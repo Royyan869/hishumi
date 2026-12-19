@@ -116,10 +116,8 @@ func (s *WithdrawService) RecoverWithdrawal(
 		return nil, err
 	}
 
-	if !auth.IsSystemCaller(callerID) {
-		if !capability.HasCapability(ctx, capability.CapFinanceWithdrawReview.String()) {
-			return nil, fmt.Errorf("forbidden: missing capability %s", capability.CapFinanceWithdrawReview.String())
-		}
+	if !capability.HasCapability(ctx, capability.CapFinanceWithdrawReview.String()) {
+		return nil, fmt.Errorf("forbidden: missing capability %s", capability.CapFinanceWithdrawReview.String())
 	}
 
 	if s.canonicalAuthority == nil {

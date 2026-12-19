@@ -360,12 +360,12 @@ func (inj *FeedPromotionInjector) hydrateViews(
 	views []promotedTargetView,
 	canonicalSource bool,
 ) ([]hydratedPromotion, error) {
-	var forSaleIDs, auctionIDs, externalProductIDs []uuid.UUID
+	var forSaleIDs, auctionIDs, externalAdIDs []uuid.UUID
 	var sellerIDs []uuid.UUID
 	for i := range views {
 		view := &views[i]
 		// Billability is KIND-AWARE: an external contract bills its
-		// external_creative target, an internal contract bills for_sale/auction.
+		// external_ad target, an internal contract bills for_sale/auction.
 		// A candidate whose kind/target pair is not billable never reaches
 		// ticketing, so it can never be presented as a billable promoted card.
 		if !promoentity.IsBillableForContractKind(view.ContractKind, view.TargetType) {
@@ -377,8 +377,8 @@ func (inj *FeedPromotionInjector) hydrateViews(
 		} else if view.TargetType == promoentity.TargetTypeAuction && view.TargetID != nil {
 			auctionIDs = append(auctionIDs, *view.TargetID)
 			sellerIDs = append(sellerIDs, view.SellerUserID)
-		} else if view.TargetType == promoentity.TargetTypeExternalCreative && view.TargetID != nil {
-			externalProductIDs = append(externalProductIDs, *view.TargetID)
+		} else if view.TargetType == promoentity.TargetTypeExternalAd && view.TargetID != nil {
+			externalAdIDs = append(externalAdIDs, *view.TargetID)
 			sellerIDs = append(sellerIDs, view.SellerUserID)
 		}
 	}
@@ -398,13 +398,13 @@ func (inj *FeedPromotionInjector) hydrateViews(
 		}
 		auctionCards = cards
 	}
-	externalProductCards := make(map[uuid.UUID]*externalProductCardData)
-	if len(externalProductIDs) > 0 {
-		cards, err := inj.fetchExternalProductCards(ctx, externalProductIDs)
+	externalAdCards := make(map[uuid.UUID]*externalAdCardData)
+	if len(externalAdIDs) > 0 {
+		cards, err := inj.fetchExternalAdCards(ctx, externalAdIDs)
 		if err != nil {
 			return nil, err
 		}
-		externalProductCards = cards
+		externalAdCards = cards
 	}
 	sellerInfos := make(map[uuid.UUID]*sellerInfo)
 	if len(sellerIDs) > 0 {
@@ -459,11 +459,11 @@ func (inj *FeedPromotionInjector) hydrateViews(
 					view, card, sellerUsername, sellerFarmName, sellerLifecycle,
 				),
 			})
-		case promoentity.TargetTypeExternalCreative:
+		case promoentity.TargetTypeExternalAd:
 			if view.TargetID == nil {
 				continue
 			}
-			card, ok := externalProductCards[*view.TargetID]
+			card, ok := externalAdCards[*view.TargetID]
 			if !ok {
 				continue
 			}
@@ -502,7 +502,7 @@ type auctionCardData struct {
 	ImageURL    string
 }
 
-type externalProductCardData struct {
+type externalAdCardData struct {
 	ID           uuid.UUID
 	OwnerUserID  uuid.UUID
 	Title        string
@@ -589,12 +589,12 @@ func (inj *FeedPromotionInjector) fetchAuctionCards(
 	return result, nil
 }
 
-func (inj *FeedPromotionInjector) fetchExternalProductCards(
+func (inj *FeedPromotionInjector) fetchExternalAdCards(
 	ctx context.Context,
 	ids []uuid.UUID,
-) (map[uuid.UUID]*externalProductCardData, error) {
+) (map[uuid.UUID]*externalAdCardData, error) {
 	if inj == nil || inj.db == nil {
-		return map[uuid.UUID]*externalProductCardData{}, nil
+		return map[uuid.UUID]*externalAdCardData{}, nil
 	}
 	query := `
 		SELECT cc.id, c.seller_id, cc.object_name, cc.description,
@@ -619,9 +619,9 @@ func (inj *FeedPromotionInjector) fetchExternalProductCards(
 		return nil, err
 	}
 	defer rows.Close()
-	result := make(map[uuid.UUID]*externalProductCardData)
+	result := make(map[uuid.UUID]*externalAdCardData)
 	for rows.Next() {
-		var card externalProductCardData
+		var card externalAdCardData
 		var mediaURL, mediaType, thumbnailURL *string
 		if err := rows.Scan(
 			&card.ID, &card.OwnerUserID, &card.Title, &card.Description,
@@ -756,7 +756,7 @@ func buildPromotedAuctionResponse(
 
 func buildPromotedExternalResponse(
 	view *promotedTargetView,
-	card *externalProductCardData,
+	card *externalAdCardData,
 	sellerUsername, sellerFarmName, sellerLifecycle string,
 ) map[string]interface{} {
 	mediaURL := ""
@@ -766,7 +766,7 @@ func buildPromotedExternalResponse(
 	resp := map[string]interface{}{
 		"type":        "promoted_external",
 		"contract_id": view.DeliveryItemID.String(),
-		"target_type": "external_creative",
+		"target_type": "external_ad",
 		"target_id": func() string {
 			if view.TargetID != nil {
 				return view.TargetID.String()

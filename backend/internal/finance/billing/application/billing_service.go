@@ -2,7 +2,6 @@ package application
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/google/uuid"
 	financeapp "github.com/hishumi/backend/internal/finance/application"
@@ -28,26 +27,33 @@ const (
 	PromotionFundingNoChange PromotionFundingOutcome = "no_change"
 )
 
-// PromotionContractFundingFinalizer is implemented by the Promotion contract
-// domain. Billing delegates funding/activation to this single authority; it
-// never duplicates promotion lifecycle logic.
-type PromotionContractFundingFinalizer interface {
-	FinalizePromotionContractFunding(
-		ctx context.Context,
-		tx db.Tx,
-		billing *entity.BillingTransaction,
-		paymentID *uuid.UUID,
-		paymentMethodCode *string,
-		serviceFeeAmount int64,
-	) (PromotionFundingOutcome, error)
+// PromotionFundingSettlementRequest is the idempotent billing-owned request
+// consumed by the Promotion funding orchestrator. Billing never mutates the
+// promotion contract or ledger in its own transaction; it delegates the
+// cross-domain process to the orchestrator, which drives local commands.
+type PromotionFundingSettlementRequest struct {
+	BillingID          uuid.UUID
+	PaymentID          *uuid.UUID
+	PaymentMethodCode  *string
+	ServiceFeeAmount   int64
+	SettledFromPending bool
+	LateCapture        bool
+}
 
-	RecordPromotionLateCapture(
-		ctx context.Context,
-		tx db.Tx,
-		billing *entity.BillingTransaction,
-		paymentID uuid.UUID,
-		serviceFeeAmount int64,
-	) error
+// PromotionFundingLateCaptureRequest asks the orchestrator to record a
+// refund-only late gateway capture for a terminal billing attempt.
+type PromotionFundingLateCaptureRequest struct {
+	BillingID        uuid.UUID
+	PaymentID        uuid.UUID
+	ServiceFeeAmount int64
+}
+
+// PromotionFundingOrchestrator is the consumer-side port implemented by the
+// Promotion contract lifecycle authority. Every cross-domain step runs through
+// its own domain-local command; the caller tx is never shared across domains.
+type PromotionFundingOrchestrator interface {
+	SettlePromotionFunding(ctx context.Context, req PromotionFundingSettlementRequest) (bool, error)
+	RecordPromotionLateCaptureFunding(ctx context.Context, req PromotionFundingLateCaptureRequest) error
 }
 
 // BillingService handles billing transaction state transitions for non-order
@@ -58,7 +64,8 @@ type BillingService struct {
 	roleChecker          auth.RoleChecker
 	accountStatusChecker auth.AccountStatusChecker
 	ownership            *auth.OwnershipValidator
-	fundingFinalizer     PromotionContractFundingFinalizer
+	db                   *db.DB
+	fundingOrchestrator  PromotionFundingOrchestrator
 }
 
 // NewBillingService creates a new BillingService.
@@ -72,10 +79,28 @@ func NewBillingService(roleChecker auth.RoleChecker, accountStatusChecker auth.A
 	}
 }
 
-// SetPromotionContractFundingFinalizer wires the single Promotion funding
-// authority. Production must supply it before billing settlement is reachable.
-func (s *BillingService) SetPromotionContractFundingFinalizer(finalizer PromotionContractFundingFinalizer) {
-	s.fundingFinalizer = finalizer
+// SetDB attaches the database handle used by billing-owned local commands.
+func (s *BillingService) SetDB(database *db.DB) {
+	if s != nil && database != nil {
+		s.db = database
+		if s.financeService != nil {
+			s.financeService.SetDB(database)
+		}
+	}
+}
+
+// SetPromotionFundingOrchestrator wires the Promotion funding orchestrator.
+// Production must supply it before billing settlement is reachable.
+func (s *BillingService) SetPromotionFundingOrchestrator(orchestrator PromotionFundingOrchestrator) {
+	s.fundingOrchestrator = orchestrator
+}
+
+// SetPromotionContractFundingFinalizer is the canonical wiring entry used by
+// existing composition and tests. The Promotion lifecycle service implements
+// the orchestrator port; wiring it guarantees every cross-domain step uses
+// domain-local commands instead of a shared transaction.
+func (s *BillingService) SetPromotionContractFundingFinalizer(orchestrator PromotionFundingOrchestrator) {
+	s.fundingOrchestrator = orchestrator
 }
 
 // CreateBillingTransaction creates a new pending billing transaction.
@@ -95,16 +120,13 @@ func (s *BillingService) CreateBillingTransaction(
 		return nil, err
 	}
 
-	// ACCOUNT STATUS: Check if payer's account is active (system caller bypasses)
-	if !auth.IsSystemCaller(callerID) {
-		if err := s.accountStatusChecker.EnsureActive(ctx, callerID); err != nil {
-			return nil, err
-		}
+	// ACCOUNT STATUS: the caller must be active. No system-caller bypass.
+	if err := s.accountStatusChecker.EnsureActive(ctx, callerID); err != nil {
+		return nil, err
 	}
 
-	// AUTHORIZATION: PayerID must match CallerID (users can only create billing for themselves)
-	// System caller can bypass this check
-	if !auth.IsSystemCaller(callerID) && callerID != payerID {
+	// AUTHORIZATION: PayerID must match CallerID (users can only create billing for themselves).
+	if callerID != payerID {
 		return nil, auth.ErrOwnerRequired
 	}
 
@@ -120,11 +142,37 @@ func (s *BillingService) CreateBillingTransaction(
 	return billing, nil
 }
 
-// MarkPaid processes a successful billing payment.
-//
-// Promotion contract funding settlement is owned by the payment lifecycle task.
-// This foundation task intentionally fails closed rather than marking a
-// contract-funding billing paid without funding the contract allocation.
+// CreatePromotionFundingBilling creates the funding obligation for an approved
+// Promotion contract on behalf of the seller. It is an internal domain command:
+// authorization happens at the Promotion admin approval boundary, and this
+// method never accepts or relies on a SystemCallerID bypass.
+func (s *BillingService) CreatePromotionFundingBilling(
+	ctx context.Context,
+	tx db.Tx,
+	payerID uuid.UUID,
+	contractID uuid.UUID,
+	grossAmount money.Money,
+) (*entity.BillingTransaction, error) {
+	if payerID == uuid.Nil || contractID == uuid.Nil {
+		return nil, auth.ErrInvalidCaller
+	}
+	billing, err := entity.NewBillingTransaction(
+		payerID,
+		contractID,
+		entity.TypePromotionContractFunding,
+		grossAmount,
+		0,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.billingRepo.CreateBillingTransaction(ctx, tx, billing); err != nil {
+		return nil, err
+	}
+	return billing, nil
+}
+
+// MarkPaid processes a successful billing payment through the orchestrator.
 //
 // Returns (newlyMarkedPaid bool, err error).
 // newlyMarkedPaid=false means the billing was already paid before this call;
@@ -177,28 +225,6 @@ func (s *BillingService) LockFundingByContract(
 	contractID uuid.UUID,
 ) (*entity.BillingTransaction, error) {
 	return s.billingRepo.GetFundingForUpdateByContract(ctx, tx, contractID)
-}
-
-// HandlePromotionLateCapture records the refund liability for a gateway
-// settlement that arrived after the local payment intent was terminal.
-//
-// REFUND-ONLY: it must not change billing.status or contract.status. The
-// replacement/new payment remains the only funding path; a superseded
-// settlement can never kill it.
-func (s *BillingService) HandlePromotionLateCapture(
-	ctx context.Context,
-	tx db.Tx,
-	billingID uuid.UUID,
-	paymentID uuid.UUID,
-	serviceFeeAmount int64,
-) error {
-	if paymentID == uuid.Nil {
-		return fmt.Errorf("promotion late capture: payment_id required")
-	}
-	_, err := s.SettleBillingPayment(
-		ctx, tx, billingID, &paymentID, nil, serviceFeeAmount, false, true,
-	)
-	return err
 }
 
 // MarkFailed marks a billing transaction as failed.

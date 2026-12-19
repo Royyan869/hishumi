@@ -184,7 +184,7 @@ func TestSelectCandidates_UsesFilteredSurface(t *testing.T) {
 	require.Greater(t, handoff.gotLimit, 0)
 	require.Equal(t, []string{
 		string(promoentity.TargetTypeAuction),
-		string(promoentity.TargetTypeExternalCreative),
+		string(promoentity.TargetTypeExternalAd),
 	}, handoff.gotAllowed, "the Auction tab must narrow selection to auction + external")
 }
 
@@ -195,7 +195,7 @@ func TestSelectCandidates_ForSaleNarrowing(t *testing.T) {
 	_, err := inj.selectCandidates(context.Background(), PlacementForSale)
 	require.NoError(t, err)
 	require.Equal(t, []string{
-		string(promoentity.TargetTypeExternalCreative),
+		string(promoentity.TargetTypeExternalAd),
 		string(promoentity.TargetTypeForSale),
 	}, handoff.gotAllowed, "the For Sale tab must narrow selection to for_sale + external")
 }

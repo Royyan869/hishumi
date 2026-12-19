@@ -11,14 +11,15 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/hishumi/backend/internal/audit"
 	financeapp "github.com/hishumi/backend/internal/finance/application"
-	ledgerRepoImpl "github.com/hishumi/backend/internal/finance/infrastructure/repository"
 	"github.com/hishumi/backend/internal/pkg/blockcheck"
 	configapp "github.com/hishumi/backend/internal/platform/config/application"
+	"github.com/hishumi/backend/internal/platform/outbox"
+	outboxRepo "github.com/hishumi/backend/internal/platform/outbox/infrastructure/repository"
 	contractapp "github.com/hishumi/backend/internal/pricing/promotion/contract/application"
 	"github.com/hishumi/backend/internal/pricing/promotion/contract/entity"
 	contractRepo "github.com/hishumi/backend/internal/pricing/promotion/contract/repository"
-	"github.com/hishumi/backend/internal/pricing/promotion/cutover"
 	deliveryentity "github.com/hishumi/backend/internal/pricing/promotion/delivery/entity"
 	deliveryRepo "github.com/hishumi/backend/internal/pricing/promotion/delivery/repository"
 	promoentity "github.com/hishumi/backend/internal/pricing/promotion/entity"
@@ -32,8 +33,8 @@ import (
 //
 //	1. promotion_contracts row            (FOR UPDATE)
 //	2. promotion_delivery_tickets row     (FOR UPDATE)
-//	3. financial_accounts allocation row  (FOR UPDATE, inside FinanceService)
-//	4. financial_accounts PROMOTION_CREDIT (FOR UPDATE, release path only)
+//	3. Finance-owned allocation account   (FOR UPDATE, inside FinanceService)
+//	4. Finance-owned PROMOTION_CREDIT     (FOR UPDATE, release path only)
 //
 // Every promotion state transition (create, activate, finalize, issue,
 // qualify) acquires the CONTRACT row lock first, so all transitions of one
@@ -93,8 +94,8 @@ var V1Placements = map[string]struct{}{
 var PlacementTargetTypes = map[string]map[string]struct{}{
 	PlacementFeedSlot1:          {},
 	PlacementFeedSlot2:          {},
-	PlacementMarketplaceForSale: {string(promoentity.TargetTypeForSale): {}, string(promoentity.TargetTypeExternalCreative): {}},
-	PlacementMarketplaceAuction: {string(promoentity.TargetTypeAuction): {}, string(promoentity.TargetTypeExternalCreative): {}},
+	PlacementMarketplaceForSale: {string(promoentity.TargetTypeForSale): {}, string(promoentity.TargetTypeExternalAd): {}},
+	PlacementMarketplaceAuction: {string(promoentity.TargetTypeAuction): {}, string(promoentity.TargetTypeExternalAd): {}},
 }
 
 // placementAcceptsTarget reports whether a placement may host a target type.
@@ -166,7 +167,7 @@ var (
 	ErrPlacementNotBillable = errors.New("delivery placement is not billable in V1")
 
 	// ErrTargetTypeNotBillable is returned when issuance is attempted for a
-	// target type outside the V1 QVI scope (External Product).
+	// target type outside the V1 QVI scope (External Advertisement).
 	ErrTargetTypeNotBillable = errors.New("target type is not billable in V1")
 
 	// ErrAllocationExhausted is returned when ticket issuance is attempted for
@@ -207,6 +208,22 @@ type IssueTicketInput struct {
 	TTL time.Duration
 }
 
+// QualificationFinancePort is the explicit consumer-side Finance contract for
+// Qualified Impression charging. Every method executes inside Finance's own
+// local transaction; Promotion never shares a database transaction with the
+// ledger.
+type QualificationFinancePort interface {
+	PromotionAllocationBalance(ctx context.Context, contractID, sellerID uuid.UUID) (int64, error)
+	PromotionAllocationBalanceByAccount(ctx context.Context, accountID uuid.UUID) (int64, error)
+	RecordQualifiedImpressionLocal(ctx context.Context, qualifiedImpressionID, promotionID, sellerID uuid.UUID, charge int64) error
+}
+
+// OutboxInserter is the canonical transactional outbox boundary for delivery
+// events written in the same Promotion-local transaction as the QVI state.
+type OutboxInserter interface {
+	Append(ctx context.Context, tx db.Tx, env outbox.Envelope) error
+}
+
 // DeliveryService owns the canonical ticket issuance and qualification
 // boundary.
 type DeliveryService struct {
@@ -214,10 +231,11 @@ type DeliveryService struct {
 	contracts   contractRepo.Repository
 	tickets     deliveryRepo.Repository
 	geographies contractRepo.ContractGeographyRepository
-	finance     *financeapp.FinanceService
-	ledger      *ledgerRepoImpl.LedgerRepository
+	finance     QualificationFinancePort
 	config      *configapp.ConfigService
 	eligibility TargetEligibility
+	outbox      OutboxInserter
+	auditPort   audit.Port
 	log         *zap.Logger
 }
 
@@ -239,17 +257,40 @@ func NewDeliveryService(
 	configService *configapp.ConfigService,
 	eligibility TargetEligibility,
 ) *DeliveryService {
+	if financeService != nil {
+		financeService.SetDB(dbConn)
+	}
+	var outboxInserter OutboxInserter
+	var auditPort audit.Port
+	if dbConn != nil {
+		outboxInserter = outboxRepo.NewOutboxRepository(dbConn)
+		auditPort = audit.NewSQLPortFromDB(dbConn)
+	}
 	return &DeliveryService{
 		db:          dbConn,
 		contracts:   contracts,
 		tickets:     tickets,
 		geographies: nil,
 		finance:     financeService,
-		ledger:      ledgerRepoImpl.NewLedgerRepository(),
 		config:      configService,
 		eligibility: eligibility,
+		outbox:      outboxInserter,
+		auditPort:   auditPort,
 		log:         zap.NewNop(),
 	}
+}
+
+// SetOutbox wires the canonical transactional outbox producer. Production
+// must supply the canonical repository; the constructor defaults to the same
+// DB-backed producer for integration/test compositions.
+func (s *DeliveryService) SetOutbox(outbox OutboxInserter) {
+	s.outbox = outbox
+}
+
+// SetAuditPort overrides the canonical AuditPort (tests/fakes). Production
+// uses the DB-backed SQLPort created by the constructor.
+func (s *DeliveryService) SetAuditPort(port audit.Port) {
+	s.auditPort = port
 }
 
 // SetGeographyRepository wires the geography repository for geo eligibility.
@@ -373,11 +414,13 @@ func (s *DeliveryService) IssueTicket(ctx context.Context, input IssueTicketInpu
 	if input.ViewerID == uuid.Nil {
 		return nil, fmt.Errorf("IssueTicket: viewer_id required (audience binding)")
 	}
-	if !input.TargetType.IsValid() {
+	// Delivery Ticket / QVI validation accepts the internal target types plus
+	// the internal external_ad delivery subject.
+	if !input.TargetType.IsValidDeliverySubject() {
 		return nil, fmt.Errorf("IssueTicket: invalid target type %q", input.TargetType)
 	}
 	// Billability is KIND-AWARE: an external contract bills its
-	// external_product target, an internal contract bills for_sale/auction.
+	// external_ad subject, an internal contract bills for_sale/auction.
 	// The contract row is loaded below inside the tx, so the kind used for this
 	// decision is the authoritative stored value â€” never a caller claim.
 	if input.Surface != SurfaceFeed && input.Surface != SurfaceMarketplace {
@@ -393,10 +436,6 @@ func (s *DeliveryService) IssueTicket(ctx context.Context, input IssueTicketInpu
 
 	var created *deliveryentity.DeliveryTicket
 	err := s.db.WithTx(ctx, func(tx db.Tx) error {
-		// Cutover freeze: first lock in the transaction.
-		if err := cutover.AssertWritable(ctx, tx); err != nil {
-			return err
-		}
 		// CANONICAL DELIVERY GATE
 		enabled, err := s.promotionDeliveryEnabled(ctx, tx)
 		if err != nil {
@@ -421,17 +460,18 @@ func (s *DeliveryService) IssueTicket(ctx context.Context, input IssueTicketInpu
 		// Delivery requires a positive funded allocation. Issuance is a
 		// pre-delivery gate; qualification remains the final financial
 		// authority and fails closed if the allocation is consumed in between.
-		if s.ledger != nil {
-			allocationBal, err := s.ledger.GetAccountBalanceForUpdate(ctx, tx, c.AllocationAccountID)
-			if err != nil {
-				return fmt.Errorf("read promotion allocation at ticket issuance: %w", err)
-			}
-			if allocationBal.Int64() <= 0 {
-				return ErrAllocationExhausted
-			}
+		if s.finance == nil {
+			return fmt.Errorf("promotion finance query port is not configured")
+		}
+		allocationBalance, err := s.finance.PromotionAllocationBalanceByAccount(ctx, c.AllocationAccountID)
+		if err != nil {
+			return fmt.Errorf("read promotion allocation at ticket issuance: %w", err)
+		}
+		if allocationBalance <= 0 {
+			return ErrAllocationExhausted
 		}
 		// KIND-AWARE BILLABILITY (authoritative stored kind, not a caller
-		// claim): an external contract may only bill an external_creative
+		// claim): an external contract may only bill an external_ad
 		// target; an internal contract may only bill for_sale/auction.
 		if !promoentity.IsBillableForContractKind(string(c.Kind), input.TargetType) {
 			return ErrTargetTypeNotBillable
@@ -439,6 +479,10 @@ func (s *DeliveryService) IssueTicket(ctx context.Context, input IssueTicketInpu
 		// Placement must accept this target type (a For Sale card never
 		// appears in the Auction tab, and vice versa).
 		if !placementAcceptsTarget(input.Placement, string(input.TargetType)) {
+			return ErrPlacementNotBillable
+		}
+		// Configured campaign placement (when specified) is binding.
+		if c.Placement != "" && input.Placement != c.Placement {
 			return ErrPlacementNotBillable
 		}
 		if c.SellerID == input.ViewerID {

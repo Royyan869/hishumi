@@ -188,6 +188,9 @@ type Contract struct {
 	ReviewedAt *time.Time
 	// ApprovalSource is 'admin' or 'legacy_implicit'. Empty while pending.
 	ApprovalSource ApprovalSource
+	// Placement optionally binds the campaign to one closed V1 placement.
+	// Empty means any compatible placement (revalidated at ticket issuance).
+	Placement string
 	// PausedAt is the DB-clock instant the current pause began. Non-nil only
 	// while Status is paused (enforced by a DB CHECK).
 	PausedAt *time.Time
@@ -211,7 +214,7 @@ type Contract struct {
 //
 // Only causes with a real transition path exist here:
 //   - SELLER_REQUESTED  the seller explicitly paused the campaign;
-//   - TARGET_INELIGIBLE the promoted External Product object is no longer
+//   - TARGET_INELIGIBLE the promoted External Advertisement object is no longer
 //     eligible (automatic pause).
 //
 // It is deliberately distinct from TerminalReason. Admin Stop is terminal, so
@@ -221,7 +224,7 @@ type PauseReason string
 const (
 	// PauseSellerRequested: the seller explicitly called Pause.
 	PauseSellerRequested PauseReason = "SELLER_REQUESTED"
-	// PauseTargetIneligible: automatic pause because the External Product
+	// PauseTargetIneligible: automatic pause because the External Advertisement
 	// object became ineligible (rejected/hidden/invalid).
 	PauseTargetIneligible PauseReason = "TARGET_INELIGIBLE"
 )

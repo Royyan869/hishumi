@@ -206,6 +206,7 @@ func TestCreateFromAuction_RejectsMissingRecipientContact(t *testing.T) {
 		PaymentMethodCode: saleInput.PaymentMethodCode,
 		RecipientName:     nil,
 		RecipientPhone:    saleInput.RecipientPhone,
+		AuctionFacts:      happyPathAuctionFacts(happyPathAuction(svc), saleInput.BuyerID, orderentity.AuctionSettlementBuyNow, 100_000),
 	}
 
 	order, err := svc.CreateFromAuction(context.Background(), happyPathTx{}, auctionInput)

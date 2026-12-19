@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/hishumi/backend/internal/audit"
 	"github.com/hishumi/backend/internal/pricing/promotion/contract/entity"
-	"github.com/hishumi/backend/internal/pricing/promotion/cutover"
 	"github.com/hishumi/backend/pkg/db"
 )
 
@@ -36,10 +36,6 @@ func (s *PromotionContractService) InvalidateCreative(
 		return ErrPromotionReviewReasonRequired
 	}
 	return s.db.WithTx(ctx, func(tx db.Tx) error {
-		// Cutover freeze: first lock in the transaction.
-		if err := cutover.AssertWritable(ctx, tx); err != nil {
-			return err
-		}
 		c, err := s.repo.GetForUpdate(ctx, tx, contractID)
 		if err != nil {
 			return err
@@ -98,8 +94,21 @@ func (s *PromotionContractService) InvalidateCreative(
 				return err
 			}
 		}
-		return s.recordReviewDecision(ctx, tx, c, fromStatus,
-			"creative_invalidate", "admin", &adminID, &trimmed)
+		if err := s.recordReviewDecision(ctx, tx, c, fromStatus,
+			"creative_invalidate", "admin", &adminID, &trimmed); err != nil {
+			return err
+		}
+		invalidateEntry := audit.AdminEntry(
+			adminID, audit.ActionPromotionCreativeInvalidated,
+			audit.TargetTypePromotionCreative, creative.ID,
+			map[string]any{
+				"contract_id": c.ID.String(),
+				"status":      string(c.Status),
+				"auto_paused": didAutoPause,
+			},
+		)
+		invalidateEntry.Reason = trimmed
+		return s.recordAuditTx(ctx, tx, invalidateEntry)
 	})
 }
 
@@ -114,10 +123,6 @@ func (s *PromotionContractService) RestoreCreative(
 		return fmt.Errorf("RestoreCreative: admin_id and contract_id required")
 	}
 	return s.db.WithTx(ctx, func(tx db.Tx) error {
-		// Cutover freeze: first lock in the transaction.
-		if err := cutover.AssertWritable(ctx, tx); err != nil {
-			return err
-		}
 		c, err := s.repo.GetForUpdate(ctx, tx, contractID)
 		if err != nil {
 			return err
@@ -145,7 +150,14 @@ func (s *PromotionContractService) RestoreCreative(
 		if err := s.creatives.UpdateCreativeStatus(ctx, tx, creative); err != nil {
 			return err
 		}
-		return s.recordReviewDecision(ctx, tx, c, fromStatus,
-			"creative_restore", "admin", &adminID, nil)
+		if err := s.recordReviewDecision(ctx, tx, c, fromStatus,
+			"creative_restore", "admin", &adminID, nil); err != nil {
+			return err
+		}
+		return s.recordAuditTx(ctx, tx, audit.AdminEntry(
+			adminID, audit.ActionPromotionCreativeRestored,
+			audit.TargetTypePromotionCreative, creative.ID,
+			map[string]any{"contract_id": c.ID.String(), "status": string(c.Status)},
+		))
 	})
 }

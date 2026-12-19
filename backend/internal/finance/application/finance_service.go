@@ -41,6 +41,7 @@ import (
 // - Seller earnings queries
 // ============================================================================
 type FinanceService struct {
+	db           *db.DB
 	ledgerRepo   ledgerepo.LedgerRepository
 	withdrawRepo *ledgerrepoimpl.WithdrawRepository
 	// earningsHistoryRepo is deliberately a separate read interface so ledger

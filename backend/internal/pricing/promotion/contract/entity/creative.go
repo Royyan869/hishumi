@@ -82,7 +82,7 @@ type Creative struct {
 type CreativeMediaAsset struct {
 	ID           uuid.UUID
 	OwnerUserID  uuid.UUID
-	MediaType    promoentity.ExternalProductMediaType
+	MediaType    promoentity.CreativeMediaType
 	StorageKey   string
 	URL          string
 	ThumbnailURL *string
@@ -113,7 +113,7 @@ type ExternalCreativeInput struct {
 
 // ExternalCreativeMediaInput is one ordered, server-validated media object.
 type ExternalCreativeMediaInput struct {
-	MediaType  promoentity.ExternalProductMediaType
+	MediaType  promoentity.CreativeMediaType
 	StorageKey string
 	URL        string
 	Metadata   json.RawMessage
@@ -203,7 +203,7 @@ func ComputeCreativeContentHash(c *Creative, storageKeysInOrder []string) string
 // NewCreativeMediaAsset builds one immutable asset row.
 func NewCreativeMediaAsset(
 	ownerID uuid.UUID,
-	mediaType promoentity.ExternalProductMediaType,
+	mediaType promoentity.CreativeMediaType,
 	storageKey, url string,
 	thumbnailURL *string,
 	metadata json.RawMessage,

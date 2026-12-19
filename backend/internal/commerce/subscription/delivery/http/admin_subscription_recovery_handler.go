@@ -129,10 +129,18 @@ func (h *AdminSubscriptionRecoveryHandler) Recover(c *gin.Context) {
 		return
 	}
 
-	// Delegate to canonical idempotent service.
-	// ProcessSuccessfulPayment returns nil if subscription already exists (no-op).
+	// Delegate to canonical idempotent service in the SAME transaction as the
+	// mandatory admin audit record. An audit failure rolls back recovery.
 	providerEventID := "admin_recovery_" + actor.ID.String()
-	if err := h.paymentService.ProcessSuccessfulPayment(ctx, paymentID, p.UserID, providerEventID); err != nil {
+	if err := h.db.WithTx(ctx, func(tx db.Tx) error {
+		if err := h.paymentService.ProcessSuccessfulPaymentTx(ctx, tx, paymentID, p.UserID, providerEventID); err != nil {
+			return err
+		}
+		return h.auditLogger.RecordTx(ctx, tx, audit.AdminEntry(actor.ID, "subscription_payment_recovered", "payment", paymentID, map[string]interface{}{
+			"payment_id": paymentIDStr,
+			"user_id":    p.UserID.String(),
+		}))
+	}); err != nil {
 		h.log.Error("subscription recovery failed",
 			zap.String("payment_id", paymentIDStr),
 			zap.String("user_id", p.UserID.String()),
@@ -140,14 +148,6 @@ func (h *AdminSubscriptionRecoveryHandler) Recover(c *gin.Context) {
 			zap.Error(err),
 		)
 		response.InternalServerError(c, "Failed to recover subscription: "+err.Error())
-		return
-	}
-
-	if err := h.auditLogger.Record(ctx, audit.AdminEntry(actor.ID, "subscription_payment_recovered", "payment", paymentID, map[string]interface{}{
-		"payment_id": paymentIDStr,
-		"user_id":    p.UserID.String(),
-	})); err != nil {
-		response.InternalServerError(c, "Failed to record audit")
 		return
 	}
 

@@ -29,7 +29,6 @@ import (
 	contractApp "github.com/hishumi/backend/internal/pricing/promotion/contract/application"
 	contractEntity "github.com/hishumi/backend/internal/pricing/promotion/contract/entity"
 	contractRepo "github.com/hishumi/backend/internal/pricing/promotion/contract/repository"
-	"github.com/hishumi/backend/internal/pricing/promotion/cutover"
 	deliveryEntity "github.com/hishumi/backend/internal/pricing/promotion/delivery/entity"
 	"github.com/hishumi/backend/pkg/db"
 	"github.com/hishumi/backend/pkg/money"
@@ -153,6 +152,7 @@ type CreateContractRequest struct {
 	// Nationwide is the explicit `Seluruh Indonesia` selection (default false).
 	Nationwide bool                     `json:"nationwide"`
 	Targets    []PromotionTargetRequest `json:"targets"`
+	Placement  string                   `json:"placement"`
 	Creative   *ExternalCreativeRequest `json:"creative"`
 }
 
@@ -183,6 +183,8 @@ type ContractResponse struct {
 	ReviewedAt     *string `json:"reviewed_at"`
 	ReviewReason   *string `json:"review_reason"`
 	ApprovalSource *string `json:"approval_source"`
+	// Placement optionally binds the campaign configuration to one V1 placement.
+	Placement string `json:"placement,omitempty"`
 	// Derived seller-facing action flags.
 	CanPay            bool `json:"can_pay"`
 	CanCancel         bool `json:"can_cancel"`
@@ -343,6 +345,7 @@ func toContractResponseWithGeography(c *contractEntity.Contract, cityIDs []strin
 		ReviewedAt:           optionalTime(c.ReviewedAt),
 		ReviewReason:         c.ReviewReason,
 		ApprovalSource:       optionalApprovalSource(c.ApprovalSource),
+		Placement:            c.Placement,
 		CanPay:               c.Status == contractEntity.StatusPrepared && c.AmountDueRupiah > 0,
 		CanCancel:            c.Status == contractEntity.StatusPendingReview || c.Status == contractEntity.StatusPrepared,
 		IsPendingReview:      c.Status == contractEntity.StatusPendingReview,
@@ -431,6 +434,7 @@ func (h *ContractHandler) CreateContract(c *gin.Context) {
 		DurationDays:   req.DurationDays,
 		CityIDs:        req.CityIDs,
 		Nationwide:     req.Nationwide,
+		Placement:      req.Placement,
 		Targets:        targets,
 		Creative:       toCreativeInput(req.Creative),
 		IdempotencyKey: idempotencyKey,
@@ -466,6 +470,7 @@ type PreviewFundingRequest struct {
 	// share one geography semantic (canonical Ã‚Â§8.4).
 	Nationwide bool                     `json:"nationwide"`
 	Targets    []PromotionTargetRequest `json:"targets"`
+	Placement  string                   `json:"placement"`
 	Creative   *ExternalCreativeRequest `json:"creative"`
 }
 
@@ -502,6 +507,7 @@ func (h *ContractHandler) PreviewFunding(c *gin.Context) {
 		DurationDays: req.DurationDays,
 		CityIDs:      req.CityIDs,
 		Nationwide:   req.Nationwide,
+		Placement:    req.Placement,
 		Targets:      targets,
 		Creative:     toCreativeInput(req.Creative),
 	})
@@ -1106,10 +1112,6 @@ func (h *ContractHandler) writeError(c *gin.Context, op string, err error) {
 		response.Error(c, http.StatusConflict, "PROMOTION_STORAGE_KEY_IMMUTABLE", "Storage key is already attached to a creative asset")
 	case errors.Is(err, contractApp.ErrPromotionMediaValidationUnavailable):
 		response.Error(c, http.StatusServiceUnavailable, "MEDIA_PROCESSING_STATUS_UNAVAILABLE", "Media validation authority is unavailable")
-	case errors.Is(err, cutover.ErrPromotionFrozen):
-		response.Error(c, http.StatusConflict, "PROMOTION_WRITE_FROZEN", "Promotion writes are frozen for cutover; retry after unfreeze")
-	case errors.Is(err, cutover.ErrFreezeAuthorityMissing):
-		response.Error(c, http.StatusServiceUnavailable, "PROMOTION_FREEZE_UNAVAILABLE", "Promotion freeze authority is unavailable")
 	case errors.Is(err, auth.ErrMarketAuthorityRequired):
 		response.MarketAuthorityRequired(c, "Active seller subscription required to create a promotion contract")
 	case errors.Is(err, contractApp.ErrPromotionDisabled):
@@ -1143,6 +1145,9 @@ func (h *ContractHandler) writeError(c *gin.Context, op string, err error) {
 	case errors.Is(err, contractApp.ErrExternalNoTargetMutation):
 		response.Error(c, http.StatusConflict, "EXTERNAL_TARGET_IMMUTABLE",
 			"An external promotion's object cannot be changed after creation")
+	case errors.Is(err, contractApp.ErrPromotionPlacementInvalid):
+		response.Error(c, http.StatusBadRequest, "INVALID_PROMOTION_PLACEMENT",
+			"Promotion placement must be feed_slot_1, feed_slot_2, marketplace_for_sale, or marketplace_auction")
 	case errors.Is(err, contractApp.ErrPromotionGeographyRequired):
 		response.Error(c, http.StatusBadRequest, "PROMOTION_GEOGRAPHY_REQUIRED", "Select at least one city/regency or explicitly choose Seluruh Indonesia")
 	case errors.Is(err, contractApp.ErrPromotionGeographyContradictory):

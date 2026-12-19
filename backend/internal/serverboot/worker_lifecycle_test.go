@@ -155,8 +155,8 @@ func TestWorkerLifecycle_SingleAuthoritySourceContract(t *testing.T) {
 
 	callRe := regexp.MustCompile(`addWorkerLifecycle\(&workerLifecycle, (\w+), (\d+), func\(\) \{`)
 	calls := callRe.FindAllStringSubmatch(depsSrc, -1)
-	if len(calls) != 41 {
-		t.Fatalf("workerLifecycle registrations = %d, want 41", len(calls))
+	if len(calls) != 44 {
+		t.Fatalf("workerLifecycle registrations = %d, want 44", len(calls))
 	}
 
 	expectedStartOrder := []string{
@@ -201,6 +201,9 @@ func TestWorkerLifecycle_SingleAuthoritySourceContract(t *testing.T) {
 		"totalMoneyInvariantWorker",
 		"reconciliationWorker",
 		"resolutionTimeoutWorker",
+		"checkoutRecoveryWorker",
+		"promotionFundingRecoveryWorker",
+		"promotionQualificationRecoveryWorker",
 	}
 	expectedStopOrder := map[string]int{
 		"paymentExpiryWorker":                  1,
@@ -244,6 +247,9 @@ func TestWorkerLifecycle_SingleAuthoritySourceContract(t *testing.T) {
 		"ratingInvalidationWorker":             39,
 		"promotionFinalizationWorker":          40,
 		"postTrashPurgeWorker":                 41,
+		"checkoutRecoveryWorker":               42,
+		"promotionFundingRecoveryWorker":       43,
+		"promotionQualificationRecoveryWorker": 44,
 	}
 
 	seenStopOrders := map[int]string{}
@@ -264,8 +270,8 @@ func TestWorkerLifecycle_SingleAuthoritySourceContract(t *testing.T) {
 		}
 		seenStopOrders[order] = workerName
 	}
-	if len(seenStopOrders) != 41 {
-		t.Fatalf("unique stopOrders = %d, want 41", len(seenStopOrders))
+	if len(seenStopOrders) != 44 {
+		t.Fatalf("unique stopOrders = %d, want 44", len(seenStopOrders))
 	}
 
 	// SystemMonitoringWorker stays disabled: no lifecycle registration and no active Start call.

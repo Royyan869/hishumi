@@ -61,6 +61,24 @@ func NewWhitelistAuditLog(log *zap.Logger, repo financeRepo.WhitelistAuditReposi
 // (repo is non-nil). Callers that require fail-closed behavior must check the
 // returned error and terminate startup accordingly.
 func (a *WhitelistAuditLog) Record(ctx context.Context, entry WhitelistAuditEntry) error {
+	if a.repo != nil {
+		rec := financeRepo.WhitelistAuditRecord{
+			Action:    string(entry.EventType),
+			ActorID:   entry.ActorID,
+			Reason:    entry.Reason,
+			Source:    "config",
+			CreatedAt: entry.Timestamp,
+		}
+		if entry.SellerID != uuid.Nil {
+			id := entry.SellerID
+			rec.SellerID = &id
+		}
+		if err := a.repo.Append(ctx, rec); err != nil {
+			return fmt.Errorf("whitelist audit DB persistence failed (event=%s seller=%s): %w",
+				entry.EventType, entry.SellerID, err)
+		}
+	}
+
 	a.mu.Lock()
 	a.entries = append(a.entries, entry)
 	total := len(a.entries)
@@ -75,27 +93,6 @@ func (a *WhitelistAuditLog) Record(ctx context.Context, entry WhitelistAuditEntr
 		zap.Int("whitelist_size_after", entry.WhitelistSize),
 		zap.Int("audit_log_total_entries", total),
 	)
-
-	if a.repo == nil {
-		return nil
-	}
-
-	rec := financeRepo.WhitelistAuditRecord{
-		Action:    string(entry.EventType),
-		ActorID:   entry.ActorID,
-		Reason:    entry.Reason,
-		Source:    "config",
-		CreatedAt: entry.Timestamp,
-	}
-	if entry.SellerID != uuid.Nil {
-		id := entry.SellerID
-		rec.SellerID = &id
-	}
-
-	if err := a.repo.Append(ctx, rec); err != nil {
-		return fmt.Errorf("whitelist audit DB persistence failed (event=%s seller=%s): %w",
-			entry.EventType, entry.SellerID, err)
-	}
 	return nil
 }
 
@@ -189,36 +186,50 @@ func (wm *WhitelistManager) IsWhitelisted(sellerID uuid.UUID) bool {
 // persistence fails (repo non-nil). In local dev (repo nil) always succeeds.
 func (wm *WhitelistManager) Add(ctx context.Context, sellerID uuid.UUID, actorID, reason string) error {
 	wm.mu.Lock()
+	defer wm.mu.Unlock()
+	existed := wm.whitelist[sellerID]
 	wm.whitelist[sellerID] = true
 	size := len(wm.whitelist)
-	wm.mu.Unlock()
 
-	return wm.auditLog.Record(ctx, WhitelistAuditEntry{
+	if err := wm.auditLog.Record(ctx, WhitelistAuditEntry{
 		Timestamp:     time.Now(),
 		EventType:     WhitelistEventSellerAdded,
 		SellerID:      sellerID,
 		ActorID:       actorID,
 		Reason:        reason,
 		WhitelistSize: size,
-	})
+	}); err != nil {
+		if !existed {
+			delete(wm.whitelist, sellerID)
+		}
+		return err
+	}
+	return nil
 }
 
 // Remove deletes a seller and records an audit entry. Returns an error if DB
 // persistence fails (repo non-nil). In local dev (repo nil) always succeeds.
 func (wm *WhitelistManager) Remove(ctx context.Context, sellerID uuid.UUID, actorID, reason string) error {
 	wm.mu.Lock()
+	defer wm.mu.Unlock()
+	existed := wm.whitelist[sellerID]
 	delete(wm.whitelist, sellerID)
 	size := len(wm.whitelist)
-	wm.mu.Unlock()
 
-	return wm.auditLog.Record(ctx, WhitelistAuditEntry{
+	if err := wm.auditLog.Record(ctx, WhitelistAuditEntry{
 		Timestamp:     time.Now(),
 		EventType:     WhitelistEventSellerRemoved,
 		SellerID:      sellerID,
 		ActorID:       actorID,
 		Reason:        reason,
 		WhitelistSize: size,
-	})
+	}); err != nil {
+		if existed {
+			wm.whitelist[sellerID] = true
+		}
+		return err
+	}
+	return nil
 }
 
 // Size returns the current whitelist size.

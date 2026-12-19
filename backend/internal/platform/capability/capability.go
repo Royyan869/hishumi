@@ -43,6 +43,12 @@ const (
 	// CapFinanceWithdrawRead - Can view withdrawal requests
 	CapFinanceWithdrawRead Capability = "finance.withdraw.read"
 
+	// CapFinancePayoutWhitelistAuditRead - Read-only access to payout pilot
+	// whitelist audit records in canonical audit_records. Deliberately
+	// separate from CapFinanceWithdrawRead and does not grant whitelist
+	// management, withdrawal, or payout authority.
+	CapFinancePayoutWhitelistAuditRead Capability = "finance.payout_whitelist_audit.read"
+
 	// CapFinanceWithdrawReview - Can review/approve/reject withdrawal requests
 	CapFinanceWithdrawReview Capability = "finance.withdraw.review"
 
@@ -252,6 +258,7 @@ const (
 // derived full-access universe. There is no separate catalog to maintain.
 var canonicalCapabilities = []Capability{
 	CapFinanceWithdrawRead,
+	CapFinancePayoutWhitelistAuditRead,
 	CapFinanceWithdrawReview,
 	CapFinanceResolutionManage,
 	CapFinancePaymentMethodView,

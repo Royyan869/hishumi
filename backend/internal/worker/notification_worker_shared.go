@@ -274,8 +274,6 @@ func (p SellerVerificationPayload) reviewerID() string {
 	return ""
 }
 
-// ExternalProductReviewPayload represents the payload for external_product.review.* events.
-
 // PromotionCampaignPayload is the canonical promotion.campaign.* payload.
 // It carries only seller-safe review facts; no Admin-only notes.
 type PromotionCampaignPayload struct {

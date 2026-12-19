@@ -44,11 +44,6 @@ type PromotionFinalizationWorker struct {
 	interval  time.Duration
 	batchSize int
 
-	// frozenCheck reports the cutover freeze flag. When set and frozen, runOnce
-	// skips the cycle (the per-contract boundaries also guard independently).
-	// Wired by serverboot to the canonical freeze authority; nil means always run.
-	frozenCheck func(ctx context.Context) (bool, error)
-
 	mu          sync.RWMutex
 	running     bool
 	shutdownCtx context.Context
@@ -133,32 +128,9 @@ func (w *PromotionFinalizationWorker) loop() {
 	}
 }
 
-// SetFrozenCheck wires the cutover freeze authority. When the check reports
-// frozen, runOnce skips the cycle without touching any contract.
-func (w *PromotionFinalizationWorker) SetFrozenCheck(fn func(ctx context.Context) (bool, error)) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.frozenCheck = fn
-}
-
 func (w *PromotionFinalizationWorker) runOnce() {
 	ctx, cancel := context.WithTimeout(w.shutdownCtx, w.interval)
 	defer cancel()
-
-	w.mu.RLock()
-	frozenCheck := w.frozenCheck
-	w.mu.RUnlock()
-	if frozenCheck != nil {
-		frozen, err := frozenCheck(ctx)
-		if err != nil {
-			w.logger.Error("promotion_freeze_check_failed", zap.Error(err))
-			return
-		}
-		if frozen {
-			w.logger.Info("promotion_finalization_skipped_cutover_freeze")
-			return
-		}
-	}
 
 	total := 0
 

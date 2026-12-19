@@ -49,8 +49,8 @@ func TestExternalCreate_TwoTargetsRejectedBeforeFinancialMutation(t *testing.T) 
 		DurationDays: 3,
 		Nationwide:   true,
 		Targets: []application.PromotionTargetInput{
-			{TargetType: "external_product", TargetID: uuid.New()},
-			{TargetType: "external_product", TargetID: uuid.New()},
+			{TargetType: "for_sale", TargetID: uuid.New()},
+			{TargetType: "for_sale", TargetID: uuid.New()},
 		},
 	})
 	require.ErrorIs(t, err, application.ErrExternalSingleTarget,
@@ -83,7 +83,7 @@ func TestExternalCreate_TwoTargetsRejectedBeforeFinancialMutation(t *testing.T) 
 }
 
 // A single External creative with media is accepted; the DB partial index on
-// external_creative remains the second line of defence.
+// external_ad remains the second line of defence.
 func TestExternalCreate_SingleCreativeAccepted(t *testing.T) {
 	h := newChainHarness(t)
 	h.seedConfig(t, 7_500, 10_000)
@@ -112,16 +112,21 @@ func TestExternalCreate_SingleCreativeAccepted(t *testing.T) {
 			},
 		},
 	})
-	require.NoError(t, err, "a single external creative must be accepted")
+	require.NoError(t, err, "a single external creative config must be accepted")
 
-	var targetType string
+	var targets, creatives int
 	require.NoError(t, h.tdb.Pool().QueryRow(ctx, `
-		SELECT t.target_type::text
-		FROM promotion_contract_targets t
+		SELECT COUNT(*) FROM promotion_contract_targets t
 		JOIN promotion_contracts c ON c.id = t.contract_id
 		WHERE c.seller_id = $1
-	`, seller).Scan(&targetType))
-	require.Equal(t, "external_creative", targetType)
+	`, seller).Scan(&targets))
+	require.Zero(t, targets, "external config must not create a target row")
+	require.NoError(t, h.tdb.Pool().QueryRow(ctx, `
+		SELECT COUNT(*) FROM promotion_contract_creatives cc
+		JOIN promotion_contracts c ON c.id = cc.contract_id
+		WHERE c.seller_id = $1
+	`, seller).Scan(&creatives))
+	require.Equal(t, 1, creatives, "external config owns exactly one creative")
 }
 
 func stringPtr(s string) *string { return &s }

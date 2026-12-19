@@ -219,9 +219,12 @@ CREATE TYPE public.promotion_contract_status_enum AS ENUM (
 );
 CREATE TYPE public.promotion_target_type_enum AS ENUM (
     'for_sale',
+    'auction'
+);
+CREATE TYPE public.promotion_delivery_subject_type_enum AS ENUM (
+    'for_sale',
     'auction',
-    'external_product',
-    'external_creative'
+    'external_ad'
 );
 CREATE TYPE public.promotion_ticket_status_enum AS ENUM (
     'issued',
@@ -535,76 +538,6 @@ BEGIN
         RETURN OLD;
     END IF;
     RETURN NEW;
-END;
-$$;
-CREATE FUNCTION public.sync_auctions_location() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-DECLARE
-    _user_id uuid;
-    _province_id text;
-    _city_id text;
-    _clear boolean := false;
-BEGIN
-    IF TG_OP = 'DELETE' THEN
-        IF OLD.is_primary = true AND OLD.is_available_for_checkout = true THEN
-            _user_id := OLD.user_id;
-            _clear := true;
-        ELSE
-            RETURN OLD;
-        END IF;
-    ELSIF NEW.is_primary = true AND NEW.is_available_for_checkout = true THEN
-        _user_id := NEW.user_id;
-        _province_id := NEW.province_id;
-        _city_id := NEW.city_id;
-    ELSIF TG_OP = 'UPDATE' AND OLD.is_primary = true AND OLD.is_available_for_checkout = true
-      AND (NEW.is_primary = false OR NEW.is_available_for_checkout = false) THEN
-        _user_id := NEW.user_id;
-        _clear := true;
-    ELSE
-        RETURN NEW;
-    END IF;
-    IF _clear THEN
-        UPDATE auctions SET province_id = NULL, city_id = NULL WHERE seller_id = _user_id AND status IN ('scheduled', 'active', 'lapsed');
-    ELSE
-        UPDATE auctions SET province_id = _province_id, city_id = _city_id WHERE seller_id = _user_id AND status IN ('scheduled', 'active', 'lapsed');
-    END IF;
-    RETURN COALESCE(NEW, OLD);
-END;
-$$;
-CREATE FUNCTION public.sync_for_sales_location() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-DECLARE
-    _user_id uuid;
-    _province_id text;
-    _city_id text;
-    _clear boolean := false;
-BEGIN
-    IF TG_OP = 'DELETE' THEN
-        IF OLD.is_primary = true AND OLD.is_available_for_checkout = true THEN
-            _user_id := OLD.user_id;
-            _clear := true;
-        ELSE
-            RETURN OLD;
-        END IF;
-    ELSIF NEW.is_primary = true AND NEW.is_available_for_checkout = true THEN
-        _user_id := NEW.user_id;
-        _province_id := NEW.province_id;
-        _city_id := NEW.city_id;
-    ELSIF TG_OP = 'UPDATE' AND OLD.is_primary = true AND OLD.is_available_for_checkout = true
-      AND (NEW.is_primary = false OR NEW.is_available_for_checkout = false) THEN
-        _user_id := NEW.user_id;
-        _clear := true;
-    ELSE
-        RETURN NEW;
-    END IF;
-    IF _clear THEN
-        UPDATE for_sales SET province_id = NULL, city_id = NULL WHERE seller_id = _user_id AND status = 'active';
-    ELSE
-        UPDATE for_sales SET province_id = _province_id, city_id = _city_id WHERE seller_id = _user_id AND status = 'active';
-    END IF;
-    RETURN COALESCE(NEW, OLD);
 END;
 $$;
 CREATE FUNCTION public.user_profiles_bump_users_search_rev() RETURNS trigger
@@ -1070,50 +1003,6 @@ CREATE TABLE public.escrows (
     payment_id uuid,
     CONSTRAINT escrows_amount_check CHECK ((amount >= 0))
 );
-CREATE TABLE public.external_product_media (
-    id uuid DEFAULT gen_random_uuid() NOT NULL,
-    external_product_id uuid NOT NULL,
-    media_type text NOT NULL,
-    storage_key text NOT NULL,
-    url text NOT NULL,
-    thumbnail_url text,
-    sort_order integer DEFAULT 0 NOT NULL,
-    metadata jsonb,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    deleted_at timestamp with time zone,
-    CONSTRAINT external_product_media_media_type_check CHECK ((media_type = ANY (ARRAY['image'::text, 'video'::text])))
-);
-CREATE TABLE public.external_product_review_history (
-    id uuid DEFAULT gen_random_uuid() NOT NULL,
-    external_product_id uuid NOT NULL,
-    actor_admin_id uuid,
-    actor_user_id uuid,
-    from_status text,
-    to_status text NOT NULL,
-    reason text,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT external_product_review_history_to_status_check CHECK ((to_status = ANY (ARRAY['draft'::text, 'pending_review'::text, 'approved'::text, 'rejected'::text, 'request_changes'::text, 'hidden'::text])))
-);
-CREATE TABLE public.external_products (
-    id uuid DEFAULT gen_random_uuid() NOT NULL,
-    owner_user_id uuid NOT NULL,
-    title text NOT NULL,
-    description text,
-    external_url text NOT NULL,
-    normalized_external_url text NOT NULL,
-    review_status text DEFAULT 'draft'::text NOT NULL,
-    rejection_reason text,
-    unsafe_url_flag boolean DEFAULT false NOT NULL,
-    submitted_at timestamp with time zone,
-    approved_at timestamp with time zone,
-    rejected_at timestamp with time zone,
-    hidden_at timestamp with time zone,
-    last_reviewed_by uuid,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    deleted_at timestamp with time zone,
-    CONSTRAINT external_products_review_status_check CHECK ((review_status = ANY (ARRAY['draft'::text, 'pending_review'::text, 'approved'::text, 'rejected'::text, 'request_changes'::text, 'hidden'::text])))
-);
 CREATE TABLE public.fcm_tokens (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     user_id uuid NOT NULL,
@@ -1418,6 +1307,99 @@ CREATE TABLE public.orders (
     CONSTRAINT orders_shipping_total_check CHECK ((shipping_total >= 0)),
     CONSTRAINT orders_subtotal_check CHECK ((subtotal >= 0)),
     CONSTRAINT orders_unit_price_check CHECK ((unit_price >= 0))
+);
+CREATE TABLE public.order_checkout_intents (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    buyer_id uuid NOT NULL,
+    idempotency_key text NOT NULL,
+    request_fingerprint text NOT NULL,
+    order_id uuid NOT NULL,
+    token_id uuid NOT NULL,
+    source_type text NOT NULL,
+    source_id uuid NOT NULL,
+    payload jsonb NOT NULL,
+    status text DEFAULT 'pending'::text NOT NULL,
+    lease_owner uuid,
+    lease_until timestamp with time zone,
+    attempts integer DEFAULT 0 NOT NULL,
+    last_error text,
+    next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT order_checkout_intents_pkey PRIMARY KEY (id),
+    CONSTRAINT order_checkout_intents_order_id_key UNIQUE (order_id),
+    CONSTRAINT order_checkout_intents_buyer_key UNIQUE (buyer_id, idempotency_key),
+    CONSTRAINT order_checkout_intents_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'compensating'::text, 'completed'::text]))),
+    CONSTRAINT order_checkout_intents_attempts_check CHECK ((attempts >= 0))
+);
+CREATE INDEX idx_order_checkout_intents_due ON public.order_checkout_intents USING btree (next_attempt_at) WHERE (status = ANY (ARRAY['pending'::text, 'compensating'::text]));
+CREATE TABLE public.promotion_lifecycle_processes (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    contract_id uuid NOT NULL,
+    kind text NOT NULL,
+    idempotency_key text NOT NULL,
+    request_fingerprint text NOT NULL,
+    payload jsonb DEFAULT '{}'::jsonb NOT NULL,
+    status text DEFAULT 'pending'::text NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    last_error text,
+    next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT promotion_lifecycle_processes_pkey PRIMARY KEY (id),
+    CONSTRAINT promotion_lifecycle_processes_key UNIQUE (idempotency_key),
+    CONSTRAINT promotion_lifecycle_processes_kind_check CHECK ((kind = ANY (ARRAY['approval'::text, 'finalization'::text, 'funding_settlement'::text]))),
+    CONSTRAINT promotion_lifecycle_processes_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'completed'::text, 'compensating'::text, 'failed'::text]))),
+    CONSTRAINT promotion_lifecycle_processes_attempts_check CHECK ((attempts >= 0))
+);
+CREATE INDEX idx_promotion_lifecycle_processes_due ON public.promotion_lifecycle_processes USING btree (next_attempt_at) WHERE (status = 'pending'::text);
+CREATE INDEX idx_promotion_lifecycle_processes_contract ON public.promotion_lifecycle_processes USING btree (contract_id);
+CREATE TABLE public.promotion_contract_locks (
+    contract_id uuid NOT NULL,
+    owner_id uuid NOT NULL,
+    kind text NOT NULL,
+    lease_until timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT promotion_contract_locks_pkey PRIMARY KEY (contract_id)
+);
+CREATE TABLE public.promotion_qualification_processes (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    ticket_id uuid NOT NULL,
+    qualified_impression_id uuid NOT NULL,
+    contract_id uuid NOT NULL,
+    seller_id uuid NOT NULL,
+    charge_rupiah bigint NOT NULL,
+    idempotency_key text NOT NULL,
+    status text DEFAULT 'pending'::text NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    last_error text,
+    next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT promotion_qualification_processes_pkey PRIMARY KEY (id),
+    CONSTRAINT promotion_qualification_processes_ticket_unique UNIQUE (ticket_id),
+    CONSTRAINT promotion_qualification_processes_qi_unique UNIQUE (qualified_impression_id),
+    CONSTRAINT promotion_qualification_processes_key_unique UNIQUE (idempotency_key),
+    CONSTRAINT promotion_qualification_processes_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'completed'::text]))),
+    CONSTRAINT promotion_qualification_processes_attempts_check CHECK ((attempts >= 0)),
+    CONSTRAINT promotion_qualification_processes_charge_non_negative CHECK ((charge_rupiah >= 0))
+);
+CREATE INDEX idx_promotion_qualification_processes_due ON public.promotion_qualification_processes USING btree (next_attempt_at) WHERE (status = 'pending'::text);
+CREATE INDEX idx_promotion_qualification_processes_contract ON public.promotion_qualification_processes USING btree (contract_id);
+CREATE TABLE public.auction_checkout_bindings (
+    order_id uuid NOT NULL,
+    auction_id uuid NOT NULL,
+    buyer_id uuid NOT NULL,
+    seller_id uuid NOT NULL,
+    effective_price bigint NOT NULL,
+    settlement_type text NOT NULL,
+    previous_state jsonb NOT NULL,
+    confirmed boolean DEFAULT false NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT auction_checkout_bindings_pkey PRIMARY KEY (order_id),
+    CONSTRAINT auction_checkout_bindings_auction_id_key UNIQUE (auction_id),
+    CONSTRAINT auction_checkout_bindings_effective_price_check CHECK ((effective_price >= 0))
 );
 CREATE TABLE public.outbox (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
@@ -1788,6 +1770,7 @@ CREATE TABLE public.promotion_contract_targets (
     target_id uuid NOT NULL,
     "position" integer NOT NULL,
     added_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT promotion_contract_targets_internal_only CHECK ((target_type = ANY (ARRAY['for_sale'::public.promotion_target_type_enum, 'auction'::public.promotion_target_type_enum]))),
     CONSTRAINT promotion_contract_targets_position_range CHECK ((("position" >= 0) AND ("position" < 10)))
 );
 CREATE TABLE public.promotion_contracts (
@@ -1819,6 +1802,8 @@ CREATE TABLE public.promotion_contracts (
     rejected_by uuid,
     review_reason text,
     approval_source text,
+    placement text,
+    CONSTRAINT promotion_contracts_placement_valid CHECK (((placement IS NULL) OR (placement = ANY (ARRAY['feed_slot_1'::text, 'feed_slot_2'::text, 'marketplace_for_sale'::text, 'marketplace_auction'::text])))),
     CONSTRAINT promotion_contracts_amount_due_nonnegative CHECK ((amount_due_rupiah >= 0)),
     CONSTRAINT promotion_contracts_approval_actor CHECK ((((approval_source = 'admin'::text) AND (approved_by IS NOT NULL)) OR ((approval_source = 'legacy_implicit'::text) AND (approved_by IS NULL)) OR (approval_source IS NULL))),
     CONSTRAINT promotion_contracts_approval_source_vocab CHECK (((approval_source IS NULL) OR (approval_source = ANY (ARRAY['admin'::text, 'legacy_implicit'::text])))),
@@ -1853,20 +1838,10 @@ CREATE TABLE public.promotion_creative_media_assets (
     CONSTRAINT promotion_creative_media_assets_media_type CHECK ((media_type = ANY (ARRAY['image'::text, 'video'::text]))),
     CONSTRAINT promotion_creative_media_assets_origin CHECK ((origin = ANY (ARRAY['upload'::text, 'legacy_backfill'::text])))
 );
-CREATE TABLE public.promotion_cutover_freeze (
-    id smallint NOT NULL,
-    frozen boolean DEFAULT false NOT NULL,
-    generation bigint DEFAULT 0 NOT NULL,
-    frozen_at timestamp with time zone,
-    frozen_by uuid,
-    reason text,
-    updated_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
-    CONSTRAINT promotion_cutover_freeze_id_check CHECK ((id = 1))
-);
 CREATE TABLE public.promotion_delivery_tickets (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     contract_id uuid NOT NULL,
-    target_type public.promotion_target_type_enum NOT NULL,
+    target_type public.promotion_delivery_subject_type_enum NOT NULL,
     target_id uuid NOT NULL,
     viewer_id uuid NOT NULL,
     status public.promotion_ticket_status_enum DEFAULT 'issued'::public.promotion_ticket_status_enum NOT NULL,
@@ -1885,7 +1860,7 @@ CREATE TABLE public.promotion_qualified_impressions (
     ticket_id uuid NOT NULL,
     contract_id uuid NOT NULL,
     allocation_account_id uuid NOT NULL,
-    target_type public.promotion_target_type_enum NOT NULL,
+    target_type public.promotion_delivery_subject_type_enum NOT NULL,
     target_id uuid NOT NULL,
     sequence_n bigint NOT NULL,
     charge_rupiah bigint NOT NULL,
@@ -2536,12 +2511,6 @@ ALTER TABLE ONLY public.escrows
     ADD CONSTRAINT escrows_order_id_key UNIQUE (order_id);
 ALTER TABLE ONLY public.escrows
     ADD CONSTRAINT escrows_pkey PRIMARY KEY (id);
-ALTER TABLE ONLY public.external_product_media
-    ADD CONSTRAINT external_product_media_pkey PRIMARY KEY (id);
-ALTER TABLE ONLY public.external_product_review_history
-    ADD CONSTRAINT external_product_review_history_pkey PRIMARY KEY (id);
-ALTER TABLE ONLY public.external_products
-    ADD CONSTRAINT external_products_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY public.fcm_tokens
     ADD CONSTRAINT fcm_tokens_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY public.financial_accounts
@@ -2662,8 +2631,6 @@ ALTER TABLE ONLY public.promotion_creative_media_assets
     ADD CONSTRAINT promotion_creative_media_assets_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY public.promotion_creative_media_assets
     ADD CONSTRAINT promotion_creative_media_assets_storage_key_key UNIQUE (storage_key);
-ALTER TABLE ONLY public.promotion_cutover_freeze
-    ADD CONSTRAINT promotion_cutover_freeze_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY public.promotion_delivery_tickets
     ADD CONSTRAINT promotion_delivery_tickets_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY public.promotion_qualified_impressions
@@ -2850,14 +2817,6 @@ CREATE INDEX idx_enforcements_target ON public.enforcements USING btree (target_
 CREATE INDEX idx_escrows_order_id ON public.escrows USING btree (order_id);
 CREATE INDEX idx_escrows_payment_id ON public.escrows USING btree (payment_id);
 CREATE INDEX idx_escrows_status ON public.escrows USING btree (status) WHERE (status = 'holding'::public.escrow_status_enum);
-CREATE INDEX idx_external_product_media_deleted_at ON public.external_product_media USING btree (deleted_at) WHERE (deleted_at IS NULL);
-CREATE INDEX idx_external_product_media_external_product_id ON public.external_product_media USING btree (external_product_id);
-CREATE INDEX idx_external_product_media_storage_key ON public.external_product_media USING btree (storage_key);
-CREATE INDEX idx_external_product_review_history_product_created_at ON public.external_product_review_history USING btree (external_product_id, created_at DESC);
-CREATE INDEX idx_external_products_deleted_at ON public.external_products USING btree (deleted_at) WHERE (deleted_at IS NULL);
-CREATE INDEX idx_external_products_normalized_external_url ON public.external_products USING btree (normalized_external_url);
-CREATE INDEX idx_external_products_owner_user_id ON public.external_products USING btree (owner_user_id);
-CREATE INDEX idx_external_products_review_status ON public.external_products USING btree (review_status);
 CREATE UNIQUE INDEX idx_fcm_tokens_token ON public.fcm_tokens USING btree (token);
 CREATE INDEX idx_fcm_tokens_user_active ON public.fcm_tokens USING btree (user_id, last_used_at DESC) WHERE (is_active = true);
 CREATE UNIQUE INDEX idx_fcm_tokens_user_device ON public.fcm_tokens USING btree (user_id, device_id);
@@ -3099,12 +3058,9 @@ CREATE UNIQUE INDEX ux_promotion_contract_creative_media_asset ON public.promoti
 CREATE UNIQUE INDEX ux_promotion_contract_creative_media_sort ON public.promotion_contract_creative_media USING btree (creative_id, sort_order);
 CREATE UNIQUE INDEX ux_promotion_contract_review_history_one_decision ON public.promotion_contract_review_history USING btree (contract_id) WHERE (action = ANY (ARRAY['approve'::text, 'reject'::text]));
 CREATE UNIQUE INDEX ux_promotion_contract_review_history_one_submit ON public.promotion_contract_review_history USING btree (contract_id) WHERE (action = 'submit'::text);
-CREATE UNIQUE INDEX ux_promotion_contract_targets_single_external_creative ON public.promotion_contract_targets USING btree (contract_id) WHERE (target_type = 'external_creative'::public.promotion_target_type_enum);
 CREATE UNIQUE INDEX ux_promotion_contracts_one_nonfinalized_external_per_seller ON public.promotion_contracts USING btree (seller_id) WHERE ((kind = 'external'::public.promotion_contract_kind_enum) AND (status = ANY (ARRAY['pending_review'::public.promotion_contract_status_enum, 'prepared'::public.promotion_contract_status_enum, 'active'::public.promotion_contract_status_enum, 'paused'::public.promotion_contract_status_enum, 'finalizing'::public.promotion_contract_status_enum])));
 CREATE UNIQUE INDEX ux_promotion_contracts_one_nonfinalized_internal_per_seller ON public.promotion_contracts USING btree (seller_id) WHERE ((kind = 'internal'::public.promotion_contract_kind_enum) AND (status = ANY (ARRAY['pending_review'::public.promotion_contract_status_enum, 'prepared'::public.promotion_contract_status_enum, 'active'::public.promotion_contract_status_enum, 'paused'::public.promotion_contract_status_enum, 'finalizing'::public.promotion_contract_status_enum])));
 CREATE UNIQUE INDEX ux_resolution_cases_active_order ON public.resolution_cases USING btree (order_id) WHERE (closed_at IS NULL);
-CREATE TRIGGER addresses_sync_auctions_location AFTER INSERT OR DELETE OR UPDATE ON public.addresses FOR EACH ROW EXECUTE FUNCTION public.sync_auctions_location();
-CREATE TRIGGER addresses_sync_for_sales_location AFTER INSERT OR DELETE OR UPDATE ON public.addresses FOR EACH ROW EXECUTE FUNCTION public.sync_for_sales_location();
 CREATE TRIGGER auctions_search_rev_bump BEFORE UPDATE ON public.auctions FOR EACH ROW EXECUTE FUNCTION public.auctions_bump_search_rev();
 CREATE TRIGGER for_sales_search_rev_bump BEFORE UPDATE ON public.for_sales FOR EACH ROW EXECUTE FUNCTION public.for_sales_bump_search_rev();
 CREATE TRIGGER products_auctions_search_rev_bump AFTER INSERT OR DELETE OR UPDATE ON public.products FOR EACH ROW EXECUTE FUNCTION public.products_bump_auctions_search_rev();
@@ -3140,8 +3096,6 @@ ALTER TABLE ONLY public.auction_bids
     ADD CONSTRAINT auction_bids_bidder_id_fkey FOREIGN KEY (bidder_id) REFERENCES public.users(id) ON DELETE CASCADE;
 ALTER TABLE ONLY public.auctions
     ADD CONSTRAINT auctions_current_winner_id_fkey FOREIGN KEY (current_winner_id) REFERENCES public.users(id) ON DELETE SET NULL;
-ALTER TABLE ONLY public.auctions
-    ADD CONSTRAINT auctions_order_id_fkey FOREIGN KEY (order_id) REFERENCES public.orders(id) ON DELETE SET NULL;
 ALTER TABLE ONLY public.auctions
     ADD CONSTRAINT auctions_seller_id_fkey FOREIGN KEY (seller_id) REFERENCES public.users(id) ON DELETE CASCADE;
 ALTER TABLE ONLY public.auth_refresh_sessions
@@ -3231,8 +3185,6 @@ ALTER TABLE ONLY public.decisions
 ALTER TABLE ONLY public.discount_usages
     ADD CONSTRAINT discount_usages_discount_id_fkey FOREIGN KEY (discount_id) REFERENCES public.discounts(id) ON DELETE CASCADE;
 ALTER TABLE ONLY public.discount_usages
-    ADD CONSTRAINT discount_usages_order_id_fkey FOREIGN KEY (order_id) REFERENCES public.orders(id) ON DELETE CASCADE;
-ALTER TABLE ONLY public.discount_usages
     ADD CONSTRAINT discount_usages_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 ALTER TABLE ONLY public.discounts
     ADD CONSTRAINT discounts_seller_id_fkey FOREIGN KEY (seller_id) REFERENCES public.users(id) ON DELETE CASCADE;
@@ -3240,18 +3192,6 @@ ALTER TABLE ONLY public.enforcements
     ADD CONSTRAINT enforcements_decision_id_fkey FOREIGN KEY (decision_id) REFERENCES public.decisions(id) ON DELETE CASCADE;
 ALTER TABLE ONLY public.escrows
     ADD CONSTRAINT escrows_order_id_fkey FOREIGN KEY (order_id) REFERENCES public.orders(id) ON DELETE CASCADE;
-ALTER TABLE ONLY public.external_product_media
-    ADD CONSTRAINT external_product_media_external_product_id_fkey FOREIGN KEY (external_product_id) REFERENCES public.external_products(id) ON DELETE CASCADE;
-ALTER TABLE ONLY public.external_product_review_history
-    ADD CONSTRAINT external_product_review_history_actor_admin_id_fkey FOREIGN KEY (actor_admin_id) REFERENCES public.users(id) ON DELETE SET NULL;
-ALTER TABLE ONLY public.external_product_review_history
-    ADD CONSTRAINT external_product_review_history_actor_user_id_fkey FOREIGN KEY (actor_user_id) REFERENCES public.users(id) ON DELETE SET NULL;
-ALTER TABLE ONLY public.external_product_review_history
-    ADD CONSTRAINT external_product_review_history_external_product_id_fkey FOREIGN KEY (external_product_id) REFERENCES public.external_products(id) ON DELETE CASCADE;
-ALTER TABLE ONLY public.external_products
-    ADD CONSTRAINT external_products_last_reviewed_by_fkey FOREIGN KEY (last_reviewed_by) REFERENCES public.users(id) ON DELETE SET NULL;
-ALTER TABLE ONLY public.external_products
-    ADD CONSTRAINT external_products_owner_user_id_fkey FOREIGN KEY (owner_user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 ALTER TABLE ONLY public.fcm_tokens
     ADD CONSTRAINT fcm_tokens_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 ALTER TABLE ONLY public.auctions
@@ -3384,8 +3324,6 @@ ALTER TABLE ONLY public.promotion_contract_review_history
     ADD CONSTRAINT promotion_contract_review_history_contract_id_fkey FOREIGN KEY (contract_id) REFERENCES public.promotion_contracts(id) ON DELETE CASCADE;
 ALTER TABLE ONLY public.promotion_contract_targets
     ADD CONSTRAINT promotion_contract_targets_contract_id_fkey FOREIGN KEY (contract_id) REFERENCES public.promotion_contracts(id) ON DELETE CASCADE;
-ALTER TABLE ONLY public.promotion_contracts
-    ADD CONSTRAINT promotion_contracts_allocation_account_id_fkey FOREIGN KEY (allocation_account_id) REFERENCES public.financial_accounts(id);
 ALTER TABLE ONLY public.promotion_contracts
     ADD CONSTRAINT promotion_contracts_approved_by_fkey FOREIGN KEY (approved_by) REFERENCES public.users(id);
 ALTER TABLE ONLY public.promotion_contracts
@@ -3522,7 +3460,6 @@ INSERT INTO public.platform_configs (key, value_numeric, value_text, updated_by,
 INSERT INTO public.platform_configs (key, value_numeric, value_text, updated_by, updated_at) VALUES ('promotion_min_daily_budget', 10000, NULL, NULL, 1797370364);
 INSERT INTO public.platform_configs (key, value_numeric, value_text, updated_by, updated_at) VALUES ('promotion_delivery_enabled', NULL, 'disabled', NULL, 1797370364);
 INSERT INTO public.platform_configs (key, value_numeric, value_text, updated_by, updated_at) VALUES ('seller_withdrawal_fee_rupiah', 5000, NULL, NULL, 1797370370);
-INSERT INTO public.promotion_cutover_freeze (id, frozen, generation, frozen_at, frozen_by, reason, updated_at) VALUES (1, false, 0, NULL, NULL, 'canonical baseline seed', clock_timestamp());
 INSERT INTO public.seller_subscription_configs (id, yearly_fee_rupiah, duration_days, renewal_reminder_days, enabled, created_at) VALUES ('a27309fc-586a-4890-a60a-d867db9a03a9', 70000, 365, 7, true, '2026-12-15 21:31:31.260121+00');
 INSERT INTO public.support_greeting_templates (id, tone, locale, body, sort_order, is_active, created_at, updated_at) VALUES ('c450c24a-f6ae-4a5a-8922-7357e34e3d44', 'friendly', 'id', 'Hai, saya Budi dari HiShumi. Ada yang bisa saya bantu? 😊', 1, true, '2026-12-15 21:33:09.383556+00', '2026-12-15 21:33:09.383556+00');
 INSERT INTO public.support_greeting_templates (id, tone, locale, body, sort_order, is_active, created_at, updated_at) VALUES ('f4f0e465-b44d-478a-88bf-6457811b56d9', 'friendly', 'id', 'Halo! Erna di sini dari HiShumi, siap membantu Anda!', 2, true, '2026-12-15 21:33:09.383556+00', '2026-12-15 21:33:09.383556+00');

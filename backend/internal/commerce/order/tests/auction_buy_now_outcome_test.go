@@ -282,6 +282,7 @@ func TestAuctionBuyNow_ExpireReturnsToMarket(t *testing.T) {
 		return completionService.Expire(ctx, tx, orderID)
 	})
 	require.NoError(t, err, "expiring an unpaid buy-now order must not fail")
+	dispatchOrderLifecycleOutbox(t, ctx, testDB, orderID, "order.expired")
 
 	err = testDB.WithTx(ctx, func(tx db.Tx) error {
 		auction, err := auctionRepo.GetByID(ctx, tx, auctionID)

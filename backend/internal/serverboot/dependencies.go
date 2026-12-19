@@ -49,6 +49,7 @@ import (
 	negotiationInfraRepo "github.com/hishumi/backend/internal/commerce/negotiation/infrastructure/repository"
 	negotiationWorker "github.com/hishumi/backend/internal/commerce/negotiation/worker"
 	orderApp "github.com/hishumi/backend/internal/commerce/order/application"
+	checkoutApp "github.com/hishumi/backend/internal/commerce/order/checkout"
 	orderHTTP "github.com/hishumi/backend/internal/commerce/order/delivery/http"
 	orderRepo "github.com/hishumi/backend/internal/commerce/order/infrastructure/repository"
 	ratingApp "github.com/hishumi/backend/internal/commerce/order/rating/application"
@@ -120,7 +121,6 @@ import (
 	discountHTTP "github.com/hishumi/backend/internal/pricing/discount/delivery/http"
 	pricingtokenapp "github.com/hishumi/backend/internal/pricing/token/application"
 	pricingtokenHTTP "github.com/hishumi/backend/internal/pricing/token/delivery/http"
-	pricingtokenRepo "github.com/hishumi/backend/internal/pricing/token/infrastructure/repository"
 	"github.com/hishumi/backend/internal/projection"
 	"github.com/hishumi/backend/internal/realtime"
 	feedApp "github.com/hishumi/backend/internal/social/feed/application"
@@ -160,7 +160,6 @@ import (
 	contractApp "github.com/hishumi/backend/internal/pricing/promotion/contract/application"
 	contractHTTP "github.com/hishumi/backend/internal/pricing/promotion/contract/delivery/http"
 	contractRepoImpl "github.com/hishumi/backend/internal/pricing/promotion/contract/infrastructure/repository"
-	promotionCutover "github.com/hishumi/backend/internal/pricing/promotion/cutover"
 	deliveryApp "github.com/hishumi/backend/internal/pricing/promotion/delivery/application"
 	promotionHTTP "github.com/hishumi/backend/internal/pricing/promotion/delivery/http"
 	deliveryRepoImpl "github.com/hishumi/backend/internal/pricing/promotion/delivery/infrastructure/repository"
@@ -301,6 +300,10 @@ type Dependencies struct {
 	// Production HTTP handlers do NOT use this field; they hold their own
 	// references constructed during InitServices.
 	OrderService *orderApp.OrderService
+
+	// CheckoutOrchestrator is the durable AP-04 checkout process manager used
+	// by tests/tooling to drive pending intent recovery without HTTP.
+	CheckoutOrchestrator *checkoutApp.Orchestrator
 
 	// ProjectionWorkerFull is the concrete projection worker, exposed for dev
 	// tooling (e.g., corpus_driver scenario-projection) that needs RebuildAll /
@@ -794,6 +797,7 @@ func InitServices(
 		outboxRepository,
 	)
 	resolutionService.SetLogger(log.Logger)
+	resolutionService.SetAuditPort(adminAuditLogger)
 	refundService.SetResolutionSettler(resolutionService)
 	orderService.SetResolutionCaseGuard(resolutionService)
 	resolutionHandler := resolutionHTTP.NewHandler(resolutionService)
@@ -802,6 +806,8 @@ func InitServices(
 	// ===== PRICING TOKEN MODULE =====
 	// Initialize pricing token service (needed by order handler)
 	pricingTokenService := pricingtokenapp.NewPricingTokenService(configService)
+	pricingTokenService.SetTransactor(db.Pgx())
+	pricingTokenService.SetOutboxRepository(outboxRepository)
 	pricingTokenHandler := pricingtokenHTTP.NewPricingTokenHandler(
 		configService,
 		db.Pgx(),
@@ -818,9 +824,8 @@ func InitServices(
 		db.Pgx(),
 		log.Logger,
 	)
-	// CANONICAL PRE-ORDER PAYMENT METHOD BINDING (Phase 2): resolve the buyer's
-	// selected method at order creation and bind the agreed fee onto the order.
-	orderHandler.SetPaymentMethodRepo(paymentMethodRepository)
+	// Payment method selection is resolved in the checkout orchestrator
+	// against the canonical payment_methods authority (AP-04 local tx).
 	orderHandler.SetResolutionService(resolutionService)
 
 	// Create admin order handler - read-only admin order management
@@ -850,6 +855,18 @@ func InitServices(
 		log.Logger,
 	)
 	auctionService.SetProductRepo(productRepoImpl.NewProductRepository())
+	auctionService.SetTransactor(db.Pgx())
+	// AP-04 checkout process manager: Order/PricingToken/Discount/Auction each
+	// commit through their own local transaction.
+	checkoutOrchestrator := checkoutApp.NewOrchestrator(
+		db.Pgx(),
+		orderService,
+		pricingTokenService,
+		auctionService,
+		paymentMethodRepository,
+		log.Logger,
+	)
+	orderHandler.SetCheckoutOrchestrator(checkoutOrchestrator)
 	// CANONICAL PRODUCT VIEW authority (shared by For Sale and Auction detail).
 	productViewRepo := productViewRepoImpl.NewProductViewRepository()
 	auctionHandler := auctionHTTP.NewAuctionHandler(auctionService, productRepoImpl.NewProductRepository(), pricingTokenService, db.Pgx(), log.Logger, productViewRepo)
@@ -1356,6 +1373,7 @@ func InitServices(
 		outboxWorker.Start()
 		log.Info("OutboxWorker ENABLED - Safe activation mode")
 	})
+	outboxWorker.SetupIdentityAddressChangedHandler(db.Pgx(), forSaleService, auctionService)
 
 	// =============================================================================
 	// OUTBOX WORKER ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â SAFE ACTIVATION PLAN
@@ -1446,6 +1464,10 @@ func InitServices(
 	// notification effect to re-run, and a later notification failure only
 	// re-sends an idempotent invalidation frame.
 	outboxWorker.SetupRealtimeHandler(realtimeDispatcher)
+	// AP-04: order lifecycle -> Auction settlement/release runs in the Auction
+	// domain's local transaction via the existing order.* outbox events. Wired
+	// after notification/realtime handlers so it composes as a fanout consumer.
+	outboxWorker.SetupOrderAuctionLifecycleHandler(auctionService)
 
 	// ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬
 	// Z6 PUSH RELIABILITY WORKERS
@@ -1620,7 +1642,7 @@ func InitServices(
 	// PROMOTION DOMAIN - RUNTIME HARDENING PACK V1
 	// =============================================================================
 	//
-	// The Promotion domain manages paid promotion of forSales, auctions, and external products.
+	// The Promotion domain manages paid promotion of forSales, auctions, and external advertisements.
 	//
 	// RUNTIME COMPONENTS:
 	// 1. Event-driven auto-stop: for_sale.sold, for_sale.withdrawn, auction.ended, auction.cancelled
@@ -1678,6 +1700,7 @@ func InitServices(
 		operabilityChecker, // canonical target/seller authority (same OperabilityCheckerImpl as queue + selection)
 	)
 	canonicalDeliveryService.SetGeographyRepository(contractRepoImpl.NewContractGeographyRepository())
+	canonicalDeliveryService.SetOutbox(outboxRepository)
 
 	// 4. Client-explicit impression/click acknowledgement surface.
 	promotionMeasurementHandler := promotionHTTP.NewMeasurementHandler(
@@ -2354,10 +2377,10 @@ func InitServices(
 	addressService := addressApp.NewAddressService()
 	addressService.SetLogger(log.Logger)
 	addressService.SetGeographyValidator(geographyValidator)
-	// GEO deferred healing: the address transaction heals parked For Sale
-	// listings once the primary origin is valid again (same-tx, advisory
-	// → rows order).
-	addressService.SetForSaleRepository(forSaleRepo.NewForSaleRepository())
+	// Identity publishes the address-change event through the transactional
+	// outbox; Commerce consumes it in its own local transaction (no direct
+	// cross-domain write, import, or DB trigger).
+	addressService.SetOutbox(outboxRepository)
 	addressHandler := addressHTTP.NewAddressHandler(addressService, roleChecker, db.Pgx(), log.Logger)
 
 	// Shipping coverage writes select canonical geographic entities only.
@@ -2504,24 +2527,22 @@ func InitServices(
 	// media_staging live-markers for creation-lifecycle orphan safety.
 	mediaUploadHandler.SetDB(db.Pgx())
 
-	// External Product creative validation: inspect the actual S3 object before
+	// External Advertisement creative validation: inspect the actual S3 object before
 	// attachment, and make an attached creative key immutable so the validated
 	// bytes cannot be replaced under the same reference.
 	if err := awsPresignCfg.Validate(); err == nil {
-		promotionService.SetMediaValidator(promotionApp.NewExternalProductMediaValidator(
-			promotionApp.NewS3ExternalProductMediaObjectStore(awsPresignCfg),
+		promotionService.SetMediaValidator(promotionApp.NewCreativeMediaFileValidator(
+			promotionApp.NewS3CreativeMediaObjectStore(awsPresignCfg),
 		))
 	} else {
-		log.Logger.Warn("External Product media validation disabled: S3 media storage is not configured")
+		log.Logger.Warn("External Advertisement media validation disabled: S3 media storage is not configured")
 	}
-	mediaUploadHandler.SetAttachedExternalProductMediaKeyChecker(
+	mediaUploadHandler.SetAttachedCreativeMediaKeyChecker(
 		func(ctx context.Context, storageKey string) (bool, error) {
 			var attached bool
 			err := db.Pgx().Pool().QueryRow(ctx, `
 				SELECT EXISTS(
 					SELECT 1 FROM promotion_creative_media_assets WHERE storage_key = $1
-					UNION ALL
-					SELECT 1 FROM external_product_media WHERE storage_key = $1
 				)
 			`, storageKey).Scan(&attached)
 			return attached, err
@@ -2587,7 +2608,7 @@ func InitServices(
 	// Reclaims S3 objects under images/content, videos/content,
 	// images/commerce, videos/commerce that are older than the safety TTL
 	// and referenced by NO valid entity (post_media / comment_media /
-	// products.media_urls / external_product_media). This is the orphan
+	// products.media_urls / promotion_creative_media_assets). This is the orphan
 	// cleanup authority that replaces the Owner-locked (rejected) client
 	// /media/delete-url endpoint: cleanup is server-side only, and media
 	// still cited by a valid entity is NEVER deleted.
@@ -2962,7 +2983,7 @@ func InitServices(
 		_ = ratingInvalidationWorker
 	}
 
-	// Promotion handler ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â canonical external-product surface only (legacy package/ownership/instance purged, canonical is promotion_contracts)
+	// Promotion handler ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â canonical external-advertisement surface only (legacy package/ownership/instance purged, canonical is promotion_contracts)
 
 	// =============================================================================
 	// CANONICAL PROMOTION CONTRACT RUNTIME COMPOSITION (PHASE 4A)
@@ -2987,15 +3008,15 @@ func InitServices(
 	canonicalContractService.SetCreativeMediaValidator(func(
 		ctx context.Context, userID uuid.UUID, storageKey, mediaType string,
 	) (*contractApp.ValidatedCreativeMedia, error) {
-		validated, err := promotionService.ValidateExternalProductMedia(
-			ctx, userID, storageKey, promotionEntity.ExternalProductMediaType(mediaType),
+		validated, err := promotionService.ValidateCreativeMedia(
+			ctx, userID, storageKey, promotionEntity.CreativeMediaType(mediaType),
 		)
 		if err != nil {
-			var invalid *promotionApp.ExternalProductMediaValidationError
+			var invalid *promotionApp.CreativeMediaValidationError
 			if errors.As(err, &invalid) {
 				return nil, fmt.Errorf("%w: %s", contractApp.ErrPromotionCreativeInvalid, invalid.Message)
 			}
-			var processing *promotionApp.ExternalProductMediaProcessingError
+			var processing *promotionApp.CreativeMediaProcessingError
 			if errors.As(err, &processing) {
 				return nil, fmt.Errorf("%w: %s", contractApp.ErrPromotionMediaValidationUnavailable, processing.Message)
 			}
@@ -3010,6 +3031,8 @@ func InitServices(
 	})
 	// Single funding/activation authority used by webhook and discovery.
 	billingService.SetPromotionContractFundingFinalizer(canonicalContractService)
+	billingService.SetPromotionFundingOrchestrator(canonicalContractService)
+	paymentWebhookService.SetBillingService(billingService)
 	// Queue operability wiring: canonical For Sale / Auction authority delegation.
 	{
 		opChecker := promotionApp.NewOperabilityCheckerImpl(db.Pgx())
@@ -3037,9 +3060,6 @@ func InitServices(
 	// The worker owns NO finalization logic and NO ledger writes ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â concurrency
 	// safety and exact-once release live in the canonical boundary.
 	promotionFinalizationWorker := worker.NewPromotionFinalizationWorker(canonicalContractService, log.Logger)
-	promotionFinalizationWorker.SetFrozenCheck(func(ctx context.Context) (bool, error) {
-		return promotionCutover.IsFrozen(ctx, db.Pgx())
-	})
 	if workerEnabled("PROMOTION_FINALIZATION_WORKER", true, log.Logger) {
 		addWorkerLifecycle(&workerLifecycle, promotionFinalizationWorker, 40, func() {
 			promotionFinalizationWorker.Start()
@@ -3215,11 +3235,6 @@ func InitServices(
 		searchPromotionInjector,
 	)
 
-	// Canonical commerce violation/restriction repository for auction
-	// settlement-failure rollback (order expiry/cancel auto-reschedules the
-	// auction + records buyer_bnr violation).
-	orderService.SetCommerceViolationRepo(commercegovRepository)
-
 	// GEO-2.2A: wire the canonical address repository into order completion
 	// so stock restoration stamps the latest primary origin onto reactivated
 	// for_sale rows (best-effort; order completion never fails on origin).
@@ -3236,9 +3251,6 @@ func InitServices(
 	// order mutation transaction. The winning-bid resolver proves the bid-win
 	// exception from authoritative bid rows.
 	orderService.SetBlockGuard(blockChecker)
-	orderService.SetWinningBidLookup(auctionRepo.NewAuctionBidRepository())
-	orderService.SetAuctionObligationRepository(auctionRepo.NewAuctionRepository())
-	orderService.SetPricingTokenLookup(pricingtokenRepo.NewPricingTokenRepository())
 
 	// PROFILE CONTACT AUTHORITY: Wire user_profiles.username + users.phone_number
 	// into order creation so sender/recipient snapshots resolve from profiles,
@@ -3579,9 +3591,52 @@ func InitServices(
 		})
 	}
 
+	// AP-04: durable checkout process recovery (retry pending/compensating
+	// Order/PricingToken/Discount/Auction checkout intents).
+	checkoutRecoveryWorker := worker.NewOrderCheckoutRecoveryWorker(
+		checkoutOrchestrator.ProcessDueOnce,
+		5*time.Second,
+		log.Logger,
+	)
+	if workerEnabled("ORDER_CHECKOUT_RECOVERY_WORKER", true, log.Logger) {
+		addWorkerLifecycle(&workerLifecycle, checkoutRecoveryWorker, 42, func() {
+			checkoutRecoveryWorker.Start()
+			log.Info("Order checkout recovery worker started")
+		})
+	}
+
 	// =============================================================================
 	// WALLET-FINANCE RECONCILIATION ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â FINAL SAFETY LAYER
 	// =============================================================================
+	promotionFundingRecoveryWorker := worker.NewPromotionFundingRecoveryWorker(
+		canonicalContractService.ProcessDuePromotionProcesses,
+		5*time.Second,
+		log.Logger,
+	)
+	if workerEnabled("PROMOTION_FUNDING_RECOVERY_WORKER", true, log.Logger) {
+		addWorkerLifecycle(&workerLifecycle, promotionFundingRecoveryWorker, 43, func() {
+			promotionFundingRecoveryWorker.Start()
+			log.Info("PromotionFundingRecoveryWorker started")
+		})
+	} else {
+		_ = promotionFundingRecoveryWorker
+	}
+
+	// AP-04: durable QVI qualification -> Finance charge recovery.
+	promotionQualificationRecoveryWorker := worker.NewPromotionQualificationRecoveryWorker(
+		canonicalDeliveryService.ProcessDueQualificationProcesses,
+		5*time.Second,
+		log.Logger,
+	)
+	if workerEnabled("PROMOTION_QUALIFICATION_RECOVERY_WORKER", true, log.Logger) {
+		addWorkerLifecycle(&workerLifecycle, promotionQualificationRecoveryWorker, 44, func() {
+			promotionQualificationRecoveryWorker.Start()
+			log.Info("PromotionQualificationRecoveryWorker started")
+		})
+	} else {
+		_ = promotionQualificationRecoveryWorker
+	}
+
 	// CANONICAL BILLING PAYMENT-INTENT INITIATION: owns the two-shape claim and
 	// creation transaction; promotion funding eligibility is delegated to the
 	// promotion contract application authority.
@@ -3638,6 +3693,7 @@ func InitServices(
 		AddressHandler:           addressHandler,
 		GeographyHandler:         geographyHandler,
 		OrderHandler:             orderHandler,
+		CheckoutOrchestrator:     checkoutOrchestrator,
 		ResolutionHandler:        resolutionHandler,
 		AdminResolutionHandler:   adminResolutionHandler,
 		AuctionHandler:           auctionHandler,

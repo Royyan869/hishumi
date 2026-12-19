@@ -84,7 +84,7 @@ class _ExternalProductSearchApiService implements SearchApiService {
           type: 'promoted_external',
           contractId: 'pi-external',
           // Canonical wire vocabulary for External campaigns.
-          targetType: 'external_creative',
+          targetType: 'external_ad',
           injectAt: 0,
           title: 'Promoted external product',
           imageUrl: 'https://example.com/external.jpg',

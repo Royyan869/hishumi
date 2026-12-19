@@ -31,5 +31,5 @@ export * from './sla'
 // User verification types
 export * from './user-verification'
 
-// External product review types
+// Campaign review types
 export * from './promotion-review'

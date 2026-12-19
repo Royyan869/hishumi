@@ -21,7 +21,7 @@ func TestPlacementForSale_AcceptsForSaleAndExternalOnly(t *testing.T) {
 	p := PlacementForSale
 
 	require.True(t, p.accepts(string(promoentity.TargetTypeForSale)))
-	require.True(t, p.accepts(string(promoentity.TargetTypeExternalCreative)),
+	require.True(t, p.accepts(string(promoentity.TargetTypeExternalAd)),
 		"an external creative is a generic business ad and is eligible in both tabs")
 
 	require.False(t, p.accepts(string(promoentity.TargetTypeAuction)),
@@ -34,7 +34,7 @@ func TestPlacementAuction_AcceptsAuctionAndExternalOnly(t *testing.T) {
 	p := PlacementAuction
 
 	require.True(t, p.accepts(string(promoentity.TargetTypeAuction)))
-	require.True(t, p.accepts(string(promoentity.TargetTypeExternalCreative)))
+	require.True(t, p.accepts(string(promoentity.TargetTypeExternalAd)))
 
 	require.False(t, p.accepts(string(promoentity.TargetTypeForSale)),
 		"CRITICAL: a For Sale listing must never appear on the Auction tab")
@@ -54,11 +54,11 @@ func TestPlacements_CommerceListingsAreMutuallyExclusive(t *testing.T) {
 	for _, tt := range []promoentity.TargetType{
 		promoentity.TargetTypeForSale,
 		promoentity.TargetTypeAuction,
-		promoentity.TargetTypeExternalCreative,
+		promoentity.TargetTypeExternalAd,
 	} {
 		onForSale := PlacementForSale.accepts(string(tt))
 		onAuction := PlacementAuction.accepts(string(tt))
-		if tt == promoentity.TargetTypeExternalCreative {
+		if tt == promoentity.TargetTypeExternalAd {
 			require.True(t, onForSale && onAuction, "external creative must be eligible on both tabs")
 			continue
 		}

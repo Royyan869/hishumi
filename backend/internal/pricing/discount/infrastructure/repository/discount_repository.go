@@ -413,6 +413,30 @@ func (r *DiscountRepositoryImpl) IncrementUsageCount(ctx context.Context, tx db.
 	return nil
 }
 
+// ReleaseUsage removes the usage row for (discountID, userID, orderID) and
+// decrements the discount counter exactly once. Idempotent on retry.
+func (r *DiscountRepositoryImpl) ReleaseUsage(ctx context.Context, tx db.Tx, discountID, userID, orderID uuid.UUID) (bool, error) {
+	tag, err := tx.Exec(ctx, `
+		DELETE FROM discount_usages
+		WHERE discount_id = $1 AND user_id = $2 AND order_id = $3
+	`, discountID, userID, orderID)
+	if err != nil {
+		return false, fmt.Errorf("failed to delete discount usage: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE discounts
+		SET current_usage_count = GREATEST(current_usage_count - 1, 0),
+		    updated_at = NOW()
+		WHERE id = $1
+	`, discountID); err != nil {
+		return false, fmt.Errorf("failed to decrement discount usage count: %w", err)
+	}
+	return true, nil
+}
+
 // GetUsageByUserAndOrder retrieves usage record for a specific user and order.
 func (r *DiscountRepositoryImpl) GetUsageByUserAndOrder(ctx context.Context, tx db.Tx, userID, orderID uuid.UUID) (*entity.DiscountUsage, error) {
 	query := `

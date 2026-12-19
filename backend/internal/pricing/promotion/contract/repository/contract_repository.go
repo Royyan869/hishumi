@@ -43,6 +43,10 @@ type Repository interface {
 	// It only succeeds from pending_review.
 	Approve(ctx context.Context, tx db.Tx, contract *entity.Contract) error
 
+	// SetAllocationAccountID binds the Finance-owned allocation account id
+	// after the Finance local command creates it. Idempotent while unset.
+	SetAllocationAccountID(ctx context.Context, tx db.Tx, id, allocationAccountID uuid.UUID) error
+
 	// Reject persists the terminal Admin rejection. It only succeeds from
 	// pending_review.
 	Reject(ctx context.Context, tx db.Tx, contract *entity.Contract) error

@@ -107,6 +107,7 @@ type AuctionService struct {
 	bidderKYCGuard           BidderKYCGuard                  // Canonical global KYC authority for bid placement
 	orderRepo                orderrepository.OrderRepository // Canonical lifetime accumulation authority (Buy + Bid)
 	blockGuard               commerceshared.TxBlockAuthority // BLOCK: bilateral relationship authority for new bids (fail-closed when unwired)
+	transactor               db.Transactor                   // Local transaction boundary for Auction-owned checkout commands
 	log                      *zap.Logger
 }
 
@@ -147,6 +148,18 @@ func NewAuctionService(
 		orderRepo:            orderRepoImpl.NewOrderRepository(),
 		log:                  log,
 	}
+}
+
+// ApplySellerOriginChanged consumes the Identity address-changed event inside
+// the Commerce projection transaction by projecting the new primary origin
+// onto the seller's scheduled/active/lapsed auctions.
+func (s *AuctionService) ApplySellerOriginChanged(
+	ctx context.Context,
+	tx db.Tx,
+	sellerID uuid.UUID,
+	provinceID, cityID string,
+) error {
+	return s.auctionRepo.SyncSellerOrigin(ctx, tx, sellerID, provinceID, cityID)
 }
 
 // SetProductRepo attaches the product creator for inline product creation

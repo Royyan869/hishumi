@@ -110,7 +110,7 @@ func TestPauseReason_AutomaticTargetIneligiblePausesAndDoesNotAutoResume(t *test
 	require.NotNil(t, creative)
 
 	op := newPauseReasonOperability()
-	op.setIneligible(creative.ID, "external_creative_invalid")
+	op.setIneligible(creative.ID, "external_ad_invalid")
 	h.svc.SetTargetOperability(op)
 
 	finalized, err := h.svc.FinalizeContractsWithoutOperableTargets(ctx, 100)
@@ -211,7 +211,7 @@ func TestPauseReason_ManualVsAutomaticRaceKeepsWinningReason(t *testing.T) {
 	require.NotNil(t, creative)
 
 	op := newPauseReasonOperability()
-	op.setIneligible(creative.ID, "external_creative_invalid")
+	op.setIneligible(creative.ID, "external_ad_invalid")
 	h.svc.SetTargetOperability(op)
 
 	var wg sync.WaitGroup

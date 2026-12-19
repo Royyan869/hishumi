@@ -23,22 +23,20 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/hishumi/backend/internal/audit"
 	"github.com/hishumi/backend/internal/finance"
 	financeapp "github.com/hishumi/backend/internal/finance/application"
 	billingapp "github.com/hishumi/backend/internal/finance/billing/application"
 	billingentity "github.com/hishumi/backend/internal/finance/billing/entity"
-	ledgerRepoImpl "github.com/hishumi/backend/internal/finance/infrastructure/repository"
 	"github.com/hishumi/backend/internal/identity/auth"
 	configapp "github.com/hishumi/backend/internal/platform/config/application"
 	idemrepo "github.com/hishumi/backend/internal/platform/idempotency/repository"
 	"github.com/hishumi/backend/internal/pricing/promotion/contract/entity"
 	contractRepoImpl "github.com/hishumi/backend/internal/pricing/promotion/contract/infrastructure/repository"
 	contractRepo "github.com/hishumi/backend/internal/pricing/promotion/contract/repository"
-	"github.com/hishumi/backend/internal/pricing/promotion/cutover"
 	deliveryRepo "github.com/hishumi/backend/internal/pricing/promotion/delivery/repository"
 	promoentity "github.com/hishumi/backend/internal/pricing/promotion/entity"
 	"github.com/hishumi/backend/pkg/db"
-	"github.com/hishumi/backend/pkg/money"
 	"github.com/jackc/pgx/v5/pgconn"
 	"go.uber.org/zap"
 )
@@ -139,11 +137,13 @@ type CreatePromotionInput struct {
 	// Nationwide is the explicit `Seluruh Indonesia` selection. When true,
 	// CityIDs MUST be empty; when false, at least one CityID is required.
 	Nationwide bool
-	// Targets is the initial product queue. It MUST contain at least one valid
-	// entry: the queue is part of the promotion configuration and is persisted
-	// atomically with contract creation, so a promotion can never be funded or
-	// activated without a known queue (Owner canonical flow: queue before
-	// payment). Refill after activation still uses the canonical AddTarget path.
+	// Placement optionally binds an External Advertisement to one closed V1
+	// placement; empty means the campaign may be rendered on any compatible
+	// placement (validated again at ticket issuance).
+	Placement string
+	// Targets is the initial internal product queue. It MUST contain at least
+	// one valid entry for internal contracts; External Advertisements never
+	// accept client targets (the campaign config is the single model).
 	Targets []PromotionTargetInput
 	// IdempotencyKey is the caller-supplied submission key. The HTTP layer
 	// requires it; the service-scoped claim is the authority for replay.
@@ -357,15 +357,15 @@ type PromotionContractService struct {
 	history     contractRepo.ReviewHistoryRepository
 	creatives   contractRepo.CreativeRepository
 	idempotency *idemrepo.Repository
-	delivery    deliveryRepo.Repository
-	ledger      *ledgerRepoImpl.LedgerRepository
-	finance     *financeapp.FinanceService
-	billing     *billingapp.BillingService
+	delivery         deliveryRepo.Repository
+	promotionFinance PromotionFinancePort
+	billing          *billingapp.BillingService
 	config      *configapp.ConfigService
 	gate        SellerEligibilityGate
 	operability TargetOperabilityAdapter
 	media       CreativeMediaValidator
 	outbox      OutboxInserter
+	auditPort   audit.Port
 	log         *zap.Logger
 
 	// operabilitySweepMu guards operabilitySweepAfter, the keyset cursor for
@@ -394,20 +394,25 @@ func NewPromotionContractService(
 	gate SellerEligibilityGate,
 	delivery deliveryRepo.Repository,
 ) *PromotionContractService {
+	var promotionFinance PromotionFinancePort
+	if financeService != nil {
+		financeService.SetDB(db)
+		promotionFinance = financeService
+	}
 	return &PromotionContractService{
-		db:          db,
-		repo:        contractRepoImpl.NewContractRepository(),
-		targets:     contractRepoImpl.NewContractTargetRepository(),
-		geographies: contractRepoImpl.NewContractGeographyRepository(),
-		history:     contractRepoImpl.NewReviewHistoryRepository(),
-		creatives:   contractRepoImpl.NewCreativeRepository(),
-		idempotency: idemrepo.NewRepository(),
-		delivery:    delivery,
-		ledger:      ledgerRepoImpl.NewLedgerRepository(),
-		finance:     financeService,
-		config:      configService,
-		gate:        gate,
-		log:         zap.NewNop(),
+		db:               db,
+		repo:             contractRepoImpl.NewContractRepository(),
+		targets:          contractRepoImpl.NewContractTargetRepository(),
+		geographies:      contractRepoImpl.NewContractGeographyRepository(),
+		history:          contractRepoImpl.NewReviewHistoryRepository(),
+		creatives:        contractRepoImpl.NewCreativeRepository(),
+		idempotency:      idemrepo.NewRepository(),
+		delivery:         delivery,
+		promotionFinance: promotionFinance,
+		config:           configService,
+		gate:             gate,
+		auditPort:        audit.NewSQLPortFromDB(db),
+		log:              zap.NewNop(),
 	}
 }
 
@@ -433,6 +438,10 @@ func (s *PromotionContractService) SetTargetOperability(adapter TargetOperabilit
 // supply it; a nil billing authority fails closed before any financial movement.
 func (s *PromotionContractService) SetBillingService(billing *billingapp.BillingService) {
 	s.billing = billing
+	if billing != nil && s.db != nil {
+		billing.SetDB(s.db)
+		billing.SetPromotionFundingOrchestrator(s)
+	}
 }
 
 // SetLogger wires a structured logger (optional).
@@ -440,6 +449,13 @@ func (s *PromotionContractService) SetLogger(logger *zap.Logger) {
 	if logger != nil {
 		s.log = logger
 	}
+}
+
+// SetAuditPort overrides the canonical AuditPort (tests/fakes). Production
+// defaults to the SQLPort over the same database so mandatory lifecycle audit
+// entries are written atomically inside the contract transaction.
+func (s *PromotionContractService) SetAuditPort(port audit.Port) {
+	s.auditPort = port
 }
 
 // ============================================================================
@@ -493,8 +509,9 @@ func (s *PromotionContractService) Submit(
 		return nil, ErrQueueEmpty
 	}
 	if input.Kind == entity.KindExternal {
-		// External is one campaign-owned creative; client targets are never
-		// accepted. Exactly one external_creative target is created server-side.
+		// External Advertisement is one campaign-owned configuration. Client
+		// target selection is never accepted; the campaign itself owns its
+		// creative, destination URL, CTA, targeting, placement, and budget.
 		if len(input.Targets) > 0 {
 			return nil, ErrExternalSingleTarget
 		}
@@ -512,6 +529,10 @@ func (s *PromotionContractService) Submit(
 	if err := validateGeographySelection(input.CityIDs, input.Nationwide); err != nil {
 		return nil, err
 	}
+	placement, err := normalizePromotionPlacement(input.Placement)
+	if err != nil {
+		return nil, err
+	}
 	if strings.TrimSpace(input.IdempotencyKey) == "" {
 		return nil, ErrPromotionIdempotencyKeyRequired
 	}
@@ -520,7 +541,6 @@ func (s *PromotionContractService) Submit(
 	// the exact final object bytes; no row is written on failure.
 	var validatedMedia []ValidatedCreativeMedia
 	var creativeTemplate *entity.Creative
-	var err error
 	if input.Kind == entity.KindExternal {
 		if s.media == nil {
 			return nil, ErrPromotionMediaValidationUnavailable
@@ -538,7 +558,7 @@ func (s *PromotionContractService) Submit(
 			}
 			validatedMedia = append(validatedMedia, *v)
 			entityMedia = append(entityMedia, entity.ExternalCreativeMediaInput{
-				MediaType:  promoentity.ExternalProductMediaType(v.MediaType),
+				MediaType:  promoentity.CreativeMediaType(v.MediaType),
 				StorageKey: v.StorageKey,
 				URL:        v.URL,
 				Metadata:   v.Metadata,
@@ -559,11 +579,6 @@ func (s *PromotionContractService) Submit(
 
 	var result *SubmitResult
 	err = s.db.WithTx(ctx, func(tx db.Tx) error {
-		// Cutover freeze: first lock in the transaction. While frozen the
-		// submission is rejected and nothing is written.
-		if err := cutover.AssertWritable(ctx, tx); err != nil {
-			return err
-		}
 		enabled, err := s.config.IsPromotionDeliveryEnabledResult(ctx, tx)
 		if err != nil {
 			return fmt.Errorf("promotion platform gate: %w", err)
@@ -636,15 +651,9 @@ func (s *PromotionContractService) Submit(
 			return fmt.Errorf("read db time: %w", err)
 		}
 
-		// A zero-balance container exists only for FK compatibility. It is NOT
-		// a funding fact and carries no ledger entry.
-		allocationID, err := s.ledger.GetOrCreateHolderAccount(
-			ctx, tx, finance.AccountPromotionAllocation, "promotion", input.SellerID, contractID,
-		)
-		if err != nil {
-			return fmt.Errorf("create promotion allocation container: %w", err)
-		}
-
+		// The Finance-owned allocation account is opened via the Finance
+		// local command after this Promotion transaction commits. The contract
+		// row starts with the nil UUID placeholder (no cross-domain FK/write).
 		contract := &entity.Contract{
 			ID:                  contractID,
 			SellerID:            input.SellerID,
@@ -656,8 +665,9 @@ func (s *PromotionContractService) Submit(
 			CreditAppliedRupiah: 0,
 			AmountDueRupiah:     0,
 			FundingExpiresAt:    time.Time{},
-			AllocationAccountID: allocationID,
+			AllocationAccountID: uuid.Nil,
 			SubmittedAt:         now,
+			Placement:           placement,
 			CreatedAt:           now,
 			UpdatedAt:           now,
 		}
@@ -701,6 +711,20 @@ func (s *PromotionContractService) Submit(
 		}); err != nil {
 			return err
 		}
+		if err := s.recordAuditTx(ctx, tx, audit.UserEntry(
+			input.SellerID,
+			audit.ActionPromotionContractSubmitted,
+			audit.TargetTypePromotionContract,
+			contract.ID,
+			map[string]any{
+				"kind":          string(contract.Kind),
+				"status":        string(contract.Status),
+				"budget_rupiah": contract.BudgetRupiah,
+				"duration_days": contract.DurationDays,
+			},
+		)); err != nil {
+			return fmt.Errorf("audit promotion submission: %w", err)
+		}
 
 		result = &SubmitResult{Contract: contract, Created: true}
 		s.log.Info("promotion_campaign_submitted",
@@ -715,6 +739,23 @@ func (s *PromotionContractService) Submit(
 	if err != nil {
 		return nil, err
 	}
+	if result != nil && result.Contract != nil && result.Contract.AllocationAccountID == uuid.Nil {
+		if s.promotionFinance == nil {
+			return nil, fmt.Errorf("promotion finance port is not configured")
+		}
+		allocationID, err := s.promotionFinance.EnsurePromotionAllocationAccount(
+			ctx, result.Contract.ID, result.Contract.SellerID,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("create promotion allocation account: %w", err)
+		}
+		if err := s.db.WithTx(ctx, func(tx db.Tx) error {
+			return s.repo.SetAllocationAccountID(ctx, tx, result.Contract.ID, allocationID)
+		}); err != nil {
+			return nil, fmt.Errorf("bind promotion allocation account: %w", err)
+		}
+		result.Contract.AllocationAccountID = allocationID
+	}
 	return result, nil
 }
 
@@ -726,8 +767,10 @@ func promotionSubmitIdempotencyKey(sellerID uuid.UUID, rawKey string) string {
 	return fmt.Sprintf("promotion.submit:%s:%s", sellerID.String(), strings.TrimSpace(rawKey))
 }
 
-// createExternalCreativeTx creates the one campaign-owned creative, its
-// immutable media assets/associations, and the external_creative target.
+// createExternalCreativeTx creates the one campaign-owned External creative
+// configuration (immutable media assets/associations) inside the contract
+// transaction. External Advertisement has NO row in promotion_contract_targets;
+// it is a configuration model, not a user-selected target.
 // The caller already validated media bytes outside the transaction.
 func (s *PromotionContractService) createExternalCreativeTx(
 	ctx context.Context,
@@ -754,7 +797,7 @@ func (s *PromotionContractService) createExternalCreativeTx(
 		asset := &entity.CreativeMediaAsset{
 			ID:          uuid.New(),
 			OwnerUserID: contract.SellerID,
-			MediaType:   promoentity.ExternalProductMediaType(validated[i].MediaType),
+			MediaType:   promoentity.CreativeMediaType(validated[i].MediaType),
 			StorageKey:  v.StorageKey,
 			URL:         v.URL,
 			Metadata:    v.Metadata,
@@ -799,18 +842,6 @@ func (s *PromotionContractService) createExternalCreativeTx(
 			return err
 		}
 	}
-
-	target := &entity.ContractTarget{
-		ID:         uuid.New(),
-		ContractID: contract.ID,
-		TargetType: promoentity.TargetTypeExternalCreative,
-		TargetID:   creative.ID,
-		Position:   0,
-		AddedAt:    now,
-	}
-	if err := s.targets.AddTarget(ctx, tx, target); err != nil {
-		return fmt.Errorf("create external creative target: %w", err)
-	}
 	return nil
 }
 
@@ -819,9 +850,9 @@ func (s *PromotionContractService) createExternalCreativeTx(
 func creativeMediaTypeFromStorageKey(storageKey string) string {
 	lower := strings.ToLower(strings.TrimSpace(storageKey))
 	if strings.Contains(lower, "/videos/") || strings.HasSuffix(lower, ".mp4") {
-		return string(promoentity.ExternalProductMediaTypeVideo)
+		return string(promoentity.CreativeMediaTypeVideo)
 	}
-	return string(promoentity.ExternalProductMediaTypeImage)
+	return string(promoentity.CreativeMediaTypeImage)
 }
 
 // submissionFingerprint hashes the NORMALIZED business inputs, not raw JSON.
@@ -876,6 +907,7 @@ func submissionFingerprint(input CreatePromotionInput) (string, error) {
 		Budget     int64    `json:"budget"`
 		Duration   int64    `json:"duration"`
 		Nationwide bool     `json:"nationwide"`
+		Placement  string   `json:"placement,omitempty"`
 		Cities     []string `json:"cities"`
 		Targets    []target `json:"targets"`
 		Creative   any      `json:"creative,omitempty"`
@@ -884,6 +916,7 @@ func submissionFingerprint(input CreatePromotionInput) (string, error) {
 		Budget:     input.BudgetRupiah,
 		Duration:   input.DurationDays,
 		Nationwide: input.Nationwide,
+		Placement:  strings.TrimSpace(input.Placement),
 		Cities:     cities,
 		Targets:    targets,
 		Creative:   creative,
@@ -899,145 +932,6 @@ func submissionFingerprint(input CreatePromotionInput) (string, error) {
 // ============================================================================
 // ADMIN REVIEW Ã¢â‚¬â€ approve / reject / pending queue
 // ============================================================================
-
-// Approve is the ONLY producer of the funding snapshot. It locks the contract
-// first, revalidates current operational preconditions, reads the DB clock
-// AFTER the lock, applies credit atomically, persists the approval snapshot,
-// creates the single funding billing when due > 0, records review history, and
-// emits the approved event Ã¢â‚¬â€ all in one transaction.
-//
-// Approval-time ineligibility returns ErrPromotionApprovalPreconditionFailed
-// and leaves the campaign pending_review. It never auto-rejects.
-func (s *PromotionContractService) Approve(
-	ctx context.Context,
-	adminID uuid.UUID,
-	contractID uuid.UUID,
-) (*entity.Contract, error) {
-	if adminID == uuid.Nil {
-		return nil, fmt.Errorf("ApprovePromotion: admin_id required")
-	}
-	if contractID == uuid.Nil {
-		return nil, fmt.Errorf("ApprovePromotion: contract_id required")
-	}
-
-	var approved *entity.Contract
-	err := s.db.WithTx(ctx, func(tx db.Tx) error {
-		// Cutover freeze: first lock in the transaction.
-		if err := cutover.AssertWritable(ctx, tx); err != nil {
-			return err
-		}
-		c, err := s.repo.GetForUpdate(ctx, tx, contractID)
-		if err != nil {
-			return err
-		}
-		if c.Status != entity.StatusPendingReview {
-			return ErrPromotionNotPendingReview
-		}
-
-		eligible, err := s.fundingEligible(ctx, tx, c)
-		if err != nil {
-			return fmt.Errorf("approval eligibility evaluation: %w", err)
-		}
-		if !eligible {
-			return &ErrPromotionApprovalPreconditionFailed{
-				Reason: "seller or promoted target/creative is not currently eligible",
-			}
-		}
-
-		// DB clock AFTER the contract lock: clock_timestamp is the statement
-		// instant, not the transaction-start NOW() that a long lock wait can
-		// make stale.
-		now, err := s.repo.GetDBTime(ctx, tx)
-		if err != nil {
-			return fmt.Errorf("read db time: %w", err)
-		}
-
-		applied, allocationID, err := s.finance.ApplyPromotionCreditToBudget(
-			ctx, tx, c.ID, c.SellerID, c.BudgetRupiah,
-		)
-		if err != nil {
-			return fmt.Errorf("apply promotion credit at approval: %w", err)
-		}
-		due := c.BudgetRupiah - applied
-		if due < 0 {
-			return fmt.Errorf("promotion approval: credit applied (%d) exceeds budget (%d)", applied, c.BudgetRupiah)
-		}
-
-		c.AllocationAccountID = allocationID
-		c.CreditAppliedRupiah = applied
-		c.AmountDueRupiah = due
-		c.ApprovedAt = &now
-		c.ApprovedBy = &adminID
-		c.ReviewedAt = &now
-		c.ApprovalSource = entity.ApprovalSourceAdmin
-		c.FundingExpiresAt = now.Add(promotionFundingWindow)
-		c.UpdatedAt = now
-		if due > 0 {
-			c.Status = entity.StatusPrepared
-			c.PlannedStart = time.Time{}
-			c.PlannedFinish = time.Time{}
-		} else {
-			c.Status = entity.StatusActive
-			c.PlannedStart = now
-			c.PlannedFinish = now.Add(time.Duration(c.DurationDays) * 24 * time.Hour)
-		}
-		if err := s.repo.Approve(ctx, tx, c); err != nil {
-			return err
-		}
-
-		if due > 0 {
-			if s.billing == nil {
-				return ErrPromotionBillingNotConfig
-			}
-			if _, err := s.billing.CreateBillingTransaction(
-				ctx, tx,
-				auth.SystemCallerID, // system-created obligation on approval
-				c.SellerID,
-				c.ID,
-				billingentity.TypePromotionContractFunding,
-				money.New(due),
-				0,
-			); err != nil {
-				return fmt.Errorf("create promotion contract funding billing: %w", err)
-			}
-		}
-
-		if err := s.recordReviewDecision(ctx, tx, c, entity.StatusPendingReview,
-			"approve", "admin", &adminID, nil); err != nil {
-			return err
-		}
-		requiresPayment := due > 0
-		if err := s.emitCampaignEvent(ctx, tx, "promotion.campaign.approved", c, map[string]any{
-			"contract_id":        c.ID.String(),
-			"seller_id":          c.SellerID.String(),
-			"kind":               string(c.Kind),
-			"status":             string(c.Status),
-			"requires_payment":   requiresPayment,
-			"amount_due_rupiah":  due,
-			"funding_expires_at": c.FundingExpiresAt.UTC().Format(time.RFC3339),
-			"activated":          !requiresPayment,
-		}); err != nil {
-			return err
-		}
-
-		approved = c
-		s.log.Info("promotion_campaign_approved",
-			zap.String("contract_id", c.ID.String()),
-			zap.String("seller_id", c.SellerID.String()),
-			zap.String("admin_id", adminID.String()),
-			zap.String("status", string(c.Status)),
-			zap.Int64("credit_applied_rupiah", applied),
-			zap.Int64("amount_due_rupiah", due),
-			zap.Time("approved_at", now),
-			zap.Time("funding_expires_at", c.FundingExpiresAt),
-		)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return approved, nil
-}
 
 // Reject is terminal for the campaign. It writes no billing/ledger/credit and
 // frees the seller slot.
@@ -1060,10 +954,6 @@ func (s *PromotionContractService) Reject(
 
 	var rejected *entity.Contract
 	err := s.db.WithTx(ctx, func(tx db.Tx) error {
-		// Cutover freeze: first lock in the transaction.
-		if err := cutover.AssertWritable(ctx, tx); err != nil {
-			return err
-		}
 		c, err := s.repo.GetForUpdate(ctx, tx, contractID)
 		if err != nil {
 			return err
@@ -1097,6 +987,21 @@ func (s *PromotionContractService) Reject(
 			"rejection_reason": trimmed,
 		}); err != nil {
 			return err
+		}
+		rejectEntry := audit.AdminEntry(
+			adminID,
+			audit.ActionPromotionContractRejected,
+			audit.TargetTypePromotionContract,
+			c.ID,
+			map[string]any{
+				"kind":      string(c.Kind),
+				"status":    string(c.Status),
+				"seller_id": c.SellerID.String(),
+			},
+		)
+		rejectEntry.Reason = trimmed
+		if err := s.recordAuditTx(ctx, tx, rejectEntry); err != nil {
+			return fmt.Errorf("audit promotion rejection: %w", err)
 		}
 		rejected = c
 		s.log.Info("promotion_campaign_rejected",
@@ -1217,6 +1122,19 @@ func (s *PromotionContractService) emitCampaignEvent(
 	return nil
 }
 
+// recordAuditTx writes a mandatory lifecycle audit entry inside the caller's
+// business transaction. Any failure is returned so the business mutation rolls
+// back atomically (AuditPort / DC-11).
+func (s *PromotionContractService) recordAuditTx(ctx context.Context, tx db.Tx, entry audit.Entry) error {
+	if s.auditPort == nil {
+		return errors.New("promotion audit port is not configured")
+	}
+	if entry.SourceDomain == "" {
+		entry.SourceDomain = "pricing.promotion"
+	}
+	return s.auditPort.RecordTx(ctx, tx, entry)
+}
+
 // emitCampaignActivated notifies the seller that a prepared campaign has been
 // funded and is now delivering. It runs in the SAME transaction as the
 // prepared→active transition; a nil outbox is a no-op (unit composition).
@@ -1286,6 +1204,9 @@ func (s *PromotionContractService) PreviewFunding(
 	if err := validateGeographySelection(input.CityIDs, input.Nationwide); err != nil {
 		return nil, err
 	}
+	if _, err := normalizePromotionPlacement(input.Placement); err != nil {
+		return nil, err
+	}
 
 	var preview *FundingPreview
 	err := s.db.WithTx(ctx, func(tx db.Tx) error {
@@ -1317,14 +1238,13 @@ func (s *PromotionContractService) PreviewFunding(
 			}
 		}
 
-		// Read the seller's current PROMOTION_CREDIT Ã¢â‚¬â€ non-locking, read-only.
-		var availableFunding int64
-		if err := tx.QueryRow(ctx, `
-			SELECT COALESCE((
-				SELECT balance FROM financial_accounts
-				WHERE account_type = $1 AND user_id = $2 AND holder_id IS NULL
-			), 0)
-		`, finance.AccountPromotionCredit, input.SellerID).Scan(&availableFunding); err != nil {
+		// Read the seller's current Kredit Promosi balance through the Finance
+		// query contract (own local read transaction; no direct table access).
+		if s.promotionFinance == nil {
+			return fmt.Errorf("promotion finance port is not configured")
+		}
+		availableFunding, err := s.promotionFinance.PromotionCreditBalance(ctx, input.SellerID)
+		if err != nil {
 			return fmt.Errorf("read promotion credit: %w", err)
 		}
 
@@ -1362,206 +1282,6 @@ func (s *PromotionContractService) PreviewFunding(
 // CONTRACT FUNDING FINALIZER Ã¢â‚¬â€ shared by webhook and discovery
 // ============================================================================
 
-// FinalizePromotionContractFunding is the single Promotion funding/activation
-// authority. Billing delegates here after the payment row has been settled in
-// the same db.Tx. It either funds+activates the contract or records a refund
-// liability when the contract can no longer be funded.
-func (s *PromotionContractService) FinalizePromotionContractFunding(
-	ctx context.Context,
-	tx db.Tx,
-	billing *billingentity.BillingTransaction,
-	paymentID *uuid.UUID,
-	paymentMethodCode *string,
-	serviceFeeAmount int64,
-) (billingapp.PromotionFundingOutcome, error) {
-	if billing == nil {
-		return billingapp.PromotionFundingNoChange, fmt.Errorf("promotion funding finalizer: billing is required")
-	}
-	if billing.Type != billingentity.TypePromotionContractFunding {
-		return billingapp.PromotionFundingNoChange, fmt.Errorf("promotion funding finalizer: unexpected billing type %s", billing.Type)
-	}
-	if billing.TargetID == uuid.Nil {
-		return billingapp.PromotionFundingNoChange, fmt.Errorf("promotion funding finalizer: billing target_id required")
-	}
-	if billing.GrossAmount.Int64() <= 0 {
-		return billingapp.PromotionFundingNoChange, fmt.Errorf("promotion funding finalizer: billing amount must be positive")
-	}
-	if billing.PlatformFeePercent != 0 || billing.PlatformFeeAmount.Int64() != 0 {
-		return billingapp.PromotionFundingNoChange, fmt.Errorf("promotion funding finalizer: billing must not carry a platform fee")
-	}
-
-	c, err := s.repo.GetForUpdate(ctx, tx, billing.TargetID)
-	if err != nil {
-		return billingapp.PromotionFundingNoChange, err
-	}
-	if c.SellerID != billing.PayerID {
-		return billingapp.PromotionFundingNoChange, ErrPromotionContractNotOwned
-	}
-	now, err := s.repo.GetDBTime(ctx, tx)
-	if err != nil {
-		return billingapp.PromotionFundingNoChange, fmt.Errorf("read db time: %w", err)
-	}
-	allocationBal, err := s.ledger.GetAccountBalanceForUpdate(ctx, tx, c.AllocationAccountID)
-	if err != nil {
-		return billingapp.PromotionFundingNoChange, fmt.Errorf("lock promotion allocation: %w", err)
-	}
-
-	switch c.Status {
-	case entity.StatusActive:
-		if allocationBal.Int64() != c.BudgetRupiah {
-			return billingapp.PromotionFundingNoChange, fmt.Errorf("active contract %s has partial allocation %d/%d", c.ID, allocationBal.Int64(), c.BudgetRupiah)
-		}
-		return billingapp.PromotionFundingNoChange, nil
-	case entity.StatusFinalized:
-		if billing.Status == billingentity.StatusPending {
-			return billingapp.PromotionFundingRefundOnly, s.recordLateCaptureRefund(ctx, tx, billing, paymentID)
-		}
-		return billingapp.PromotionFundingNoChange, nil
-	case entity.StatusPrepared:
-		// A prepared campaign is payable ONLY through an explicit approval
-		// record (admin or legacy_implicit). A billing alone is never proof.
-		if c.ApprovedAt == nil || !c.ApprovalSource.IsValid() {
-			return billingapp.PromotionFundingNoChange, ErrPromotionNotApproved
-		}
-		deadlinePassed := !now.Before(c.FundingExpiresAt)
-		eligible, err := s.fundingEligible(ctx, tx, c)
-		if err != nil {
-			// Governance/DB errors are retryable and must not silently become
-			// refund liabilities.
-			return billingapp.PromotionFundingNoChange, err
-		}
-
-		// Recovery: the direct payment was already applied but activation did
-		// not commit (should be impossible with the finalizer transaction).
-		if allocationBal.Int64() == c.BudgetRupiah {
-			if !deadlinePassed && eligible {
-				if err := s.activatePrepared(ctx, tx, c, now); err != nil {
-					return billingapp.PromotionFundingNoChange, err
-				}
-				if err := s.emitCampaignActivated(ctx, tx, c); err != nil {
-					return billingapp.PromotionFundingNoChange, err
-				}
-				return billingapp.PromotionFundingPaid, nil
-			}
-			// Fully funded but cannot start: finalization split moves unused
-			// direct payment to refund pending; no separate late-capture
-			// liability (that would double count). The payment itself was
-			// received, so the billing is paid; the refund liability is the
-			// unused allocation remainder.
-			//
-			// The campaign never delivered, so the truthful cause is the
-			// deadline when elapsed, otherwise the loss of eligibility.
-			reason := entity.TerminalFundingFailed
-			if deadlinePassed {
-				reason = entity.TerminalPaymentExpired
-			}
-			if err := s.runFinalization(ctx, tx, c, billing, true, reason); err != nil {
-				return billingapp.PromotionFundingNoChange, err
-			}
-			return billingapp.PromotionFundingPaid, nil
-		}
-		if allocationBal.Int64() != c.CreditAppliedRupiah {
-			return billingapp.PromotionFundingNoChange, fmt.Errorf("prepared contract %s has unexpected allocation %d (credit=%d)", c.ID, allocationBal.Int64(), c.CreditAppliedRupiah)
-		}
-		if deadlinePassed || !eligible {
-			if err := s.recordLateCaptureRefund(ctx, tx, billing, paymentID); err != nil {
-				return billingapp.PromotionFundingNoChange, err
-			}
-			// Truthful cause: elapsed deadline vs post-capture ineligibility.
-			reason := entity.TerminalFundingFailed
-			if deadlinePassed {
-				reason = entity.TerminalPaymentExpired
-			}
-			if err := s.runFinalization(ctx, tx, c, billing, false, reason); err != nil {
-				return billingapp.PromotionFundingNoChange, err
-			}
-			return billingapp.PromotionFundingRefundOnly, nil
-		}
-		if billing.GrossAmount.Int64() != c.AmountDueRupiah {
-			return billingapp.PromotionFundingNoChange, fmt.Errorf("promotion funding amount mismatch: billing=%d due=%d", billing.GrossAmount.Int64(), c.AmountDueRupiah)
-		}
-		if err := s.finance.RecordPromotionContractFunding(ctx, tx, c.ID, c.SellerID, c.AmountDueRupiah); err != nil {
-			return billingapp.PromotionFundingNoChange, err
-		}
-		allocationAfter, err := s.ledger.GetAccountBalanceForUpdate(ctx, tx, c.AllocationAccountID)
-		if err != nil {
-			return billingapp.PromotionFundingNoChange, fmt.Errorf("read funded allocation: %w", err)
-		}
-		if allocationAfter.Int64() != c.BudgetRupiah {
-			return billingapp.PromotionFundingNoChange, fmt.Errorf("funded allocation mismatch: got %d want %d", allocationAfter.Int64(), c.BudgetRupiah)
-		}
-		if err := s.activatePrepared(ctx, tx, c, now); err != nil {
-			return billingapp.PromotionFundingNoChange, err
-		}
-		if err := s.emitCampaignActivated(ctx, tx, c); err != nil {
-			return billingapp.PromotionFundingNoChange, err
-		}
-		return billingapp.PromotionFundingPaid, nil
-	default:
-		return billingapp.PromotionFundingNoChange, fmt.Errorf("promotion funding finalizer: contract status %s cannot be funded", c.Status)
-	}
-}
-
-// RecordPromotionLateCapture records a refund liability for a gateway capture
-// that arrived after the contract/payment became terminal. It never activates,
-// allocates, or credits Kredit Promosi.
-func (s *PromotionContractService) RecordPromotionLateCapture(
-	ctx context.Context,
-	tx db.Tx,
-	billing *billingentity.BillingTransaction,
-	paymentID uuid.UUID,
-	serviceFeeAmount int64,
-) error {
-	if billing == nil {
-		return fmt.Errorf("promotion late capture: billing is required")
-	}
-	if paymentID == uuid.Nil {
-		return fmt.Errorf("promotion late capture: payment_id required")
-	}
-	return s.recordLateCaptureRefund(ctx, tx, billing, &paymentID)
-}
-
-func (s *PromotionContractService) recordLateCaptureRefund(
-	ctx context.Context,
-	tx db.Tx,
-	billing *billingentity.BillingTransaction,
-	paymentID *uuid.UUID,
-) error {
-	if paymentID == nil || *paymentID == uuid.Nil {
-		return fmt.Errorf("promotion late capture refund: payment_id required")
-	}
-	return s.finance.RecordPromotionLateCaptureRefund(
-		ctx, tx, *paymentID, billing.TargetID, billing.PayerID, billing.GrossAmount.Int64(),
-	)
-}
-
-func (s *PromotionContractService) activatePrepared(
-	ctx context.Context,
-	tx db.Tx,
-	c *entity.Contract,
-	now time.Time,
-) error {
-	if c.ApprovedAt == nil || !c.ApprovalSource.IsValid() {
-		return ErrPromotionNotApproved
-	}
-	if c.Status != entity.StatusPrepared {
-		return ErrPromotionNotPayable
-	}
-	c.Status = entity.StatusActive
-	c.PlannedStart = now
-	c.PlannedFinish = now.Add(time.Duration(c.DurationDays) * 24 * time.Hour)
-	if err := s.repo.Update(ctx, tx, c); err != nil {
-		return fmt.Errorf("activate promotion contract: %w", err)
-	}
-	s.log.Info("promotion_contract_activated",
-		zap.String("contract_id", c.ID.String()),
-		zap.String("seller_id", c.SellerID.String()),
-		zap.Time("planned_start", c.PlannedStart),
-		zap.Time("planned_finish", c.PlannedFinish),
-	)
-	return nil
-}
-
 // fundingEligible revalidates the canonical Start preconditions that can
 // change after creation.
 func (s *PromotionContractService) fundingEligible(
@@ -1583,7 +1303,7 @@ func (s *PromotionContractService) fundingEligible(
 		}
 		return s.operability.CheckOperability(ctx, string(tt), tid)
 	}
-	target, err := s.targets.ResolveEffectiveTarget(ctx, tx, c.ID, checker)
+	target, err := s.resolveTargetForContract(ctx, tx, c, checker)
 	if err != nil {
 		return false, err
 	}
@@ -1616,99 +1336,6 @@ func (s *PromotionContractService) fundingEligible(
 // updated allocation (exact remainder released), or finalize invalidated the
 // tickets first and the qualify observes a finalized contract / invalidated
 // ticket and never charges. There is no third outcome.
-func (s *PromotionContractService) Finalize(ctx context.Context, input FinalizePromotionInput) error {
-	if input.SellerID == uuid.Nil || input.ContractID == uuid.Nil {
-		return fmt.Errorf("FinalizePromotion: seller_id and contract_id required")
-	}
-	return s.db.WithTx(ctx, func(tx db.Tx) error {
-		return s.finalizeWithFundingLock(ctx, tx, input.ContractID, &input.SellerID,
-			entity.TerminalSellerStopped, "withdraw", "seller", &input.SellerID)
-	})
-}
-
-// FinalizeBySystem is the system-triggered finalization entry used by the
-// planned-finish finalization worker. It runs the SAME canonical finalization
-// boundary as the seller path (one finalization authority, no duplicated
-// logic) minus the seller-ownership check: the worker acts on behalf of the
-// platform, not on behalf of a caller. Concurrency safety is inherited from
-// the boundary itself Ã¢â‚¬â€ the contract row lock serializes concurrent triggers
-// (worker vs worker, worker vs seller stop), the status check makes the
-// second arrival a no-op, and the ledger release idempotency key
-// (promotion_allocation_release_<contract_id>) guarantees the remaining
-// allocation is released EXACTLY ONCE no matter how many processes observe
-// the same contract.
-//
-// reason distinguishes the two system boundaries: the clock reaching
-// planned_finish (SCHEDULE_COMPLETED) versus every target becoming
-// permanently inoperable (TARGET_INELIGIBLE). A paused contract is never
-// selected by either due-query, so pause time can never terminate a campaign.
-func (s *PromotionContractService) FinalizeBySystem(ctx context.Context, contractID uuid.UUID, reason entity.TerminalReason) error {
-	if contractID == uuid.Nil {
-		return fmt.Errorf("FinalizeBySystem: contract_id required")
-	}
-	return s.db.WithTx(ctx, func(tx db.Tx) error {
-		return s.finalizeWithFundingLock(ctx, tx, contractID, nil, reason, "", "", nil)
-	})
-}
-
-// finalizeWithFundingLock acquires the funding billing row before the contract
-// row so finalization and the payment callback share the lock order:
-// payment -> billing -> contract -> allocation.
-func (s *PromotionContractService) finalizeWithFundingLock(
-	ctx context.Context,
-	tx db.Tx,
-	contractID uuid.UUID,
-	sellerID *uuid.UUID,
-	reason entity.TerminalReason,
-	historyAction string,
-	actorType string,
-	actorID *uuid.UUID,
-) error {
-	// Cutover freeze: first lock in the transaction. Covers Finalize,
-	// Cancel, AdminStop, and FinalizeBySystem through this single boundary.
-	if err := cutover.AssertWritable(ctx, tx); err != nil {
-		return err
-	}
-	c0, err := s.repo.GetByID(ctx, tx, contractID)
-	if err != nil {
-		return err
-	}
-	if sellerID != nil && c0.SellerID != *sellerID {
-		return ErrPromotionContractNotOwned
-	}
-
-	var billing *billingentity.BillingTransaction
-	if c0.AmountDueRupiah > 0 {
-		if s.billing == nil {
-			return ErrPromotionBillingNotConfig
-		}
-		billing, err = s.billing.LockFundingByContract(ctx, tx, contractID)
-		if err != nil {
-			return fmt.Errorf("lock promotion funding billing: %w", err)
-		}
-	}
-
-	c, err := s.repo.GetForUpdate(ctx, tx, contractID)
-	if err != nil {
-		return err
-	}
-	if sellerID != nil && c.SellerID != *sellerID {
-		return ErrPromotionContractNotOwned
-	}
-	fromStatus := c.Status
-	billingPaid := billing != nil && billing.Status == billingentity.StatusPaid
-	if err := s.runFinalization(ctx, tx, c, billing, billingPaid, reason); err != nil {
-		return err
-	}
-	if historyAction != "" {
-		if err := s.recordReviewDecision(ctx, tx, c, fromStatus,
-			historyAction, actorType, actorID, nil); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // FinalizeDueContracts finalizes every contract whose trigger has arrived:
 // prepared contracts at funding_expires_at, active contracts at
 // planned_finish. The seller must never have to finalize manually just to
@@ -1951,6 +1578,7 @@ func (s *PromotionContractService) finalizeIfNoPermanentInoperableTargets(ctx co
 func (s *PromotionContractService) evaluateOperabilityOutcome(ctx context.Context, contractID uuid.UUID) (sweepOutcome, error) {
 	var c *entity.Contract
 	var targets []*entity.ContractTarget
+	var creative *entity.Creative
 	err := s.db.WithTx(ctx, func(tx db.Tx) error {
 		var err error
 		c, err = s.repo.GetByID(ctx, tx, contractID)
@@ -1960,6 +1588,10 @@ func (s *PromotionContractService) evaluateOperabilityOutcome(ctx context.Contex
 		if c.Status != entity.StatusActive {
 			return nil
 		}
+		if c.Kind == entity.KindExternal {
+			creative, err = s.creatives.GetCreativeByContract(ctx, tx, c.ID)
+			return err
+		}
 		targets, err = s.targets.ListTargets(ctx, tx, c.ID)
 		return err
 	})
@@ -1968,6 +1600,30 @@ func (s *PromotionContractService) evaluateOperabilityOutcome(ctx context.Contex
 	}
 	if c == nil || c.Status != entity.StatusActive {
 		return sweepKeep, nil
+	}
+	// External Advertisement has no target queue: evaluate its campaign-owned
+	// creative configuration as the single promoted subject.
+	if c.Kind == entity.KindExternal {
+		if s.operability == nil {
+			return sweepKeep, nil
+		}
+		if creative == nil {
+			return sweepFinalize, nil
+		}
+		operable, reason, err := s.operability.CheckOperability(ctx, string(promoentity.TargetTypeExternalAd), &creative.ID)
+		if err != nil {
+			return sweepKeep, err
+		}
+		if operable {
+			return sweepKeep, nil
+		}
+		if promoentity.IsObjectIneligibilityReason(reason) {
+			return sweepPause, nil
+		}
+		if promoentity.IsReversibleReason(reason) {
+			return sweepKeep, nil
+		}
+		return sweepFinalize, nil
 	}
 	if len(targets) == 0 {
 		// Zero targets is permanent: nothing can recover.
@@ -2011,178 +1667,16 @@ func (s *PromotionContractService) evaluateOperabilityOutcome(ctx context.Contex
 	return sweepFinalize, nil
 }
 
-// runFinalization is the single canonical finalization core shared by the
-// seller stop path (Finalize), the planned-finish system path
-// (FinalizeBySystem), the payment-expiry path, and the no-operable-target
-// sweep. Caller must have already loaded the contract row FOR UPDATE inside
-// the caller's transaction.
-//
-// reason is recorded on the contract as its truthful terminal cause. It is
-// required: every caller knows exactly which boundary it is crossing, and an
-// unrecorded finalization would leave an unexplainable terminal row.
-func (s *PromotionContractService) runFinalization(
-	ctx context.Context,
-	tx db.Tx,
-	c *entity.Contract,
-	billing *billingentity.BillingTransaction,
-	billingPaid bool,
-	reason entity.TerminalReason,
-) error {
-	if c.Status.IsFinalized() || c.Status == entity.StatusFinalizing {
-		return ErrPromotionAlreadyFinalized
-	}
-	if !reason.IsValid() {
-		return fmt.Errorf("promotion finalization: invalid terminal reason %q", reason)
-	}
-	// STATUSÃ¢â€ â€REASON COHERENCE: a terminal reason must be a truthful cause of
-	// leaving THIS state. Without this guard a caller could record e.g.
-	// SCHEDULE_COMPLETED on a contract that was paused, inventing history.
-	if !reason.IsValidForStatus(c.Status) {
-		return fmt.Errorf("promotion finalization: reason %q is not valid for status %q", reason, c.Status)
-	}
-
-	// Freeze outstanding tickets BEFORE any release: an issued ticket can
-	// never charge after finalization (Phase 3 boundary).
-	if err := s.delivery.InvalidateIssuedForContract(ctx, tx, c.ID); err != nil {
-		return fmt.Errorf("invalidate outstanding delivery tickets: %w", err)
-	}
-
-	now, err := s.repo.GetDBTime(ctx, tx)
-	if err != nil {
-		return fmt.Errorf("read db time: %w", err)
-	}
-
-	// Remaining allocation comes from the ledger account balance (FOR
-	// UPDATE) Ã¢â‚¬â€ the only financial truth.
-	allocationBal, err := s.ledger.GetAccountBalanceForUpdate(ctx, tx, c.AllocationAccountID)
-	if err != nil {
-		return fmt.Errorf("read allocation balance for finalization: %w", err)
-	}
-	remaining := allocationBal.Int64()
-
-	// Closing an unstarted contract's pending funding obligation is part of
-	// the same finalization boundary.
-	if c.Status == entity.StatusPrepared && billing != nil && !billingPaid {
-		if s.billing == nil {
-			return ErrPromotionBillingNotConfig
-		}
-		if err := s.billing.MarkFailed(ctx, tx, billing.ID); err != nil {
-			return fmt.Errorf("close promotion funding billing: %w", err)
-		}
-	}
-
-	// directFunded is the portion of the allocation that came from a verified
-	// direct payment (as opposed to Kredit Promosi). It must be inferred from
-	// the funding snapshot plus the ACTUAL allocation balance, because the
-	// ledger is the only financial truth.
-	//
-	// PAUSED IS A DELIVERING STATE for this inference: a paused campaign has
-	// already been fully funded and has already started delivering, exactly
-	// like an active one. Pause moves no money, so the split arithmetic is
-	// identical Ã¢â‚¬â€ treating it as "unknown" would make a paused campaign
-	// impossible to stop and would strand the seller's allocation.
-	directFunded := int64(0)
-	if billingPaid {
-		switch {
-		case c.Status == entity.StatusActive, c.Status == entity.StatusPaused:
-			directFunded = c.AmountDueRupiah
-		case c.Status == entity.StatusPrepared && allocationBal.Int64() == c.BudgetRupiah:
-			directFunded = c.AmountDueRupiah
-		case c.Status == entity.StatusPrepared && allocationBal.Int64() == c.CreditAppliedRupiah:
-			// Payment received but never applied; the caller records the
-			// refund liability separately.
-			directFunded = 0
-		default:
-			return fmt.Errorf("promotion finalization: cannot infer direct funding for status=%s allocation=%d", c.Status, allocationBal.Int64())
-		}
-	}
-	totalFunded := c.CreditAppliedRupiah + directFunded
-	spent := totalFunded - remaining
-	if spent < 0 {
-		return fmt.Errorf("promotion finalization: negative spent (%d funded, %d remaining)", totalFunded, remaining)
-	}
-	creditConsumed := spent
-	if creditConsumed > c.CreditAppliedRupiah {
-		creditConsumed = c.CreditAppliedRupiah
-	}
-	creditRemaining := c.CreditAppliedRupiah - creditConsumed
-	directConsumed := spent - creditConsumed
-	directRemaining := directFunded - directConsumed
-	if directRemaining < 0 {
-		return fmt.Errorf("promotion finalization: direct remainder negative (funded=%d consumed=%d)", directFunded, directConsumed)
-	}
-	if creditRemaining+directRemaining != remaining {
-		return fmt.Errorf("promotion finalization split mismatch: credit=%d refund=%d allocation=%d",
-			creditRemaining, directRemaining, remaining)
-	}
-
-	if creditRemaining > 0 || directRemaining > 0 {
-		if err := s.finance.RecordPromotionAllocationReleaseSplit(
-			ctx, tx, c.ID, c.SellerID, creditRemaining, directRemaining,
-		); err != nil {
-			return fmt.Errorf("release remaining allocation: %w", err)
-		}
-	}
-
-	c.Status = entity.StatusFinalized
-	c.FinalizedAt = &now
-	c.TerminalReason = reason
-	if err := s.repo.Update(ctx, tx, c); err != nil {
-		return err
-	}
-
-	// Batch 6C: terminal lifecycle notifications. The event is inserted in the
-	// SAME transaction as the finalized row, so a state transition can never
-	// commit without its notification and a failed insert rolls the transition
-	// back. Silent reasons (SELLER_STOPPED, FUNDING_FAILED, TARGET_INELIGIBLE)
-	// produce no event by policy.
-	var finalEvent string
-	switch reason {
-	case entity.TerminalPaymentExpired:
-		finalEvent = "promotion.campaign.funding_expired"
-	case entity.TerminalScheduleCompleted:
-		finalEvent = "promotion.campaign.completed"
-	case entity.TerminalAdminStopped:
-		finalEvent = "promotion.campaign.admin_stopped"
-	}
-	if finalEvent != "" {
-		if err := s.emitCampaignEvent(ctx, tx, finalEvent, c, map[string]any{
-			"contract_id":     c.ID.String(),
-			"seller_id":       c.SellerID.String(),
-			"kind":            string(c.Kind),
-			"status":          string(c.Status),
-			"terminal_reason": reason.String(),
-		}); err != nil {
-			return err
-		}
-	}
-
-	s.log.Info("promotion_contract_finalized",
-		zap.String("contract_id", c.ID.String()),
-		zap.String("seller_id", c.SellerID.String()),
-		zap.String("kind", string(c.Kind)),
-		zap.String("terminal_reason", reason.String()),
-		zap.Int64("released_to_credit", creditRemaining),
-		zap.Int64("moved_to_refund_pending", directRemaining),
-	)
-	return nil
-}
-
 // GetCreditBalance returns the seller's current Kredit Promosi balance
 // (read-only projection from the ledger).
 func (s *PromotionContractService) GetCreditBalance(ctx context.Context, sellerID uuid.UUID) (int64, error) {
 	if sellerID == uuid.Nil {
 		return 0, fmt.Errorf("GetCreditBalance: seller_id required")
 	}
-	var balance int64
-	err := s.db.WithTx(ctx, func(tx db.Tx) error {
-		return tx.QueryRow(ctx, `
-			SELECT COALESCE((
-				SELECT balance FROM financial_accounts
-				WHERE account_type = $1 AND user_id = $2 AND holder_id IS NULL
-			), 0)
-		`, finance.AccountPromotionCredit, sellerID).Scan(&balance)
-	})
+	if s.promotionFinance == nil {
+		return 0, fmt.Errorf("promotion finance port is not configured")
+	}
+	balance, err := s.promotionFinance.PromotionCreditBalance(ctx, sellerID)
 	if err != nil {
 		return 0, fmt.Errorf("read promotion credit: %w", err)
 	}
@@ -2199,23 +1693,25 @@ func (s *PromotionContractService) GetFundingBilling(
 		return nil, fmt.Errorf("GetFundingBilling: seller_id and contract_id required")
 	}
 	var out *billingentity.BillingTransaction
+	var c *entity.Contract
 	err := s.db.WithTx(ctx, func(tx db.Tx) error {
-		c, err := s.repo.GetByID(ctx, tx, contractID)
-		if err != nil {
-			return err
-		}
-		if c.SellerID != sellerID {
-			return ErrPromotionContractNotOwned
-		}
-		if c.AmountDueRupiah == 0 {
-			return nil
-		}
-		if s.billing == nil {
-			return ErrPromotionBillingNotConfig
-		}
-		out, err = s.billing.GetFundingByContract(ctx, tx, contractID)
+		var err error
+		c, err = s.repo.GetByID(ctx, tx, contractID)
 		return err
 	})
+	if err != nil {
+		return nil, err
+	}
+	if c.SellerID != sellerID {
+		return nil, ErrPromotionContractNotOwned
+	}
+	if c.AmountDueRupiah == 0 {
+		return nil, nil
+	}
+	if s.billing == nil {
+		return nil, ErrPromotionBillingNotConfig
+	}
+	out, err = s.billing.PromotionFundingBillingLocal(ctx, contractID)
 	if err != nil {
 		return nil, err
 	}
@@ -2306,8 +1802,9 @@ var (
 	// ErrExternalNoTargetMutation is returned when Add/RemoveTarget is
 	// attempted on an external contract. Its single object is fixed for the
 	// life of the campaign; changing it requires a new campaign.
-	ErrExternalNoTargetMutation = errors.New("external promotion target cannot be changed after creation")
-	ErrQueueContractNotFound    = errors.New("promotion contract not found for queue operation")
+	ErrExternalNoTargetMutation  = errors.New("external promotion target cannot be changed after creation")
+	ErrQueueContractNotFound     = errors.New("promotion contract not found for queue operation")
+	ErrPromotionPlacementInvalid = errors.New("invalid promotion placement")
 )
 
 // validateTargetKind enforces the contract-kind Ã¢â€ â€ target-type authority: an
@@ -2320,9 +1817,9 @@ func validateTargetKind(kind entity.Kind, targetType string) error {
 			return ErrQueueExternalMismatch
 		}
 	case entity.KindExternal:
-		if targetType != string(promoentity.TargetTypeExternalCreative) {
-			return ErrQueueExternalMismatch
-		}
+		// External Advertisement is a configuration aggregate, not a target
+		// queue; client target selection is never valid for it.
+		return ErrExternalNoTargetMutation
 	default:
 		return ErrPromotionKindInvalid
 	}
@@ -2448,10 +1945,6 @@ func (s *PromotionContractService) AddTarget(ctx context.Context, input AddTarge
 	}
 	var created *entity.ContractTarget
 	err := s.db.WithTx(ctx, func(tx db.Tx) error {
-		// Cutover freeze: first lock in the transaction.
-		if err := cutover.AssertWritable(ctx, tx); err != nil {
-			return err
-		}
 		c, err := s.repo.GetForUpdate(ctx, tx, input.ContractID)
 		if err != nil {
 			return err
@@ -2491,10 +1984,6 @@ func (s *PromotionContractService) RemoveTarget(ctx context.Context, input Remov
 		return fmt.Errorf("RemoveTarget: ids required")
 	}
 	if err := s.db.WithTx(ctx, func(tx db.Tx) error {
-		// Cutover freeze: first lock in the transaction.
-		if err := cutover.AssertWritable(ctx, tx); err != nil {
-			return err
-		}
 		c, err := s.repo.GetForUpdate(ctx, tx, input.ContractID)
 		if err != nil {
 			return err
@@ -2558,13 +2047,17 @@ func (s *PromotionContractService) ListTargets(ctx context.Context, sellerID, co
 func (s *PromotionContractService) ResolveEffectiveTarget(ctx context.Context, contractID uuid.UUID) (*entity.ContractTarget, error) {
 	var resolved *entity.ContractTarget
 	err := s.db.WithTx(ctx, func(tx db.Tx) error {
+		c, err := s.repo.GetByID(ctx, tx, contractID)
+		if err != nil {
+			return err
+		}
 		checker := func(tt promoentity.TargetType, tid *uuid.UUID) (bool, string, error) {
 			if s.operability == nil {
 				return true, "", nil
 			}
 			return s.operability.CheckOperability(ctx, string(tt), tid)
 		}
-		t, err := s.targets.ResolveEffectiveTarget(ctx, tx, contractID, checker)
+		t, err := s.resolveTargetForContract(ctx, tx, c, checker)
 		if err != nil {
 			return err
 		}
@@ -2575,6 +2068,49 @@ func (s *PromotionContractService) ResolveEffectiveTarget(ctx context.Context, c
 		return nil, err
 	}
 	return resolved, nil
+}
+
+// resolveTargetForContract resolves the canonical effective promoted subject
+// for any contract kind: internal rolling queue, or the campaign-owned
+// External Advertisement creative (never a target row).
+func (s *PromotionContractService) resolveTargetForContract(
+	ctx context.Context,
+	tx db.Tx,
+	c *entity.Contract,
+	checker func(targetType promoentity.TargetType, targetID *uuid.UUID) (bool, string, error),
+) (*entity.ContractTarget, error) {
+	if c.Kind == entity.KindExternal {
+		creative, err := s.creatives.GetCreativeByContract(ctx, tx, c.ID)
+		if err != nil || creative == nil {
+			return nil, err
+		}
+		ok, _, err := checker(promoentity.TargetTypeExternalAd, &creative.ID)
+		if err != nil || !ok {
+			return nil, nil
+		}
+		return &entity.ContractTarget{
+			ID:         creative.ID,
+			ContractID: c.ID,
+			TargetType: promoentity.TargetTypeExternalAd,
+			TargetID:   creative.ID,
+		}, nil
+	}
+	return s.targets.ResolveEffectiveTarget(ctx, tx, c.ID, checker)
+}
+
+// normalizePromotionPlacement validates the optional closed placement
+// selection on a campaign configuration.
+func normalizePromotionPlacement(raw string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return "", nil
+	}
+	switch p {
+	case "feed_slot_1", "feed_slot_2", "marketplace_for_sale", "marketplace_auction":
+		return p, nil
+	default:
+		return "", fmt.Errorf("%w: %q", ErrPromotionPlacementInvalid, raw)
+	}
 }
 
 // Geography helpers Ã¢â‚¬â€ canonical targeting

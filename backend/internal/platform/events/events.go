@@ -82,4 +82,16 @@ const (
 	EventSellerSubscriptionActivated = "seller.subscription.activated"
 	EventSellerSubscriptionExpired   = "seller.subscription.expired"
 	EventSellerSubscriptionExpiring  = "seller.subscription.expiring"
+
+	// Identity address lifecycle event consumed by Commerce projections.
+	// Payload is limited to user/geography references (no PII).
+	EventIdentityAddressChanged = "identity.address.changed"
+
+	// Campaign/auction fulfillment
+	EventAuctionOrderCreated = "auction.order.created"
+
+	// Pricing token checkout consumption + compensation events, written in the
+	// Pricing/Promotion local transaction.
+	EventPricingTokenConsumed = "pricing.token.consumed"
+	EventPricingTokenReleased = "pricing.token.released"
 )

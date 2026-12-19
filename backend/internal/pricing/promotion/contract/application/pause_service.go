@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/hishumi/backend/internal/audit"
 	"github.com/hishumi/backend/internal/pricing/promotion/contract/entity"
-	"github.com/hishumi/backend/internal/pricing/promotion/cutover"
 	promoentity "github.com/hishumi/backend/internal/pricing/promotion/entity"
 	"github.com/hishumi/backend/pkg/db"
 	"go.uber.org/zap"
@@ -87,7 +87,14 @@ func (s *PromotionContractService) Pause(ctx context.Context, input PauseInput) 
 		return fmt.Errorf("PausePromotion: seller_id and contract_id required")
 	}
 	return s.db.WithTx(ctx, func(tx db.Tx) error {
-		return s.pauseTx(ctx, tx, input.ContractID, &input.SellerID, entity.PauseSellerRequested)
+		if err := s.pauseTx(ctx, tx, input.ContractID, &input.SellerID, entity.PauseSellerRequested); err != nil {
+			return err
+		}
+		return s.recordAuditTx(ctx, tx, audit.UserEntry(
+			input.SellerID, audit.ActionPromotionContractPaused,
+			audit.TargetTypePromotionContract, input.ContractID,
+			map[string]any{"pause_reason": entity.PauseSellerRequested.String()},
+		))
 	})
 }
 
@@ -97,31 +104,6 @@ type AdminStopInput struct {
 	// AdminID is the acting Admin. System/test callers may leave it nil; the
 	// history then records a system actor rather than fabricating an Admin.
 	AdminID uuid.UUID
-}
-
-// StopByAdmin terminates a running contract on the platform's behalf.
-//
-// It runs the SAME canonical finalization boundary as the seller stop path
-// (one finalization authority) minus the ownership check, recording
-// ADMIN_STOPPED. A paused contract is stoppable: the seller may be unable to
-// resume (object ineligible), and leaving the allocation locked forever would
-// be worse than a truthful admin termination.
-func (s *PromotionContractService) StopByAdmin(ctx context.Context, input AdminStopInput) error {
-	if input.ContractID == uuid.Nil {
-		return fmt.Errorf("StopByAdmin: contract_id required")
-	}
-	action := ""
-	actorType := "system"
-	var actorID *uuid.UUID
-	if input.AdminID != uuid.Nil {
-		action = "admin_stop"
-		actorType = "admin"
-		actorID = &input.AdminID
-	}
-	return s.db.WithTx(ctx, func(tx db.Tx) error {
-		return s.finalizeWithFundingLock(ctx, tx, input.ContractID, nil,
-			entity.TerminalAdminStopped, action, actorType, actorID)
-	})
 }
 
 // PauseBySystem pauses a contract on the platform's behalf (Owner decision
@@ -141,13 +123,25 @@ func (s *PromotionContractService) PauseBySystem(ctx context.Context, contractID
 		if err != nil {
 			return err
 		}
-		return s.emitCampaignEvent(ctx, tx, "promotion.campaign.auto_paused", c, map[string]any{
+		if err := s.emitCampaignEvent(ctx, tx, "promotion.campaign.auto_paused", c, map[string]any{
 			"contract_id":  c.ID.String(),
 			"seller_id":    c.SellerID.String(),
 			"kind":         string(c.Kind),
 			"status":       string(c.Status),
 			"pause_reason": string(c.PauseReason),
-		})
+		}); err != nil {
+			return err
+		}
+		return s.recordAuditTx(ctx, tx, audit.SystemEntry(
+			audit.ActorTypeSystem, "worker.promotion_operability_sweep",
+			audit.ActionPromotionContractAutoPaused, audit.TargetTypePromotionContract, c.ID,
+			map[string]any{
+				"kind":         string(c.Kind),
+				"seller_id":    c.SellerID.String(),
+				"status":       string(c.Status),
+				"pause_reason": string(c.PauseReason),
+			},
+		))
 	})
 }
 
@@ -162,11 +156,6 @@ func (s *PromotionContractService) pauseTx(
 	sellerID *uuid.UUID,
 	reason entity.PauseReason,
 ) error {
-	// Cutover freeze: first lock in the transaction. Covers Pause and
-	// PauseBySystem through this single boundary.
-	if err := cutover.AssertWritable(ctx, tx); err != nil {
-		return err
-	}
 	if !reason.IsValid() {
 		return fmt.Errorf("pause promotion contract: invalid pause reason %q", reason)
 	}
@@ -231,7 +220,13 @@ func (s *PromotionContractService) Resume(ctx context.Context, input ResumeInput
 		return fmt.Errorf("ResumePromotion: seller_id and contract_id required")
 	}
 	return s.db.WithTx(ctx, func(tx db.Tx) error {
-		return s.resumeTx(ctx, tx, input.ContractID, &input.SellerID)
+		if err := s.resumeTx(ctx, tx, input.ContractID, &input.SellerID); err != nil {
+			return err
+		}
+		return s.recordAuditTx(ctx, tx, audit.UserEntry(
+			input.SellerID, audit.ActionPromotionContractResumed,
+			audit.TargetTypePromotionContract, input.ContractID, nil,
+		))
 	})
 }
 
@@ -241,10 +236,6 @@ func (s *PromotionContractService) resumeTx(
 	contractID uuid.UUID,
 	sellerID *uuid.UUID,
 ) error {
-	// Cutover freeze: first lock in the transaction.
-	if err := cutover.AssertWritable(ctx, tx); err != nil {
-		return err
-	}
 	c, err := s.repo.GetForUpdate(ctx, tx, contractID)
 	if err != nil {
 		return err
@@ -326,7 +317,7 @@ func (s *PromotionContractService) resumeEligible(
 		}
 		return s.operability.CheckOperability(ctx, string(tt), tid)
 	}
-	target, err := s.targets.ResolveEffectiveTarget(ctx, tx, c.ID, checker)
+	target, err := s.resolveTargetForContract(ctx, tx, c, checker)
 	if err != nil {
 		return fmt.Errorf("%w: target operability: %v", ErrPromotionResumeIneligible, err)
 	}
@@ -335,12 +326,16 @@ func (s *PromotionContractService) resumeEligible(
 	}
 
 	// Remaining allocation must still be positive (a contract that spent its
-	// entire budget cannot deliver again).
-	balance, err := s.ledger.GetAccountBalanceForUpdate(ctx, tx, c.AllocationAccountID)
+	// entire budget cannot deliver again). Read through the Finance query
+	// contract; Promotion never touches the ledger repository directly.
+	if s.promotionFinance == nil {
+		return fmt.Errorf("promotion finance port is not configured")
+	}
+	balance, err := s.promotionFinance.PromotionAllocationBalance(ctx, c.ID, c.SellerID)
 	if err != nil {
 		return fmt.Errorf("read promotion allocation balance: %w", err)
 	}
-	if balance.Int64() <= 0 {
+	if balance <= 0 {
 		return fmt.Errorf("%w: allocation exhausted", ErrPromotionResumeIneligible)
 	}
 	return nil

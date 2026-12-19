@@ -47,6 +47,8 @@ type WhitelistAuditCursor struct {
 
 // WhitelistAuditRepository is the read/append contract for pilot whitelist
 // audit history, persisted through the canonical AuditPort (audit_records).
+// AppendTx participates in the caller's transaction so whitelist mutation and
+// its audit record commit or roll back atomically.
 type WhitelistAuditRepository interface {
 	Append(ctx context.Context, rec WhitelistAuditRecord) error
 	List(ctx context.Context, limit int, cursor *WhitelistAuditCursor) ([]WhitelistAuditRecord, error)
@@ -67,7 +69,9 @@ func NewWhitelistAuditRepository(database *db.DB) WhitelistAuditRepository {
 	}
 }
 
-func (r *WhitelistAuditRepositoryImpl) Append(ctx context.Context, rec WhitelistAuditRecord) error {
+// AppendTx writes one whitelist audit record via canonical AuditPort RecordTx
+// inside the caller's transaction (atomic with a DB-backed whitelist mutation).
+func (r *WhitelistAuditRepositoryImpl) AppendTx(ctx context.Context, tx db.Tx, rec WhitelistAuditRecord) error {
 	metadata := map[string]any{
 		"whitelist_action": rec.Action,
 		"source":           rec.Source,
@@ -100,7 +104,15 @@ func (r *WhitelistAuditRepositoryImpl) Append(ctx context.Context, rec Whitelist
 		SourceDomain: "finance.payout",
 		Metadata:     metadata,
 	}
-	return r.port.Record(ctx, entry)
+	return r.port.RecordTx(ctx, tx, entry)
+}
+
+// Append writes one whitelist audit record in its own canonical transaction
+// using RecordTx (never the legacy Record helper).
+func (r *WhitelistAuditRepositoryImpl) Append(ctx context.Context, rec WhitelistAuditRecord) error {
+	return r.db.WithTx(ctx, func(tx db.Tx) error {
+		return r.AppendTx(ctx, tx, rec)
+	})
 }
 
 func (r *WhitelistAuditRepositoryImpl) List(ctx context.Context, limit int, cursor *WhitelistAuditCursor) ([]WhitelistAuditRecord, error) {

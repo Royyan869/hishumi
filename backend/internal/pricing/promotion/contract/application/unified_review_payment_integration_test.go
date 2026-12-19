@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	billingentity "github.com/hishumi/backend/internal/finance/billing/entity"
-	"github.com/hishumi/backend/internal/identity/auth"
 	"github.com/hishumi/backend/internal/pricing/promotion/contract/application"
 	"github.com/hishumi/backend/internal/pricing/promotion/contract/entity"
 	deliveryApp "github.com/hishumi/backend/internal/pricing/promotion/delivery/application"
@@ -350,9 +348,8 @@ func (h *chainHarness) createBillingForContract(t *testing.T, seller, contractID
 	t.Helper()
 	var id uuid.UUID
 	err := h.tdb.WithTx(context.Background(), func(tx db.Tx) error {
-		b, err := h.billing.CreateBillingTransaction(
-			context.Background(), tx, auth.SystemCallerID, seller, contractID,
-			billingentity.TypePromotionContractFunding, money.New(amount), 0,
+		b, err := h.billing.CreatePromotionFundingBilling(
+			context.Background(), tx, seller, contractID, money.New(amount),
 		)
 		if err != nil {
 			return err

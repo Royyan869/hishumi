@@ -889,10 +889,10 @@ class PromotedSearchItemDto {
   /// Canonical contract identity (promotion_contracts.id) carried on the
   /// wire as `contract_id`. The legacy `promotion_instance_id` key is purged.
   final String contractId;
-  // Canonical target kinds: for_sale, auction, external_creative.
-  // (The historical external_product value is archive-only and never
+  // Canonical target kinds: for_sale, auction, external_ad.
+  // (The historical external_product/external_creative values are archive-only and never
   // produced by new campaigns.)
-  final String targetType; // for_sale, auction, external_creative
+  final String targetType; // for_sale, auction, external_ad
   final int injectAt; // 0-based index to insert before in organic list
 
   // Common

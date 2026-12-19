@@ -188,6 +188,10 @@ var knownProducedEvents = []string{
 	// Presence events
 	"presence.last_seen_record",
 
+	// Pricing token consumption/release audit events (local Pricing transaction)
+	"pricing.token.consumed",
+	"pricing.token.released",
+
 	// Seller tier events
 	"seller.tier.upgraded",
 	"seller.tier.downgraded",
@@ -201,6 +205,7 @@ var knownProducedEvents = []string{
 	"promotion.campaign.admin_stopped",
 	"promotion.campaign.completed",
 	"promotion.campaign.auto_paused",
+	"promotion.qualified_impression.recorded",
 
 	// External product review events
 

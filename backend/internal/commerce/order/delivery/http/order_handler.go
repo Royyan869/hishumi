@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	auctionEntity "github.com/hishumi/backend/internal/commerce/auction/entity"
 	orderApp "github.com/hishumi/backend/internal/commerce/order/application"
+	checkoutApp "github.com/hishumi/backend/internal/commerce/order/checkout"
 	orderDTO "github.com/hishumi/backend/internal/commerce/order/delivery/http/dto"
 	orderEntity "github.com/hishumi/backend/internal/commerce/order/entity"
 	orderRepo "github.com/hishumi/backend/internal/commerce/order/infrastructure/repository"
@@ -22,8 +23,6 @@ import (
 	orderrepository "github.com/hishumi/backend/internal/commerce/order/repository"
 	resolutionApp "github.com/hishumi/backend/internal/commerce/order/resolution/application"
 	resolutionEntity "github.com/hishumi/backend/internal/commerce/order/resolution/entity"
-	paymentmethodentity "github.com/hishumi/backend/internal/commerce/paymentmethod/entity"
-	paymentmethodrepo "github.com/hishumi/backend/internal/commerce/paymentmethod/infrastructure/repository"
 	commerceShared "github.com/hishumi/backend/internal/commerce/shared"
 	shippingApp "github.com/hishumi/backend/internal/commerce/shipping/application"
 	shippingquoteEntity "github.com/hishumi/backend/internal/commerce/shipping/quote/entity"
@@ -45,16 +44,15 @@ import (
 
 // OrderHandler handles HTTP requests for order operations.
 type OrderHandler struct {
-	queryService        *orderApp.OrderQueryService
-	orderService        *orderApp.OrderService
-	refundService       *refundApp.RefundService
-	resolutionService   *resolutionApp.Service
-	orderRepository     orderrepository.OrderRepository
-	pricingTokenService *pricingtokenapp.PricingTokenService
-	roleChecker         auth.RoleChecker
-	idempotencyRepo     *idempotencyRepo.Repository
-	paymentMethodRepo   *paymentmethodrepo.PaymentMethodRepository
-	purchasePreflight   *orderApp.OrderPreflightService
+	queryService      *orderApp.OrderQueryService
+	orderService      *orderApp.OrderService
+	refundService     *refundApp.RefundService
+	resolutionService *resolutionApp.Service
+	orderRepository   orderrepository.OrderRepository
+	roleChecker       auth.RoleChecker
+	idempotencyRepo   *idempotencyRepo.Repository
+	purchasePreflight *orderApp.OrderPreflightService
+	checkout          *checkoutApp.Orchestrator
 	// ratingReader is the canonical RatingReader (read-only boundary into the
 	// rating domain) used to resolve the rating-existence fact that gates the
 	// Decision V2 rate action. Obtained ONLY through the rating domain factory.
@@ -68,7 +66,7 @@ func NewOrderHandler(
 	queryService *orderApp.OrderQueryService,
 	orderService *orderApp.OrderService,
 	refundService *refundApp.RefundService,
-	pricingTokenService *pricingtokenapp.PricingTokenService,
+	_ *pricingtokenapp.PricingTokenService,
 	roleChecker auth.RoleChecker,
 	db *db.DB,
 	log *zap.Logger,
@@ -80,28 +78,27 @@ func NewOrderHandler(
 	// resolve the rating-existence fact that gates the Decision V2 rate action.
 	ratingFactory := ratingApp.NewRatingDomainFactory()
 	return &OrderHandler{
-		queryService:        queryService,
-		orderService:        orderService,
-		refundService:       refundService,
-		orderRepository:     orderRepo.NewOrderRepository(),
-		pricingTokenService: pricingTokenService,
-		roleChecker:         roleChecker,
-		idempotencyRepo:     idempotencyRepo.NewRepository(),
-		ratingReader:        ratingFactory.GetReader(),
-		db:                  db,
-		log:                 log,
+		queryService:    queryService,
+		orderService:    orderService,
+		refundService:   refundService,
+		orderRepository: orderRepo.NewOrderRepository(),
+		roleChecker:     roleChecker,
+		idempotencyRepo: idempotencyRepo.NewRepository(),
+		ratingReader:    ratingFactory.GetReader(),
+		db:              db,
+		log:             log,
 	}
-}
-
-// SetPaymentMethodRepo wires the canonical payment-method authority used to
-// bind the buyer's pre-order method selection to the order at creation.
-func (h *OrderHandler) SetPaymentMethodRepo(r *paymentmethodrepo.PaymentMethodRepository) {
-	h.paymentMethodRepo = r
 }
 
 // SetResolutionService wires the canonical Resolution Case read authority.
 func (h *OrderHandler) SetResolutionService(s *resolutionApp.Service) {
 	h.resolutionService = s
+}
+
+// SetCheckoutOrchestrator wires the canonical durable checkout process manager.
+// CreateOrder fails closed while this is unwired.
+func (h *OrderHandler) SetCheckoutOrchestrator(o *checkoutApp.Orchestrator) {
+	h.checkout = o
 }
 
 // SetPurchasePreflightService wires the canonical read-only Buy KYC preflight.
@@ -1151,6 +1148,15 @@ func (h *OrderHandler) CreateOrder(c *gin.Context) {
 
 	// Validate: either shipping_option_id or shipping_quote_id must be provided
 	hasShippingQuote := req.ShippingQuoteID != nil && *req.ShippingQuoteID != ""
+	var shippingQuoteID *uuid.UUID
+	if hasShippingQuote {
+		parsed, perr := uuid.Parse(*req.ShippingQuoteID)
+		if perr != nil {
+			response.BadRequest(c, "Invalid shipping_quote_id")
+			return
+		}
+		shippingQuoteID = &parsed
+	}
 	if shippingSetupID == uuid.Nil && !hasShippingQuote {
 		response.BadRequest(c, "Either shipping_option_id or shipping_quote_id must be provided")
 		return
@@ -1160,155 +1166,29 @@ func (h *OrderHandler) CreateOrder(c *gin.Context) {
 		return
 	}
 
-	// ============================================================
-	// PRICING TOKEN VALIDATION AND SNAPSHOT CREATION
-	// ============================================================
-	// The pricing token is validated WITHIN the transaction to ensure atomicity.
-	// This prevents race conditions and ensures the token is used exactly once.
-	//
-	// IMPORTANT: All pricing data (quantity, prices, fees) comes from the token.
-	// The frontend CANNOT manipulate pricing - the token is the single source of truth.
-	var pricingSnapshot *orderApp.PricingSnapshot
-
-	// Execute within transaction
-	var order *orderEntity.Order
-	err = h.db.WithTx(ctx, func(tx db.Tx) error {
-		// Step 1: Validate pricing token under row lock before order creation.
-		// Consumption happens only after a real order ID exists in this same transaction.
-		validatedToken, err := h.pricingTokenService.ValidateForOrderLocked(
-			ctx,
-			tx,
-			tokenID,
-			userID,
-			productID,
-			req.SourceType,
-			sourceID,
-			0, // Quantity from token, not request
-			addressID,
-			shippingSetupID,
-		)
-		if err != nil {
-			return fmt.Errorf("pricing token validation failed: %w", err)
-		}
-
-		// Step 2: Build pricing snapshot from validated token
-		// This snapshot is the ONLY source of truth for order pricing
-		pricingSnapshot = orderApp.BuildPricingSnapshotFromToken(validatedToken)
-
-		// Step 2.5 is deferred to each settlement branch below: the payment
-		// method rule is settlement-specific (required + bound for for_sale and
-		// auction buy-now; must be omitted for auction bid-win, whose method is
-		// chosen at Order Detail and bound by the first POST /payments).
-
-		// N8-B defense-in-depth: fail fast if token↔request negotiation binding mismatched
-		// Canonical enforcement remains in OrderCreationService after rows are locked.
-		tokenNegID := validatedToken.NegotiationID
-		if (tokenNegID == nil) != (negotiationID == nil) {
-			return fmt.Errorf("negotiation binding mismatch: token negotiation_id=%v, request negotiation_id=%v", tokenNegID, negotiationID)
-		}
-		if tokenNegID != nil && negotiationID != nil && *tokenNegID != *negotiationID {
-			return fmt.Errorf("negotiation binding mismatch: token=%s request=%s", tokenNegID.String(), negotiationID.String())
-		}
-
-		switch sourceType {
-		case orderEntity.OrderSourceForSale:
-			// Step 2.5 (for_sale): BIND THE BUYER'S PRE-ORDER PAYMENT METHOD.
-			// The buyer chose a method (and saw its fee) BEFORE this order. The
-			// backend recomputes F from the canonical method authority on the cash
-			// base and folds the agreed final amount into the snapshot the order
-			// persists. The client never submits a fee or total.
-			if err := h.applySelectedPaymentMethod(ctx, tx, req.PaymentMethodCode, req.PaymentMethodQuoteVersion, validatedToken, pricingSnapshot); err != nil {
-				return err
-			}
-
-			// Step 3: Prepare input with pricing snapshot
-			// CRITICAL: Quantity comes from token, NOT from request
-			// Frontend cannot manipulate quantity or pricing
-			// Idempotency key is guaranteed non-empty by the header check above.
-			input := orderApp.CreateFromSaleSurfaceInput{
-				ProductID:       productID,
-				SourceType:      sourceType,
-				SourceID:        sourceID,
-				BuyerID:         userID,
-				Quantity:        validatedToken.Quantity, // From token, not request
-				AddressID:       addressID,
-				ShippingSetupID: shippingSetupID,
-				ProvinceCode:    req.ProvinceCode,
-				CityCode:        req.CityCode,
-				IdempotencyKey:  &idempotencyKey,
-				NegotiationID:   negotiationID,   // Optional negotiation context
-				PricingSnapshot: pricingSnapshot, // PRICING FROM TOKEN
-				PricingTokenID:  &tokenID,        // Store token ID (prevents double-ordering)
-				// Explicit per-order recipient contact (REQUIRED; the creation
-				// service rejects missing/blank/invalid values — no fallback).
-				RecipientName:  req.RecipientName,
-				RecipientPhone: req.RecipientPhone,
-				// Exact buyer-selected method identity, bound to the order and
-				// enforced by POST /payments.
-				PaymentMethodCode: &req.PaymentMethodCode,
-			}
-
-			// Step 4: Create order using pricing snapshot
-			order, err = h.orderService.CreateFromSaleSurface(ctx, tx, input)
-			if err != nil {
-				return err
-			}
-		case orderEntity.OrderSourceAuction:
-			// Settlement type, winner, price, seller and shipping anchor are
-			// derived and proven inside OrderCreationService from the locked
-			// Auction and authoritative pricing token. The handler only binds
-			// the selected payment method when the client supplied one (buy-now);
-			// bid-win arrives without a method and the service rejects a method
-			// supplied for a bid-win obligation.
-			var paymentMethodCode *string
-			if req.PaymentMethodCode != "" {
-				if err := h.applySelectedPaymentMethod(ctx, tx, req.PaymentMethodCode, req.PaymentMethodQuoteVersion, validatedToken, pricingSnapshot); err != nil {
-					return err
-				}
-				code := req.PaymentMethodCode
-				paymentMethodCode = &code
-			}
-
-			order, err = h.orderService.CreateFromAuction(ctx, tx, orderApp.CreateFromAuctionInput{
-				AuctionID:         sourceID,
-				ProductID:         productID,
-				BuyerID:           userID,
-				AddressID:         addressID,
-				ShippingSetupID:   shippingSetupID,
-				ProvinceCode:      req.ProvinceCode,
-				CityCode:          req.CityCode,
-				PricingSnapshot:   pricingSnapshot,
-				IdempotencyKey:    &idempotencyKey,
-				RecipientName:     req.RecipientName,
-				RecipientPhone:    req.RecipientPhone,
-				PaymentMethodCode: paymentMethodCode,
-			})
-			if err != nil {
-				return err
-			}
-		default:
-			return fmt.Errorf("source_type must be for_sale or auction")
-		}
-
-		// Step 5: Mark token used with the real order ID in the same transaction.
-		// RECOVERY EXEMPTION: an idempotent replay (same idempotency key, or
-		// the same shipping quote) returns the PRE-EXISTING order, whose
-		// PricingTokenID is the ORIGINAL token — never the current request
-		// token. Consuming the new token here would link a second token to
-		// the same order (violates UNIQUE idx_pricing_tokens_order_id) and
-		// record discount quota for an order that was never created from it.
-		// A fresh order always carries the current token, so the comparison
-		// below is structural, not coincidental: same-token replays never
-		// reach this point (ValidateForOrderLocked rejects used tokens before
-		// the service runs), and legacy orders without a token take the
-		// recovery branch (fail-closed: never consume on replay).
-		if order.PricingTokenID != nil && *order.PricingTokenID == tokenID {
-			if err := h.pricingTokenService.FinalizeOrderConsumption(ctx, tx, validatedToken, order.ID); err != nil {
-				return fmt.Errorf("pricing token consume failed: %w", err)
-			}
-		}
-
-		return nil
+	// AP-04: checkout runs through the durable process manager. Each domain
+	// mutation uses its own local transaction; no shared DB transaction spans
+	// Order, PricingToken, Discount and Auction.
+	if h.checkout == nil {
+		response.InternalServerError(c, "Checkout orchestrator not configured")
+		return
+	}
+	order, err := h.checkout.CreateOrder(ctx, checkoutApp.CreateOrderInput{
+		BuyerID:            userID,
+		IdempotencyKey:     idempotencyKey,
+		ProductID:          productID,
+		SourceType:         sourceType,
+		SourceID:           sourceID,
+		Quantity:           req.Quantity,
+		AddressID:          addressID,
+		ShippingSetupID:    shippingSetupID,
+		ShippingQuoteID:    shippingQuoteID,
+		NegotiationID:      negotiationID,
+		RecipientName:      req.RecipientName,
+		RecipientPhone:     req.RecipientPhone,
+		PricingToken:       tokenID,
+		PaymentMethodCode:  req.PaymentMethodCode,
+		PaymentMethodQuote: req.PaymentMethodQuoteVersion,
 	})
 
 	if err != nil {
@@ -1447,12 +1327,12 @@ func (h *OrderHandler) CreateOrder(c *gin.Context) {
 			response.BadRequest(c, "Bid-win orders are created without a payment method; choose one when paying from the order")
 			return
 		}
-		if errors.Is(err, errPaymentMethodQuoteVersionRequired) {
+		if errors.Is(err, checkoutApp.ErrPaymentMethodQuoteVersionRequired) {
 			response.Error(c, http.StatusBadRequest, "PAYMENT_METHOD_QUOTE_REQUIRED",
 				"Payment method quote version is required; reload payment methods")
 			return
 		}
-		if errors.Is(err, errPaymentMethodQuoteChanged) {
+		if errors.Is(err, checkoutApp.ErrPaymentMethodQuoteChanged) {
 			response.Error(c, http.StatusConflict, "PAYMENT_METHOD_QUOTE_CHANGED",
 				"Payment fee quote has changed; reload payment methods")
 			return
@@ -1984,70 +1864,4 @@ func (h *OrderHandler) CancelOrder(c *gin.Context) {
 		"status":       updatedOrder.Status,
 		"cancelled_at": updatedOrder.UpdatedAt,
 	})
-}
-
-// applySelectedPaymentMethod binds the buyer's pre-order payment-method choice
-// to the order being created. It resolves the method from the canonical
-// payment-method authority, verifies that its fee configuration is still the
-// exact version disclosed to the buyer, computes the buyer fee F on the cash
-// base (escrow; fee-on-base, never fee-on-fee), and writes the agreed final
-// amount onto the pricing snapshot the order persists:
-//
-//	service_fee_amount   = F
-//	total_payable_amount = escrow + F
-//
-// total_payable_amount is the snapshot integrity invariant: escrow + F —
-// exactly the amount disclosed pre-order by GET /payments/pre-order-methods.
-//
-// There is NO client fee/total authority: the client supplies only method_code
-// and the opaque quote version from that disclosure.
-var (
-	errPaymentMethodQuoteVersionRequired = errors.New("payment_method_quote_version is required")
-	errPaymentMethodQuoteChanged         = errors.New("payment method quote has changed")
-)
-
-func (h *OrderHandler) applySelectedPaymentMethod(
-	ctx context.Context,
-	tx db.Tx,
-	methodCode string,
-	quoteVersion string,
-	token *pricingtokenentity.PricingToken,
-	snapshot *orderApp.PricingSnapshot,
-) error {
-	if h.paymentMethodRepo == nil {
-		return fmt.Errorf("payment method repository not configured")
-	}
-	if methodCode == "" {
-		return fmt.Errorf("payment_method_code is required")
-	}
-	if quoteVersion == "" {
-		return errPaymentMethodQuoteVersionRequired
-	}
-	method, err := h.paymentMethodRepo.GetByCode(ctx, tx, methodCode)
-	if err != nil {
-		return fmt.Errorf("invalid payment method %q: %w", methodCode, err)
-	}
-	if !method.Enabled {
-		return fmt.Errorf("payment method is disabled: %s", methodCode)
-	}
-	// VERSION LOCK: both the version comparison and the fee calculation below
-	// read the SAME row inside the order transaction. If an admin edit commits
-	// first, this rejects; if it commits later, this order keeps the version it
-	// actually charged.
-	if method.ConfigVersion() != quoteVersion {
-		return errPaymentMethodQuoteChanged
-	}
-	cash := token.EscrowAmount
-	fee, err := paymentmethodentity.CalculateFee(cash, *method)
-	if err != nil {
-		return fmt.Errorf("failed to calculate payment fee for %q: %w", methodCode, err)
-	}
-	snapshot.ServiceFeeAmount = fee
-	snapshot.TotalPayableAmount = token.EscrowAmount.Add(fee)
-	// Expiry policy is derived from the method actually bound to the order,
-	// never from the builder's unbound placeholder. For-sale and buy-now both
-	// reach this binder before the order is finalized; bid-win keeps the
-	// auction-owned expiry window.
-	snapshot.PaymentMethod = orderApp.PaymentMethodClassForCode(method.Code)
-	return nil
 }

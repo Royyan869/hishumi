@@ -78,7 +78,7 @@ func newWhitelistAuditRouter(repo withdrawrepo.WhitelistAuditRepository, withCap
 	router.Use(func(c *gin.Context) {
 		caps := []string{}
 		if withCap {
-			caps = []string{"finance.withdraw.read"}
+			caps = []string{capability.CapFinancePayoutWhitelistAuditRead.String()}
 		}
 		actor := &capabilityEntity.Actor{ID: uuid.New(), Role: "admin", Capabilities: caps}
 		c.Request = c.Request.WithContext(capability.WithActor(c.Request.Context(), actor))
@@ -208,6 +208,28 @@ func TestListWhitelistAudit_KeysetContract(t *testing.T) {
 		router.ServeHTTP(w, req)
 
 		assert.Equal(t, http.StatusForbidden, w.Code)
+	})
+
+	t.Run("finance.withdraw.read alone does not grant whitelist audit access", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		router := gin.New()
+		router.Use(func(c *gin.Context) {
+			actor := &capabilityEntity.Actor{
+				ID:           uuid.New(),
+				Role:         "admin",
+				Capabilities: []string{"finance.withdraw.read"},
+			}
+			c.Request = c.Request.WithContext(capability.WithActor(c.Request.Context(), actor))
+			c.Next()
+		})
+		handler := &AdminPayoutHandler{whitelistAuditRepo: &fakeWhitelistAuditRepo{records: recs}, log: zap.NewNop()}
+		router.GET("/admin/payouts/whitelist/audit", handler.ListWhitelistAudit)
+
+		w := httptest.NewRecorder()
+		req, _ := http.NewRequest("GET", "/admin/payouts/whitelist/audit", nil)
+		router.ServeHTTP(w, req)
+		assert.Equal(t, http.StatusForbidden, w.Code,
+			"whitelist audit requires the dedicated capability, not finance.withdraw.read")
 	})
 }
 

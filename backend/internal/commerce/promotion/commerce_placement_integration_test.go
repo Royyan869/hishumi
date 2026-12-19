@@ -297,11 +297,6 @@ func (h *harness) activeContract(
 			VALUES ($1,$2,$3,0,NOW())
 		`, uuid.New(), target, assetID)
 		require.NoError(t, err)
-		_, err = h.tdb.Pool().Exec(context.Background(), `
-			INSERT INTO promotion_contract_targets (id, contract_id, target_type, target_id, position, added_at)
-			VALUES ($1,$2,'external_creative',$3,0,NOW())
-		`, uuid.New(), contractID, target)
-		require.NoError(t, err)
 		c, err := h.svc.Get(context.Background(), seller, contractID)
 		require.NoError(t, err)
 		return c

@@ -12,7 +12,6 @@ import (
 	billingrepo "github.com/hishumi/backend/internal/finance/billing/infrastructure/repository"
 	"github.com/hishumi/backend/internal/identity/auth"
 	paymentrepo "github.com/hishumi/backend/internal/integration/payment/infrastructure/repository"
-	"github.com/hishumi/backend/internal/pricing/promotion/cutover"
 	"github.com/hishumi/backend/pkg/database"
 	"github.com/hishumi/backend/pkg/db"
 	"github.com/jackc/pgx/v5"
@@ -198,11 +197,6 @@ func (s *BillingPaymentInitiationService) claimBillingPaymentWithActive(
 	var out *paymentrepo.Payment
 	var deadline time.Time
 	err := s.db.WithTx(ctx, func(tx db.Tx) error {
-		// Cutover freeze: first lock, before the payment row lock. Freeze-first
-		// order is preserved on this shape.
-		if err := cutover.AssertWritable(ctx, tx); err != nil {
-			return err
-		}
 		payment, err := s.paymentRepo.GetByIDForUpdate(ctx, tx, activePaymentID)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -296,12 +290,6 @@ func (s *BillingPaymentInitiationService) claimBillingPaymentWithoutActive(
 	var out *paymentrepo.Payment
 	var deadline time.Time
 	err := s.db.WithTx(ctx, func(tx db.Tx) error {
-		// Cutover freeze: first lock, before the billing row lock.
-		// If an active payment appears under the billing lock the
-		// transaction still rolls back and restarts with Shape 1.
-		if err := cutover.AssertWritable(ctx, tx); err != nil {
-			return err
-		}
 		billing, err := s.billingRepo.GetForUpdate(ctx, tx, billingID)
 		if err != nil {
 			return err

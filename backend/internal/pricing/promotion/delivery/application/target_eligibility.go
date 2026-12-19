@@ -16,7 +16,7 @@ import (
 //
 // The concrete implementation is the existing canonical OperabilityChecker
 // (internal/pricing/promotion/application.OperabilityCheckerImpl), which
-// reads For Sale / Auction / External Product authority directly. This
+// reads For Sale / Auction / External Advertisement authority directly. This
 // domain deliberately does NOT duplicate commerce lifecycle state.
 type TargetEligibility interface {
 	// CheckOperability reports whether the target is still operable for

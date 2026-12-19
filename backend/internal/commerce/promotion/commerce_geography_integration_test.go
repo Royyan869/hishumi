@@ -110,11 +110,6 @@ func (h *harness) cityTargetedContract(
 		`, uuid.New(), target, assetID)
 		require.NoError(t, err)
 		_, err = h.tdb.Pool().Exec(context.Background(), `
-			INSERT INTO promotion_contract_targets (id, contract_id, target_type, target_id, position, added_at)
-			VALUES ($1,$2,'external_creative',$3,0,NOW())
-		`, uuid.New(), contractID, target)
-		require.NoError(t, err)
-		_, err = h.tdb.Pool().Exec(context.Background(), `
 			INSERT INTO promotion_contract_geographies (contract_id, city_id, city_name, province_id)
 			VALUES ($1,$2,'Test City','prov-test')
 		`, contractID, cityID)
@@ -304,8 +299,8 @@ func TestCommerceGeography_InternalAndExternalFollowSameRule(t *testing.T) {
 	// External (ad creative) contract in the SAME target city.
 	externalSeller := h.newSeller(t)
 	h.seedCredit(t, externalSeller, 30_000)
-	productID := h.seedExternalProduct(t, externalSeller)
-	h.cityTargetedContract(t, externalSeller, productID, contractEntity.KindExternal, "external_creative", cityID)
+	creativeID := uuid.New()
+	h.cityTargetedContract(t, externalSeller, creativeID, contractEntity.KindExternal, "external_ad", cityID)
 
 	inj := h.buildInjector(t)
 
@@ -320,7 +315,7 @@ func TestCommerceGeography_InternalAndExternalFollowSameRule(t *testing.T) {
 
 	targetType, _ := outIn[0].Payload["target_type"].(string)
 	require.Contains(t,
-		[]string{string("for_sale"), string("external_creative")},
+		[]string{string("for_sale"), string("external_ad")},
 		targetType,
 		"the delivered card must be a billable commerce-kind target")
 
@@ -365,26 +360,4 @@ func (h *harness) ensurePrimaryAddress(t *testing.T, viewer uuid.UUID, provinceC
 			'Jl Test', '12345', true, true, now(), now())
 	`, uuid.New(), viewer, provinceCode, cityCode)
 	require.NoError(t, err)
-}
-
-// seedExternalProduct inserts an approved external product with media.
-func (h *harness) seedExternalProduct(t *testing.T, seller uuid.UUID) uuid.UUID {
-	t.Helper()
-	ctx := context.Background()
-	productID := uuid.New()
-	_, err := h.tdb.Pool().Exec(ctx, `
-		INSERT INTO external_products (
-			id, owner_user_id, title, description, external_url,
-			normalized_external_url, review_status, unsafe_url_flag, created_at, updated_at)
-		VALUES ($1, $2, 'Ad', 'Ad description', 'https://example.test',
-			'https://example.test', 'approved', false, now(), now())
-	`, productID, seller)
-	require.NoError(t, err)
-	_, err = h.tdb.Pool().Exec(ctx, `
-		INSERT INTO external_product_media (
-			id, external_product_id, media_type, storage_key, url, sort_order, created_at)
-		VALUES ($1, $2, 'image', 'images/commerce/ad.jpg', 'https://cdn.test/ad.jpg', 0, now())
-	`, uuid.New(), productID)
-	require.NoError(t, err)
-	return productID
 }

@@ -34,7 +34,7 @@ const (
 	// Seller governance stops (account-level or verification-level)
 	StopReasonSellerGovernance StopReason = "seller_governance"
 
-	// External product stops
+	// External Advertisement stops
 	StopReasonExternalInvalid StopReason = "external_invalid"
 )
 
@@ -91,20 +91,14 @@ func IsReversibleReason(reason string) bool {
 // must survive. This classifier is the single authority the operability sweep
 // uses to distinguish "pause me" from "finalize me".
 //
-// The vocabulary is exactly what OperabilityCheckerImpl emits for
-// external_creative (operability_checker.go) plus the historical
-// external_product archive reasons — a new reason MUST be classified here or
-// the campaign would be finalized instead of paused.
+// The vocabulary is exactly what OperabilityCheckerImpl emits for the
+// external_ad delivery subject (operability_checker.go) — a new reason MUST
+// be classified here or the campaign would be finalized instead of paused.
 func IsObjectIneligibilityReason(reason string) bool {
 	switch reason {
-	case "external_creative_not_found",
-		"external_creative_invalid",
-		"external_creative_missing_media",
-		"external_product_not_found",
-		"external_product_deleted",
-		"external_product_invalid",
-		"external_product_not_approved",
-		"external_product_missing_media":
+	case "external_ad_not_found",
+		"external_ad_invalid",
+		"external_ad_missing_media":
 		return true
 	default:
 		return false

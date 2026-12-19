@@ -489,6 +489,22 @@ func (s *DiscountService) RecordUsage(ctx context.Context, tx db.Tx, discountID,
 	return nil
 }
 
+// ReleaseUsage compensates a previously recorded usage for one order. It is
+// idempotent and must run inside the Pricing domain's local transaction.
+func (s *DiscountService) ReleaseUsage(ctx context.Context, tx db.Tx, discountID, userID, orderID uuid.UUID) error {
+	discount, err := s.repo.GetByIDForUpdate(ctx, tx, discountID)
+	if err != nil {
+		return fmt.Errorf("failed to lock discount for usage release: %w", err)
+	}
+	if discount == nil {
+		return nil
+	}
+	if _, err := s.repo.ReleaseUsage(ctx, tx, discountID, userID, orderID); err != nil {
+		return fmt.Errorf("failed to release discount usage: %w", err)
+	}
+	return nil
+}
+
 // ============================================================================
 // CHECKOUT INTEGRATION
 // ============================================================================
