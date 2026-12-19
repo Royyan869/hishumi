@@ -28,6 +28,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 
 	"github.com/google/uuid"
 	forsaleEntity "github.com/hishumi/backend/internal/commerce/forsale/entity"
@@ -308,13 +309,7 @@ func (r *outboxDeliveryObligationRecorder) RecordForSaleClosedMessage(
 	// Key = one obligation per negotiation session. A session can only be
 	// closed once (closure is terminal), so redelivery of the same lifecycle
 	// event cannot create a second obligation.
-	if err := r.outbox.InsertEvent(
-		ctx,
-		tx,
-		platformevents.EventNegotiationForSaleClosedMessage,
-		session.ID,
-		payload,
-	); err != nil {
+	if err := r.outbox.Append(ctx, tx, outboxpkg.NewEnvelope(platformevents.EventNegotiationForSaleClosedMessage, session.ID, payload)); err != nil {
 		return fmt.Errorf("insert for-sale-closed message obligation: %w", err)
 	}
 	return nil

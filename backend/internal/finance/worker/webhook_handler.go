@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"strings"
 
 	"github.com/google/uuid"
@@ -19,7 +20,7 @@ import (
 // Defined locally so tests can inject a spy without importing the full
 // outbox infrastructure package.
 type webhookOutboxEmitter interface {
-	InsertEvent(ctx context.Context, tx db.Tx, eventType string, entityID uuid.UUID, payload []byte) error
+	Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error
 }
 
 // WebhookStatus represents the status reported by the gateway in a webhook callback.
@@ -413,7 +414,7 @@ func (h *WebhookHandler) handleSuccessCallback(
 		if marshalErr != nil {
 			return fmt.Errorf("marshal withdrawal.completed payload: %w", marshalErr)
 		}
-		if err := h.outboxRepo.InsertEvent(ctx, tx, "withdrawal.completed", withdrawal.ID, payloadBytes); err != nil {
+		if err := h.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope("withdrawal.completed", withdrawal.ID, payloadBytes)); err != nil {
 			return fmt.Errorf("outbox withdrawal.completed: %w", err)
 		}
 	}
@@ -588,7 +589,7 @@ func (h *WebhookHandler) handleFailedCallback(
 		if marshalErr != nil {
 			return fmt.Errorf("marshal withdrawal.failed payload: %w", marshalErr)
 		}
-		if err := h.outboxRepo.InsertEvent(ctx, tx, "withdrawal.failed", withdrawal.ID, payloadBytes); err != nil {
+		if err := h.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope("withdrawal.failed", withdrawal.ID, payloadBytes)); err != nil {
 			return fmt.Errorf("outbox withdrawal.failed: %w", err)
 		}
 	}

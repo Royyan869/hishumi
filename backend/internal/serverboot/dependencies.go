@@ -30,7 +30,6 @@ import (
 	bankaccountHTTP "github.com/hishumi/backend/internal/finance/bankaccount/delivery/http"
 	bankaccountrepo "github.com/hishumi/backend/internal/finance/bankaccount/infrastructure/repository"
 	auditApp "github.com/hishumi/backend/internal/governance/audit/application"
-	auditRepo "github.com/hishumi/backend/internal/governance/audit/repository"
 	"github.com/hishumi/backend/internal/identity/auth"
 	authHTTP "github.com/hishumi/backend/internal/identity/auth/delivery/http"
 	biddingApp "github.com/hishumi/backend/internal/interaction/bidding/application"
@@ -544,7 +543,7 @@ func InitServices(
 	var workerLifecycle []workerLifecycleEntry
 
 	// ===== AUTH MODULE =====
-	adminAuditLogger := audit.NewAdminAuditLoggerDB(db.Pgx().Pool())
+	adminAuditLogger := audit.NewSQLPort(db.Pgx().Pool())
 	roleChecker := auth.NewRoleCheckerDB(db.Pgx(), adminAuditLogger)
 	accountStatusChecker := auth.NewAccountStatusCheckerDB(db.Pgx())
 
@@ -656,8 +655,7 @@ func InitServices(
 	// ===== OBSERVABILITY: AUDIT EVENT SYSTEM =====
 	// Initialize audit event repository and service
 	// This provides comprehensive logging of all critical business events
-	auditEventRepository := auditRepo.NewAuditEventRepository()
-	auditService := auditApp.NewAuditService(auditEventRepository, db.Pgx(), log.Logger)
+	auditService := auditApp.NewAuditService(audit.NewSQLPort(db.Pgx().Pool()))
 
 	// Wire up audit service for payment repository
 	paymentRepo.SetAuditService(auditService)
@@ -3272,7 +3270,7 @@ func InitServices(
 	adminSvc := adminApp.NewAdminService(db.Pgx(), adminRepository, adminAuditLogger, outboxRepository)
 
 	// 1.5 Capability Service & Handler - Capability management system
-	capabilitySvc := capabilityApp.NewCapabilityService(capabilityRepository, adminAuditLogger)
+	capabilitySvc := capabilityApp.NewCapabilityService(db.Pgx(), capabilityRepository, adminAuditLogger)
 	capabilityHandler := capabilityHTTP.NewCapabilityHandler(capabilitySvc)
 
 	// Wire capability lister for support ticket admin fanout notifications

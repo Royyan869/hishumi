@@ -4,6 +4,7 @@ package application
 
 import (
 	"context"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"testing"
 	"time"
 
@@ -43,8 +44,7 @@ func (r *fixedOrderRepo) GetForUpdate(context.Context, db.Tx, uuid.UUID) (*order
 
 type noopOutbox struct{}
 
-func (noopOutbox) InsertEvent(context.Context, db.Tx, string, uuid.UUID, []byte) error { return nil }
-func (noopOutbox) InsertEventWithSuffix(context.Context, db.Tx, string, uuid.UUID, []byte, string) error {
+func (noopOutbox) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
 	return nil
 }
 

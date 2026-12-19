@@ -52,7 +52,7 @@ const testDBMigrationLockKey = "hishumi:testdb:migrations"
 // TRUNCATE ... CASCADE also clears tables that reference them (e.g.
 // commerce_restrictions.last_violation_id).
 var appendOnlyTables = map[string]bool{
-	"audit_events":        true,
+	"audit_records":       true,
 	"commerce_violations": true,
 }
 

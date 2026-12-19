@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"time"
 
 	"github.com/google/uuid"
@@ -600,7 +601,7 @@ func (s *RefundService) emitGatewayOutbox(ctx context.Context, tx db.Tx, refund 
 		payload["error"] = *errMsg
 	}
 	bytes, _ := json.Marshal(payload)
-	return s.outboxRepo.InsertEvent(ctx, tx, eventType, refund.ID, bytes)
+	return s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope(eventType, refund.ID, bytes))
 }
 
 // ===========================================================================

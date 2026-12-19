@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -57,7 +58,7 @@ type mutationRealtimeFixture struct {
 
 type mutationRealtimeOutbox struct{}
 
-func (mutationRealtimeOutbox) InsertTx(context.Context, dbpkg.Tx, string, any, string) error {
+func (mutationRealtimeOutbox) Append(ctx context.Context, tx dbpkg.Tx, env outboxpkg.Envelope) error {
 	return nil
 }
 
@@ -65,7 +66,7 @@ func (mutationRealtimeOutbox) InsertTx(context.Context, dbpkg.Tx, string, any, s
 // rollback of the mutation half can be proven (Gate A6).
 type mutationRealtimeFailingOutbox struct{ err error }
 
-func (f *mutationRealtimeFailingOutbox) InsertTx(context.Context, dbpkg.Tx, string, any, string) error {
+func (f *mutationRealtimeFailingOutbox) Append(ctx context.Context, tx dbpkg.Tx, env outboxpkg.Envelope) error {
 	return f.err
 }
 

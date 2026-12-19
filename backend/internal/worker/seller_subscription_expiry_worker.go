@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"sync"
 	"time"
 
@@ -48,7 +49,7 @@ type SellerSubscriptionExpiryWorker struct {
 // OutboxRepository defines the interface for emitting outbox events.
 // This allows the worker to work with both real outbox and mocks.
 type OutboxRepository interface {
-	InsertTx(ctx context.Context, tx db.Tx, eventType string, payload any, idempotencyKey string) error
+	Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error
 }
 
 // NewSellerSubscriptionExpiryWorker creates a new subscription expiry worker.
@@ -276,7 +277,7 @@ func (w *SellerSubscriptionExpiryWorker) processActiveToExpiredOne(
 		"expires_at":      sub.ExpiresAt,
 	}
 
-	if err := w.outbox.InsertTx(ctx, tx, "seller.subscription.expired", payload, idempotencyKey); err != nil {
+	if err := w.outbox.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey("seller.subscription.expired", uuid.Nil, payload, idempotencyKey)); err != nil {
 		return fmt.Errorf("insert outbox event failed: %w", err)
 	}
 
@@ -395,7 +396,7 @@ func (w *SellerSubscriptionExpiryWorker) processExpiringForThreshold(
 				"expires_at":        s.ExpiresAt,
 				"days_until_expiry": t.Days,
 			}
-			return w.outbox.InsertTx(ctx, tx, "seller.subscription.expiring", payload, idempotencyKey)
+			return w.outbox.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey("seller.subscription.expiring", uuid.Nil, payload, idempotencyKey))
 		}); err != nil {
 			w.log.Error("expiring_reminder_emit_failed",
 				zap.String("subscription_id", s.ID.String()),

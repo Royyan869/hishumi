@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"errors"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"strings"
 	"testing"
 
@@ -32,18 +33,13 @@ type failingNotificationOutbox struct {
 	failCount int
 }
 
-func (m *failingNotificationOutbox) InsertTx(
-	ctx context.Context,
-	tx db.Tx,
-	eventType string,
-	payload any,
-	idempotencyKey string,
-) error {
+func (m *failingNotificationOutbox) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
+	eventType := env.EventType
 	if eventType == m.failOn {
 		m.failCount++
 		return errors.New("injected outbox failure")
 	}
-	return m.roomUpdatedMockOutbox.InsertTx(ctx, tx, eventType, payload, idempotencyKey)
+	return m.roomUpdatedMockOutbox.Append(ctx, tx, env)
 }
 
 func newEffectSeparationService(t *testing.T, room *chatEntity.ChatRoom, outbox OutboxInserter) (*Service, *countingTransactor) {

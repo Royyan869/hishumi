@@ -9,6 +9,7 @@ package worker
 
 import (
 	"context"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"testing"
 
 	supportRepo "github.com/hishumi/backend/internal/governance/support/repository"
@@ -24,7 +25,7 @@ func (stubSLARepo) FindTicketsForSLACheck(ctx context.Context, tx db.Tx, limit i
 
 type stubSLAOutbox struct{}
 
-func (stubSLAOutbox) InsertTx(ctx context.Context, tx db.Tx, eventType string, payload any, idempotencyKey string) error {
+func (stubSLAOutbox) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
 	return nil
 }
 

@@ -36,7 +36,8 @@ func NewChecker(repo repository.CapabilityRepository) *Checker {
 // - error: Database or system error
 //
 // Example:
-//   checker.HasCapability(ctx, userID, capability.CapFinanceWithdrawRead)
+//
+//	checker.HasCapability(ctx, userID, capability.CapFinanceWithdrawRead)
 func (c *Checker) HasCapability(ctx context.Context, userID uuid.UUID, cap Capability) (bool, error) {
 	// Validate capability string
 	if !IsValid(cap.String()) {
@@ -54,10 +55,11 @@ func (c *Checker) HasCapability(ctx context.Context, userID uuid.UUID, cap Capab
 // Returns false if none of the capabilities are active.
 //
 // Example:
-//   checker.HasAnyCapability(ctx, userID, []Capability{
-//       capability.CapFinanceWithdrawRead,
-//       capability.CapFinanceWithdrawReview,
-//   })
+//
+//	checker.HasAnyCapability(ctx, userID, []Capability{
+//	    capability.CapFinanceWithdrawRead,
+//	    capability.CapFinanceWithdrawReview,
+//	})
 func (c *Checker) HasAnyCapability(ctx context.Context, userID uuid.UUID, caps []Capability) (bool, error) {
 	if len(caps) == 0 {
 		return false, nil
@@ -121,59 +123,4 @@ func (c *Checker) ListActiveCapabilities(ctx context.Context, userID uuid.UUID) 
 // CountActiveCapabilities returns the number of active capabilities for a user.
 func (c *Checker) CountActiveCapabilities(ctx context.Context, userID uuid.UUID) (int, error) {
 	return c.repo.CountActiveCapabilities(ctx, nil, userID)
-}
-
-// ============================================================
-// INTERNAL METHODS (for grant/revoke, NOT exposed to handlers yet)
-// ============================================================
-
-// grantCapability grants a capability to a user.
-// This is an internal method - NOT exposed via API in Slice 1.
-//
-// This will be exposed through a dedicated admin endpoint in a future slice.
-func (c *Checker) grantCapability(ctx context.Context, tx interface{}, userID uuid.UUID, cap Capability, grantedBy *uuid.UUID) (*entity.UserCapability, error) {
-	if !IsValid(cap.String()) {
-		return nil, &entity.ErrInvalidCapability{Capability: cap.String()}
-	}
-
-	// Create new capability grant
-	userCap := entity.NewCapabilityGrant(userID, cap.String(), grantedBy)
-
-	// Persist
-	err := c.repo.Create(ctx, tx, userCap)
-	if err != nil {
-		return nil, fmt.Errorf("grant capability: %w", err)
-	}
-
-	return userCap, nil
-}
-
-// revokeCapability revokes a capability from a user.
-// This is an internal method - NOT exposed via API in Slice 1.
-//
-// This will be exposed through a dedicated admin endpoint in a future slice.
-func (c *Checker) revokeCapability(ctx context.Context, tx interface{}, userID uuid.UUID, cap Capability) error {
-	if !IsValid(cap.String()) {
-		return &entity.ErrInvalidCapability{Capability: cap.String()}
-	}
-
-	// Find the active capability
-	userCap, err := c.repo.GetActiveCapability(ctx, tx, userID, cap.String())
-	if err != nil {
-		return fmt.Errorf("get active capability: %w", err)
-	}
-	if userCap == nil {
-		return &entity.ErrCapabilityNotFound{
-			UserID:     userID,
-			Capability: cap.String(),
-		}
-	}
-
-	// Revoke it
-	err = c.repo.Revoke(ctx, tx, userCap.ID, nil)
-	if err != nil {
-		return fmt.Errorf("revoke capability: %w", err)
-	}
-
-	return nil
 }

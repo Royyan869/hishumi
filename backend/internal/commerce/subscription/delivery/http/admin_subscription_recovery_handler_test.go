@@ -3,6 +3,7 @@ package http
 import (
 	"context"
 	"encoding/json"
+	"github.com/hishumi/backend/internal/audit"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -29,12 +30,9 @@ func init() {
 
 type noopAuditLoggerRecovery struct{}
 
-func (n *noopAuditLoggerRecovery) Log(_ context.Context, _ uuid.UUID, _, _ string, _ uuid.UUID, _ map[string]interface{}) error {
-	return nil
-}
-func (n *noopAuditLoggerRecovery) LogSafe(_ context.Context, _ uuid.UUID, _, _ string, _ uuid.UUID, _ map[string]interface{}) {
-}
-func (n *noopAuditLoggerRecovery) LogTx(_ context.Context, _ db.Tx, _ uuid.UUID, _, _ string, _ uuid.UUID, _ map[string]interface{}) error {
+func (n *noopAuditLoggerRecovery) Record(ctx context.Context, entry audit.Entry) error { return nil }
+
+func (n *noopAuditLoggerRecovery) RecordTx(ctx context.Context, tx db.Tx, entry audit.Entry) error {
 	return nil
 }
 

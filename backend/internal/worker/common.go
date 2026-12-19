@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"time"
 
 	"github.com/hishumi/backend/pkg/db"
@@ -16,5 +17,5 @@ const (
 // OutboxInserter defines the interface for emitting outbox events.
 // This is a minimal interface to avoid circular dependencies.
 type OutboxInserter interface {
-	InsertTx(ctx context.Context, tx db.Tx, eventType string, payload any, idempotencyKey string) error
+	Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error
 }

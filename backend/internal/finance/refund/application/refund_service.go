@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"time"
 
 	"github.com/google/uuid"
@@ -61,14 +62,14 @@ type RefundHistoryPage struct {
 // RefundService handles refund lifecycle operations.
 //
 // Refund flow (canonical decision model — see entity.Refund):
-// 1. Buyer creates refund request (pending_seller_review)
-// 2. Seller ACCEPTS (final decision → seller_approved) or REJECTS (not final → seller_rejected)
-// 3. A rejected request no longer escalates anywhere: the buyer's recourse is
-//    the canonical Resolution Case (resolution_cases), which owns the problem
-//    decision and drives settlement via EnsureResolutionRefund.
-// 4. The order's own refund window closing ends an open process through the
-//    normal lifecycle; an undecided refund never freezes the order once the
-//    window has closed (see entity.Refund.BlocksOrderRelease).
+//  1. Buyer creates refund request (pending_seller_review)
+//  2. Seller ACCEPTS (final decision → seller_approved) or REJECTS (not final → seller_rejected)
+//  3. A rejected request no longer escalates anywhere: the buyer's recourse is
+//     the canonical Resolution Case (resolution_cases), which owns the problem
+//     decision and drives settlement via EnsureResolutionRefund.
+//  4. The order's own refund window closing ends an open process through the
+//     normal lifecycle; an undecided refund never freezes the order once the
+//     window has closed (see entity.Refund.BlocksOrderRelease).
 //
 // Gateway settlement of the money is a SEPARATE axis (gateway_status): it never
 // rewrites the refund decision and the decision never fakes settlement.
@@ -290,12 +291,7 @@ func (s *RefundService) CreateRefund(
 		"opened_at": refund.OpenedAt,
 	})
 
-	if err := s.outboxRepo.InsertEvent(
-		ctx, tx,
-		"refund.opened",
-		refund.ID,
-		payload,
-	); err != nil {
+	if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope("refund.opened", refund.ID, payload)); err != nil {
 		return nil, fmt.Errorf("failed to insert outbox event: %w", err)
 	}
 
@@ -342,7 +338,6 @@ func (s *RefundService) ListRefundHistoryByOrderID(
 	}
 	return &RefundHistoryPage{Items: refunds, NextCursor: nextCursor, HasMore: hasMore}, nil
 }
-
 
 // ApproveRefund processes a seller's approval of a refund request.
 //
@@ -456,7 +451,7 @@ func (s *RefundService) ApproveRefund(
 		"policy_type":        string(policy.PolicyType),
 		"seller_reviewed_at": now,
 	})
-	if err := s.outboxRepo.InsertEvent(ctx, tx, "refund.approved", refund.ID, payload); err != nil {
+	if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope("refund.approved", refund.ID, payload)); err != nil {
 		return nil, fmt.Errorf("failed to insert outbox event: %w", err)
 	}
 
@@ -567,7 +562,7 @@ func (s *RefundService) RejectRefund(
 		"status":             string(refund.Status),
 		"seller_reviewed_at": now,
 	})
-	if err := s.outboxRepo.InsertEvent(ctx, tx, "refund.rejected", refund.ID, payload); err != nil {
+	if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope("refund.rejected", refund.ID, payload)); err != nil {
 		return nil, fmt.Errorf("failed to insert outbox event: %w", err)
 	}
 

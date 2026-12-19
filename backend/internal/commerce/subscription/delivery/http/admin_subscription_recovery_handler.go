@@ -48,7 +48,7 @@ type AdminSubscriptionRecoveryHandler struct {
 	paymentService *subscriptionApp.SellerSubscriptionPaymentService
 	db             db.Transactor
 	log            *zap.Logger
-	auditLogger    audit.AdminAuditLogger
+	auditLogger    audit.Port
 }
 
 // NewAdminSubscriptionRecoveryHandler constructs the handler.
@@ -64,7 +64,7 @@ func NewAdminSubscriptionRecoveryHandler(
 		paymentService: paymentService,
 		db:             database,
 		log:            log,
-		auditLogger:    audit.NewAdminAuditLoggerDB(database.Pool()),
+		auditLogger:    audit.NewSQLPort(database.Pool()),
 	}
 }
 
@@ -143,13 +143,13 @@ func (h *AdminSubscriptionRecoveryHandler) Recover(c *gin.Context) {
 		return
 	}
 
-	h.auditLogger.LogSafe(ctx, actor.ID,
-		"subscription_payment_recovered", "payment", paymentID,
-		map[string]interface{}{
-			"payment_id": paymentIDStr,
-			"user_id":    p.UserID.String(),
-		},
-	)
+	if err := h.auditLogger.Record(ctx, audit.AdminEntry(actor.ID, "subscription_payment_recovered", "payment", paymentID, map[string]interface{}{
+		"payment_id": paymentIDStr,
+		"user_id":    p.UserID.String(),
+	})); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return
+	}
 
 	h.log.Info("subscription payment recovered",
 		zap.String("payment_id", paymentIDStr),

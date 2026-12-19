@@ -3,6 +3,7 @@ package consumer
 import (
 	"context"
 	"encoding/json"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"testing"
 	"time"
 
@@ -202,7 +203,7 @@ var _ socialRepo.SocialRepository = (*negotiationFakeSocialRepo)(nil)
 
 type negotiationFakeOutbox struct{}
 
-func (f *negotiationFakeOutbox) InsertTx(context.Context, db.Tx, string, any, string) error {
+func (f *negotiationFakeOutbox) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
 	return nil
 }
 
@@ -326,4 +327,15 @@ func TestHandleNegotiationMessageSent_MissingChatRoomIdFails(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for missing chat_room_id, got nil")
 	}
+}
+
+func (m *negotiationFakeSocialRepo) DeleteBlockEpisode(context.Context, interface{}, uuid.UUID, uuid.UUID) error {
+	return nil
+}
+
+func (m *negotiationFakeSocialRepo) EnsureBlockEpisode(context.Context, interface{}, uuid.UUID, uuid.UUID) error {
+	return nil
+}
+func (m *negotiationFakeSocialRepo) GetBlockEpisode(context.Context, interface{}, uuid.UUID, uuid.UUID) (*time.Time, bool, error) {
+	return nil, false, nil
 }

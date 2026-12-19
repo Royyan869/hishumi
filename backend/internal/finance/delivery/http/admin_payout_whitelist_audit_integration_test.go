@@ -62,10 +62,8 @@ func newWhitelistIntegrationRouter(repo financerepo.WhitelistAuditRepository) *g
 // failed run (testdb only truncates on success).
 func resetWhitelistAudit(t *testing.T, ctx context.Context, tdb *testdb.TestDB) {
 	t.Helper()
-	require.NoError(t, tdb.WithTx(ctx, func(tx db.Tx) error {
-		_, err := tx.Exec(ctx, "DELETE FROM payout_whitelist_audit_logs")
-		return err
-	}))
+	_, err := tdb.Pool().Exec(ctx, "TRUNCATE TABLE audit_records")
+	require.NoError(t, err)
 }
 
 func getAuditPage(t *testing.T, router *gin.Engine, query string) (auditHTTPResponse, map[string]json.RawMessage) {

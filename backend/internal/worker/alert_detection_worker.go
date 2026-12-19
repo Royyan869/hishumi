@@ -61,7 +61,7 @@ type AnomalyFinding struct {
 // AlertDetectionWorker detects anomalies and creates alerts.
 //
 // BUSINESS RULES:
-// - Scans audit_events for patterns indicating anomalies
+// - Scans audit_records for patterns indicating anomalies
 // - Creates alerts via AlertService with duplicate prevention
 // - Cleans up old resolved alerts periodically
 //

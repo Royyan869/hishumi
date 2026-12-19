@@ -15,8 +15,8 @@ import (
 //     Run / CurrentVersion).
 //   - cmd/migrate is a thin CLI over it and owns no SQL parsing or version
 //     bookkeeping of its own.
-//   - cmd/core_server refuses to boot behind the chain, and never applies
-//     migrations itself.
+//   - cmd/core_server refuses to boot unless the applied ledger matches the
+//     chain, and never applies migrations itself.
 //   - no golang-migrate driver exists anywhere: its schema_migrations shape is
 //     incompatible with the canonical table.
 //   - the operator-facing docs keep pointing at the single command.
@@ -36,7 +36,8 @@ func TestMigrationAuthorityDocsAndRuntimeStayAligned(t *testing.T) {
 				"Database migrations are not applied automatically; run `go run ./cmd/migrate` from backend/ before starting the server",
 				"finance_bootstrap_failed: required finance table missing - run `go run ./cmd/migrate` from backend/ before starting the server",
 				"migration.ResolveDir(",
-				"migration.CurrentVersion(",
+				"migration.LoadApplied(",
+				"migration.ValidateApplied(",
 				"schemaVersionGate(",
 			},
 			mustNotContain: []string{
@@ -52,7 +53,8 @@ func TestMigrationAuthorityDocsAndRuntimeStayAligned(t *testing.T) {
 				"github.com/hishumi/backend/pkg/migration",
 				"migration.ResolveDir(",
 				"migration.Run(",
-				"migration.CurrentVersion(",
+				"migration.LoadApplied(",
+				"migration.ValidateApplied(",
 			},
 			mustNotContain: []string{
 				"splitSQLStatements",

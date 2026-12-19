@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"time"
 
 	"github.com/google/uuid"
@@ -115,7 +116,7 @@ type Service struct {
 
 // OutboxInserter defines the interface for inserting outbox events.
 type OutboxInserter interface {
-	InsertTx(ctx context.Context, tx db.Tx, eventType string, payload any, idempotencyKey string) error
+	Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error
 }
 
 // Transactor represents the ability to execute functions within transactions.
@@ -606,7 +607,7 @@ func (s *Service) SendSystemMessage(
 		}
 
 		if notification != nil {
-			if err := s.outboxRepo.InsertTx(ctx, tx, notification.EventType, notification.Payload, notification.IdempotencyKey); err != nil {
+			if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey(notification.EventType, uuid.Nil, notification.Payload, notification.IdempotencyKey)); err != nil {
 				return fmt.Errorf("insert system message notification event failed: %w", err)
 			}
 		} else {
@@ -864,7 +865,7 @@ func (s *Service) emitChatRoomCreatedEvents(ctx context.Context, tx db.Tx, room 
 			roomEventOtherUserCard(cards, room, recipientID),
 		)
 		idempotencyKey := fmt.Sprintf("chat.room.created.%s.%s", room.ID.String(), recipientID.String())
-		if err := s.outboxRepo.InsertTx(ctx, tx, realtime.EventTypeChatRoomCreated, payload, idempotencyKey); err != nil {
+		if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey(realtime.EventTypeChatRoomCreated, uuid.Nil, payload, idempotencyKey)); err != nil {
 			return fmt.Errorf("insert room.created outbox event failed: %w", err)
 		}
 	}
@@ -1491,7 +1492,7 @@ func (s *Service) persistMessage(
 				"message_id": newMessage.ID.String(),
 			}
 			supportKey := fmt.Sprintf("support.user_replied.%s", newMessage.ID.String())
-			if err := s.outboxRepo.InsertTx(ctx, tx, "support.user_replied", supportPayload, supportKey); err != nil {
+			if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey("support.user_replied", uuid.Nil, supportPayload, supportKey)); err != nil {
 				return fmt.Errorf("insert support.user_replied outbox event failed: %w", err)
 			}
 		}
@@ -1542,7 +1543,7 @@ func (s *Service) emitChatMessageRealtimeEffects(
 			roomEventOtherUserCard(cards, room, viewerID),
 		)
 		roomKey := fmt.Sprintf("chat.room.updated.%s.%s", message.ID.String(), viewerID.String())
-		if err := s.outboxRepo.InsertTx(ctx, tx, realtime.EventTypeChatRoomUpdated, roomPayload, roomKey); err != nil {
+		if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey(realtime.EventTypeChatRoomUpdated, uuid.Nil, roomPayload, roomKey)); err != nil {
 			return fmt.Errorf("insert room.updated outbox event failed: %w", err)
 		}
 	}
@@ -1574,7 +1575,7 @@ func (s *Service) emitChatMessageNotification(
 		"created_at":   message.CreatedAt.UTC().Format(time.RFC3339Nano),
 	}
 	notificationKey := fmt.Sprintf("notification.%s", message.ID.String())
-	if err := s.outboxRepo.InsertTx(ctx, tx, events.EventChatMessageNotification, notificationPayload, notificationKey); err != nil {
+	if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey(events.EventChatMessageNotification, uuid.Nil, notificationPayload, notificationKey)); err != nil {
 		return fmt.Errorf("insert chat.message.notification outbox event failed: %w", err)
 	}
 	return nil
@@ -1950,7 +1951,7 @@ func (s *Service) MarkAsRead(
 			stored.LastReadAt.UnixNano(),
 			boundaryKeyPart,
 		)
-		if err := s.outboxRepo.InsertTx(ctx, tx, realtime.EventTypeChatRoomUpdated, payload, outboxKey); err != nil {
+		if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey(realtime.EventTypeChatRoomUpdated, uuid.Nil, payload, outboxKey)); err != nil {
 			return fmt.Errorf("insert room.updated read-state outbox event failed: %w", err)
 		}
 
@@ -2166,7 +2167,7 @@ func (s *Service) emitModerationRoomUpdated(
 			roomEventOtherUserCard(cards, room, viewerID),
 		)
 		idempotencyKey := fmt.Sprintf("chat.room.updated.moderation.%s.%s.%s.%s", action, moderationKey, room.ID.String(), viewerID.String())
-		if err := s.outboxRepo.InsertTx(ctx, tx, realtime.EventTypeChatRoomUpdated, payload, idempotencyKey); err != nil {
+		if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey(realtime.EventTypeChatRoomUpdated, uuid.Nil, payload, idempotencyKey)); err != nil {
 			return fmt.Errorf("insert moderation room.updated outbox event failed: %w", err)
 		}
 	}

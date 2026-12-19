@@ -627,7 +627,7 @@ func (r *PostRepositoryImpl) ListPurgeableIDs(
 //   - Comments on the Post are deleted; their likes/media/references cascade.
 //   - User-facing notifications that point at the Post or its comments are
 //     removed.
-//   - reports / moderation_cases / audit_events are deliberately PRESERVED as
+//   - reports / moderation_cases / audit_records are deliberately PRESERVED as
 //     historical moderation evidence (they carry generic IDs, no FK).
 //   - S3 objects are deliberately NOT deleted here. The canonical
 //     MediaOrphanReconciliationWorker reclaims only objects no entity row

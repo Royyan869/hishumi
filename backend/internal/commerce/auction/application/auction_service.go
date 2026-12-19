@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"strings"
 	"time"
 
@@ -717,12 +718,7 @@ func (s *AuctionService) Create(
 	}
 
 	// Emit outbox event
-	if err := s.outboxRepo.InsertEvent(
-		ctx, tx,
-		"auction.created",
-		auction.ID,
-		buildAuctionPayload(auction),
-	); err != nil {
+	if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope("auction.created", auction.ID, buildAuctionPayload(auction))); err != nil {
 		return nil, fmt.Errorf("failed to insert outbox event: %w", err)
 	}
 
@@ -736,12 +732,7 @@ func (s *AuctionService) Create(
 	if err := s.auctionRepo.UpdateTx(ctx, tx, auction); err != nil {
 		return nil, fmt.Errorf("failed to schedule auction: %w", err)
 	}
-	if err := s.outboxRepo.InsertEvent(
-		ctx, tx,
-		"auction.scheduled",
-		auction.ID,
-		buildAuctionPayload(auction),
-	); err != nil {
+	if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope("auction.scheduled", auction.ID, buildAuctionPayload(auction))); err != nil {
 		return nil, fmt.Errorf("failed to insert outbox event: %w", err)
 	}
 
@@ -752,12 +743,7 @@ func (s *AuctionService) Create(
 		if err := s.auctionRepo.UpdateTx(ctx, tx, auction); err != nil {
 			return nil, fmt.Errorf("failed to activate auction: %w", err)
 		}
-		if err := s.outboxRepo.InsertEvent(
-			ctx, tx,
-			"auction.activated",
-			auction.ID,
-			buildAuctionPayload(auction),
-		); err != nil {
+		if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope("auction.activated", auction.ID, buildAuctionPayload(auction))); err != nil {
 			return nil, fmt.Errorf("failed to insert outbox event: %w", err)
 		}
 	}
@@ -976,12 +962,7 @@ func (s *AuctionService) Cancel(
 	}
 
 	// Emit outbox event
-	if err := s.outboxRepo.InsertEvent(
-		ctx, tx,
-		"auction.cancelled",
-		auction.ID,
-		buildAuctionPayload(auction, entity.CancelReasonSeller),
-	); err != nil {
+	if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope("auction.cancelled", auction.ID, buildAuctionPayload(auction, entity.CancelReasonSeller))); err != nil {
 		return fmt.Errorf("failed to insert outbox event: %w", err)
 	}
 
@@ -1166,12 +1147,7 @@ func (s *AuctionService) Relist(
 	if err := s.auctionRepo.UpdateTx(ctx, tx, auction); err != nil {
 		return nil, fmt.Errorf("failed to persist auction relist: %w", err)
 	}
-	if err := s.outboxRepo.InsertEvent(
-		ctx, tx,
-		"auction.scheduled",
-		auction.ID,
-		buildAuctionPayload(auction),
-	); err != nil {
+	if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope("auction.scheduled", auction.ID, buildAuctionPayload(auction))); err != nil {
 		return nil, fmt.Errorf("failed to insert outbox event: %w", err)
 	}
 
@@ -1183,12 +1159,7 @@ func (s *AuctionService) Relist(
 		if err := s.auctionRepo.UpdateTx(ctx, tx, auction); err != nil {
 			return nil, fmt.Errorf("failed to activate relisted auction: %w", err)
 		}
-		if err := s.outboxRepo.InsertEvent(
-			ctx, tx,
-			"auction.activated",
-			auction.ID,
-			buildAuctionPayload(auction),
-		); err != nil {
+		if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope("auction.activated", auction.ID, buildAuctionPayload(auction))); err != nil {
 			return nil, fmt.Errorf("failed to insert outbox event: %w", err)
 		}
 	}
@@ -1339,12 +1310,7 @@ func (s *AuctionService) PlaceBid(
 	}
 
 	// Emit outbox event for bid placed
-	if err := s.outboxRepo.InsertEvent(
-		ctx, tx,
-		"auction.bid.placed",
-		bid.ID,
-		buildAuctionBidPayload(bid, previousWinnerID),
-	); err != nil {
+	if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope("auction.bid.placed", bid.ID, buildAuctionBidPayload(bid, previousWinnerID))); err != nil {
 		return nil, fmt.Errorf("failed to insert outbox event: %w", err)
 	}
 
@@ -1360,13 +1326,7 @@ func (s *AuctionService) PlaceBid(
 	// (auction.bid.updated.<auctionID>) would silently swallow every bid after
 	// the first; the bid ID suffix makes every legitimate bid distinct while
 	// keeping retries idempotent.
-	if err := s.outboxRepo.InsertEventWithSuffix(
-		ctx, tx,
-		"auction.bid.updated",
-		auction.ID,
-		buildAuctionBidUpdatedPayload(auction, audience),
-		bid.ID.String(),
-	); err != nil {
+	if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithSuffix("auction.bid.updated", auction.ID, buildAuctionBidUpdatedPayload(auction, audience), bid.ID.String())); err != nil {
 		return nil, fmt.Errorf("failed to insert outbox event: %w", err)
 	}
 
@@ -1377,13 +1337,7 @@ func (s *AuctionService) PlaceBid(
 	// new end_at. One auction may legitimately extend more than once, so the
 	// event key is scoped to the bid that caused this extension.
 	if extended {
-		if err := s.outboxRepo.InsertEventWithSuffix(
-			ctx, tx,
-			"auction.extended",
-			auction.ID,
-			buildAuctionExtendedPayload(auction, auction.EndAt.Sub(endAtBeforeBid)),
-			bid.ID.String(),
-		); err != nil {
+		if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithSuffix("auction.extended", auction.ID, buildAuctionExtendedPayload(auction, auction.EndAt.Sub(endAtBeforeBid)), bid.ID.String())); err != nil {
 			return nil, fmt.Errorf("failed to insert outbox event: %w", err)
 		}
 		s.log.Info("Auction soft-close extended",
@@ -1613,12 +1567,7 @@ func (s *AuctionService) EndAuctionInternal(
 	if auction.Status == entity.StatusWaitingSettlement {
 		eventType = "auction.waiting_settlement"
 	}
-	if err := s.outboxRepo.InsertEvent(
-		ctx, tx,
-		eventType,
-		auction.ID,
-		buildAuctionEndPayload(auction, audience),
-	); err != nil {
+	if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope(eventType, auction.ID, buildAuctionEndPayload(auction, audience))); err != nil {
 		return fmt.Errorf("failed to insert outbox event: %w", err)
 	}
 
@@ -1913,12 +1862,7 @@ func (s *AuctionService) ActivateScheduledAuction(
 	}
 
 	// Emit outbox event for activation
-	if err := s.outboxRepo.InsertEvent(
-		ctx, tx,
-		"auction.activated",
-		auction.ID,
-		buildAuctionPayload(auction),
-	); err != nil {
+	if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope("auction.activated", auction.ID, buildAuctionPayload(auction))); err != nil {
 		return fmt.Errorf("failed to insert outbox event: %w", err)
 	}
 
@@ -1998,12 +1942,7 @@ func (s *AuctionService) CancelForModeration(
 	}
 
 	if s.outboxRepo != nil {
-		if err := s.outboxRepo.InsertEvent(
-			ctx, tx,
-			"auction.cancelled",
-			auction.ID,
-			buildAuctionPayload(auction, entity.CancelReasonModeration),
-		); err != nil {
+		if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope("auction.cancelled", auction.ID, buildAuctionPayload(auction, entity.CancelReasonModeration))); err != nil {
 			return fmt.Errorf("insert outbox event failed: %w", err)
 		}
 	}
@@ -2132,12 +2071,7 @@ func (s *AuctionService) AdminCancel(
 	}
 
 	if s.outboxRepo != nil {
-		if err := s.outboxRepo.InsertEvent(
-			ctx, tx,
-			"auction.cancelled",
-			auction.ID,
-			buildAuctionPayload(auction, entity.CancelReasonAdmin),
-		); err != nil {
+		if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope("auction.cancelled", auction.ID, buildAuctionPayload(auction, entity.CancelReasonAdmin))); err != nil {
 			return nil, previousStatus, fmt.Errorf("insert outbox event failed: %w", err)
 		}
 	}

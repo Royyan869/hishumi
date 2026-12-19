@@ -12,6 +12,7 @@ import (
 	"github.com/hishumi/backend/internal/interaction/notification/policy"
 	platformevent "github.com/hishumi/backend/internal/platform/event"
 	"github.com/hishumi/backend/internal/platform/events"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	dbpkg "github.com/hishumi/backend/pkg/db"
 	"go.uber.org/zap"
 )
@@ -196,7 +197,7 @@ type NotificationInserter interface {
 // with the notification INSERT (TASK_5) — never outside a transaction, never
 // after commit.
 type RealtimeOutboxInserter interface {
-	InsertTx(ctx context.Context, tx dbpkg.Tx, eventType string, payload any, idempotencyKey string) error
+	Append(ctx context.Context, tx dbpkg.Tx, env outboxpkg.Envelope) error
 }
 
 // NotificationUnreadCounter computes the canonical unread count for a

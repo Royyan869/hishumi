@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"sync"
 	"time"
 
@@ -329,7 +330,7 @@ func (w *SLAEscalationWorker) eventExists(ctx context.Context, eventType string,
 func (w *SLAEscalationWorker) emitEvent(ctx context.Context, eventType string, payload map[string]any, idempotencyKey string) error {
 	// Emit to outbox
 	if err := w.db.WithTx(ctx, func(tx db.Tx) error {
-		return w.outbox.InsertTx(ctx, tx, eventType, payload, idempotencyKey)
+		return w.outbox.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey(eventType, uuid.Nil, payload, idempotencyKey))
 	}); err != nil {
 		return fmt.Errorf("insert outbox event failed: %w", err)
 	}

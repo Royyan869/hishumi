@@ -30,10 +30,10 @@ func TestArchiveBatch_PreservesDeadLetterMetadata(t *testing.T) {
 	oldCreatedAt := time.Now().UTC().AddDate(0, 0, -31)
 	_, err := tdb.Pool().Exec(ctx, `
 		INSERT INTO outbox (
-			id, aggregate_type, aggregate_id, event_type, payload,
+			id, aggregate_type, aggregate_id, event_type, event_version, producer, payload,
 			status, retry_count, next_attempt_at, idempotency_key,
 			last_error, dead_letter_at, created_at, updated_at
-		) VALUES ($1, 'test', $1, 'test.archived', '{"x":1}', 'succeeded', 5, NULL, $2,
+		) VALUES ($1, 'test', $1, 'test.archived', 1, 'test', '{"x":1}', 'succeeded', 5, NULL, $2,
 		          'prior dead-letter error', $3, $4, $4)
 	`, eventID, "test.archived."+eventID.String(), deadLetterAt, oldCreatedAt)
 	require.NoError(t, err)

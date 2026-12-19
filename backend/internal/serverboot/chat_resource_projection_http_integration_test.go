@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -32,7 +33,7 @@ import (
 
 type noopChatOutbox struct{}
 
-func (noopChatOutbox) InsertTx(context.Context, db.Tx, string, any, string) error { return nil }
+func (noopChatOutbox) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error { return nil }
 
 type chatProjectionHTTPFixture struct {
 	*aggregateQueryProofFixture

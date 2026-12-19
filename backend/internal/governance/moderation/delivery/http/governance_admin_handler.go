@@ -20,7 +20,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	auditentity "github.com/hishumi/backend/internal/governance/audit/entity"
+	canonicalaudit "github.com/hishumi/backend/internal/audit"
 	"github.com/hishumi/backend/internal/governance/moderation/application"
 	"github.com/hishumi/backend/internal/governance/moderation/entity"
 	"github.com/hishumi/backend/internal/governance/moderation/infrastructure/repository"
@@ -33,11 +33,11 @@ import (
 // GovernanceAuditQuerier is the minimal interface for querying governance audit events.
 // Satisfied by *auditApp.AuditService.
 type GovernanceAuditQuerier interface {
-	// GetByEntity retrieves audit events for a specific entity type and ID.
-	GetByEntity(ctx context.Context, entityType string, entityID uuid.UUID, limit int) ([]*auditentity.AuditEvent, error)
+	// GetByEntity retrieves audit records for a specific entity type and ID.
+	GetByEntity(ctx context.Context, entityType string, entityID uuid.UUID, limit int) ([]canonicalaudit.Record, error)
 
-	// GetByEntityIDs retrieves audit events for multiple entity IDs of the same type.
-	GetByEntityIDs(ctx context.Context, entityType string, entityIDs []uuid.UUID, limit int) ([]*auditentity.AuditEvent, error)
+	// GetByEntityIDs retrieves audit records for multiple entity IDs of the same type.
+	GetByEntityIDs(ctx context.Context, entityType string, entityIDs []uuid.UUID, limit int) ([]canonicalaudit.Record, error)
 }
 
 // GovernanceAdminHandler handles canonical admin governance HTTP requests.
@@ -332,8 +332,8 @@ func (h *GovernanceAdminHandler) GetCaseAudit(c *gin.Context) {
 	}
 
 	items := make([]gin.H, len(auditEvents))
-	for i, event := range auditEvents {
-		items[i] = auditEventToResponse(event)
+	for i := range auditEvents {
+		items[i] = auditEventToResponse(&auditEvents[i])
 	}
 
 	response.Success(c, gin.H{
@@ -637,20 +637,19 @@ func enforcementToResponse(e *entity.Enforcement) gin.H {
 // auditEventToResponse converts an audit event to a clean admin-facing DTO.
 // Exposes only governance-relevant fields; raw payload is structured into
 // meaningful top-level fields.
-func auditEventToResponse(event *auditentity.AuditEvent) gin.H {
+func auditEventToResponse(event *canonicalaudit.Record) gin.H {
 	resp := gin.H{
 		"id":         event.ID,
-		"event_type": event.EventType,
-		"actor_type": event.ActorType,
-		"created_at": event.CreatedAt,
+		"event_type": event.Action,
+		"actor_type": string(event.ActorType),
+		"created_at": event.OccurredAt,
 	}
 
 	if event.ActorID != nil {
 		resp["actor_id"] = *event.ActorID
 	}
 
-	// Extract governance-relevant payload fields into top-level response
-	if payload, ok := event.PayloadJSON.(map[string]interface{}); ok {
+	if payload := event.Metadata; payload != nil {
 		if outcome, ok := payload["outcome"]; ok {
 			resp["outcome"] = outcome
 		}

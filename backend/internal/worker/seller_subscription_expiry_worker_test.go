@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"sync"
 	"testing"
 	"time"
@@ -30,7 +31,9 @@ type mockOutboxInsert struct {
 	IdempotencyKey string
 }
 
-func (m *mockOutboxForExpiry) InsertTx(_ context.Context, _ db.Tx, eventType string, _ any, idempotencyKey string) error {
+func (m *mockOutboxForExpiry) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
+	eventType := env.EventType
+	idempotencyKey := env.IdempotencyKey
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.inserts = append(m.inserts, mockOutboxInsert{
@@ -191,7 +194,7 @@ func TestProcessExpiringReminders_EmitsOutboxEvents(t *testing.T) {
 		}
 	}
 
-	key7 := fmt.Sprintf("%s.7d", subID)
+	key7 := fmt.Sprintf("seller.subscription.expiring.%s.7d", subID)
 	if outbox.inserts[0].IdempotencyKey != key7 {
 		t.Errorf("key[0] = %s, want %s", outbox.inserts[0].IdempotencyKey, key7)
 	}

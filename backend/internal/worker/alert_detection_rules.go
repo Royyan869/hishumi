@@ -54,9 +54,9 @@ func (r *PaymentFailureSpikeRule) Detect(ctx context.Context, tx db.Tx) (bool, *
 	var failureCount int
 	err := tx.QueryRow(ctx, `
 		SELECT COUNT(*)
-		FROM audit_events
-		WHERE event_type = $1
-		AND created_at >= $2
+		FROM audit_records
+		WHERE action = $1
+		AND occurred_at >= $2
 	`, "payment.failed", windowStart).Scan(&failureCount)
 
 	if err != nil {

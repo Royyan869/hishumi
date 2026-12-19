@@ -18,6 +18,8 @@ import (
 	"github.com/hishumi/backend/pkg/database"
 )
 
+const bootstrapProcessRef = "bootstrap-admin"
+
 func main() {
 	var userIDStr string
 	var emailStr string
@@ -60,8 +62,8 @@ func main() {
 	defer database.CloseDB(db, log)
 
 	capRepository := capRepo.NewCapabilityRepository(db.Pgx())
-	auditLogger := audit.NewAdminAuditLoggerDB(db.Pgx().Pool())
-	svc := bootstrap.NewService(db.Pgx(), capRepository, auditLogger)
+	auditLogger := audit.NewSQLPort(db.Pgx().Pool())
+	svc := bootstrap.NewService(db.Pgx(), capRepository, auditLogger, bootstrapProcessRef)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"time"
 
 	"github.com/google/uuid"
@@ -452,12 +453,7 @@ func (s *ForSaleService) Create(
 
 	// Emit for_sale.created event
 	if s.outboxRepo != nil {
-		if err := s.outboxRepo.InsertEvent(
-			ctx, tx,
-			events.EventForSaleCreated,
-			for_sale.ID,
-			buildForSaleEventPayload(for_sale),
-		); err != nil {
+		if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope(events.EventForSaleCreated, for_sale.ID, buildForSaleEventPayload(for_sale))); err != nil {
 			return nil, fmt.Errorf("failed to insert for_sale.created event: %w", err)
 		}
 	}
@@ -568,12 +564,7 @@ func (s *ForSaleService) Publish(
 		return nil, err
 	}
 	if s.outboxRepo != nil {
-		if err := s.outboxRepo.InsertEvent(
-			ctx, tx,
-			events.EventForSalePublished,
-			forSale.ID,
-			buildForSaleEventPayload(forSale),
-		); err != nil {
+		if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope(events.EventForSalePublished, forSale.ID, buildForSaleEventPayload(forSale))); err != nil {
 			return nil, fmt.Errorf("failed to insert for_sale.published event: %w", err)
 		}
 	}
@@ -634,12 +625,7 @@ func (s *ForSaleService) Relist(
 		return nil, err
 	}
 	if forSale.Visibility == entity.ForSaleVisibilityPublic && s.outboxRepo != nil {
-		if err := s.outboxRepo.InsertEvent(
-			ctx, tx,
-			events.EventForSalePublished,
-			forSale.ID,
-			buildForSaleEventPayload(forSale),
-		); err != nil {
+		if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope(events.EventForSalePublished, forSale.ID, buildForSaleEventPayload(forSale))); err != nil {
 			return nil, fmt.Errorf("failed to insert for_sale.published event: %w", err)
 		}
 	}
@@ -733,13 +719,7 @@ func (s *ForSaleService) Withdraw(
 	//   - the next withdrawal after restore gets a NEW key and is not
 	//     swallowed by the outbox ON CONFLICT dedupe.
 	if s.outboxRepo != nil {
-		if err := s.outboxRepo.InsertEventWithSuffix(
-			ctx, tx,
-			events.EventForSaleWithdrawn,
-			for_sale.ID,
-			buildForSaleEventPayload(for_sale),
-			fmt.Sprintf("%d", for_sale.LifecycleSequence),
-		); err != nil {
+		if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithSuffix(events.EventForSaleWithdrawn, for_sale.ID, buildForSaleEventPayload(for_sale), fmt.Sprintf("%d", for_sale.LifecycleSequence))); err != nil {
 			return fmt.Errorf("failed to insert for_sale.withdrawn event: %w", err)
 		}
 	}

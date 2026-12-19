@@ -28,6 +28,9 @@ type DeadLetterEvent struct {
 	AggregateType  string
 	AggregateID    uuid.UUID
 	EventType      string
+	EventVersion   int
+	Producer       string
+	OccurredAt     time.Time
 	Status         string
 	RetryCount     int
 	IdempotencyKey string
@@ -46,14 +49,14 @@ type DeadLetterEvent struct {
 type AdminReplayService struct {
 	db     *db.DB
 	outbox *outboxrepo.OutboxRepository
-	audit  audit.AdminAuditLogger
+	audit  audit.Port
 }
 
 // NewAdminReplayService wires the outbox repository and admin audit authority.
 func NewAdminReplayService(
 	database *db.DB,
 	outbox *outboxrepo.OutboxRepository,
-	adminAuditLogger audit.AdminAuditLogger,
+	adminAuditLogger audit.Port,
 ) *AdminReplayService {
 	return &AdminReplayService{
 		db:     database,
@@ -84,6 +87,9 @@ func (s *AdminReplayService) ListDeadLetters(
 			AggregateType:  row.AggregateType,
 			AggregateID:    row.AggregateID,
 			EventType:      row.EventType,
+			EventVersion:   row.EventVersion,
+			Producer:       row.Producer,
+			OccurredAt:     row.OccurredAt,
 			Status:         string(row.Status),
 			RetryCount:     row.RetryCount,
 			IdempotencyKey: row.IdempotencyKey,
@@ -136,7 +142,7 @@ func (s *AdminReplayService) ReplayDeadLetter(
 		}
 
 		replayTime := time.Now().UTC()
-		if err := s.audit.LogTx(ctx, tx, actorID,
+		entry := audit.AdminEntry(actorID,
 			"admin_outbox_dead_letter_replayed", "outbox", eventID,
 			map[string]interface{}{
 				"event_type":      event.EventType,
@@ -144,7 +150,10 @@ func (s *AdminReplayService) ReplayDeadLetter(
 				"result":          "replayed",
 				"replayed_at":     replayTime.Format(time.RFC3339Nano),
 			},
-		); err != nil {
+		)
+		entry.SourceDomain = "platform.outbox"
+		entry.Reason = "operator dead-letter replay"
+		if err := s.audit.RecordTx(ctx, tx, entry); err != nil {
 			return fmt.Errorf("failed to write replay audit record: %w", err)
 		}
 
@@ -153,6 +162,9 @@ func (s *AdminReplayService) ReplayDeadLetter(
 			AggregateType:  event.AggregateType,
 			AggregateID:    event.AggregateID,
 			EventType:      event.EventType,
+			EventVersion:   event.EventVersion,
+			Producer:       event.Producer,
+			OccurredAt:     event.OccurredAt,
 			Status:         string(outboxrepo.StatusPending),
 			RetryCount:     0,
 			IdempotencyKey: event.IdempotencyKey,

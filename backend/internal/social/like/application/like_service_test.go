@@ -3,6 +3,7 @@ package application_test
 import (
 	"context"
 	"errors"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"strconv"
 	"testing"
 	"time"
@@ -235,7 +236,10 @@ type mockOutboxInserter struct {
 	insertTxFunc func(ctx context.Context, tx db.Tx, eventType string, payload any, idempotencyKey string) error
 }
 
-func (m *mockOutboxInserter) InsertTx(ctx context.Context, tx db.Tx, eventType string, payload any, idempotencyKey string) error {
+func (m *mockOutboxInserter) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
+	eventType := env.EventType
+	payload := env.Payload
+	idempotencyKey := env.IdempotencyKey
 	if m.insertTxFunc != nil {
 		return m.insertTxFunc(ctx, tx, eventType, payload, idempotencyKey)
 	}

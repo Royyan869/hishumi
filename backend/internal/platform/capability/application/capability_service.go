@@ -13,6 +13,7 @@ import (
 	capabilityEntity "github.com/hishumi/backend/internal/platform/capability/entity"
 	"github.com/hishumi/backend/internal/platform/capability/invariant"
 	capabilityRepo "github.com/hishumi/backend/internal/platform/capability/repository"
+	"github.com/hishumi/backend/pkg/db"
 )
 
 // CapabilityService handles capability management for admin operations.
@@ -23,16 +24,19 @@ import (
 // - AUDITABLE: All operations are logged
 // - PERFORMANT: No N+1 queries
 type CapabilityService struct {
+	db             db.Transactor
 	capabilityRepo capabilityRepo.CapabilityRepository
-	auditLogger    audit.AdminAuditLogger
+	auditLogger    audit.Port
 }
 
 // NewCapabilityService creates a new CapabilityService.
 func NewCapabilityService(
+	database db.Transactor,
 	capabilityRepo capabilityRepo.CapabilityRepository,
-	auditLogger audit.AdminAuditLogger,
+	auditLogger audit.Port,
 ) *CapabilityService {
 	return &CapabilityService{
+		db:             database,
 		capabilityRepo: capabilityRepo,
 		auditLogger:    auditLogger,
 	}
@@ -198,11 +202,11 @@ func (s *CapabilityService) HasCapability(ctx context.Context, userID uuid.UUID,
 // AssignCapability assigns a capability to a user.
 //
 // VALIDATION:
-// - Capability must be valid (defined in capability package)
-// - User must not already have this capability
-// - Actor cannot grant a capability to themselves (self-escalation guard,
-//   mirroring identity/auth.RoleCheckerDB.SetRole's self-escalation guard)
-// - Audit log is written
+//   - Capability must be valid (defined in capability package)
+//   - User must not already have this capability
+//   - Actor cannot grant a capability to themselves (self-escalation guard,
+//     mirroring identity/auth.RoleCheckerDB.SetRole's self-escalation guard)
+//   - Audit log is written
 //
 // SELF-GRANT: Forbidden. An admin with governance.capability.assign can only
 // grant capabilities to other users — granting to oneself must go through
@@ -259,33 +263,34 @@ func (s *CapabilityService) AssignCapability(
 		}
 	}
 
-	// Create capability grant
+	// Create capability grant and its audit record in one transaction. If the
+	// audit write fails, the grant is rolled back with it.
 	newCap := capabilityEntity.NewCapabilityGrant(userID, capabilityStr, &grantedBy)
 
-	// Persist to database via the canonical grant write path, which owns the
-	// transaction boundary (a grant MUST be committed atomically).
-	err = s.capabilityRepo.CreateGrant(ctx, newCap)
-	if err != nil {
-		// Check for duplicate capability error
-		if _, isDup := err.(*capabilityEntity.ErrDuplicateCapability); isDup {
-			return &ErrDuplicateCapability{
-				UserID:     userID,
-				Capability: capabilityStr,
+	return s.db.WithTx(ctx, func(tx db.Tx) error {
+		if err := s.capabilityRepo.Create(ctx, tx, newCap); err != nil {
+			// Check for duplicate capability error
+			if _, isDup := err.(*capabilityEntity.ErrDuplicateCapability); isDup {
+				return &ErrDuplicateCapability{
+					UserID:     userID,
+					Capability: capabilityStr,
+				}
 			}
+			return fmt.Errorf("failed to assign capability: %w", err)
 		}
-		return fmt.Errorf("failed to assign capability: %w", err)
-	}
 
-	// Write audit log
-	s.auditLogger.LogSafe(ctx, grantedBy,
-		"capability_assigned", "user_capability", userID,
-		map[string]interface{}{
-			"capability": capabilityStr,
-			"action":     "assign",
-		},
-	)
+		if err := s.auditLogger.RecordTx(ctx, tx, audit.AdminEntry(grantedBy,
+			"capability_assigned", "user_capability", userID,
+			map[string]interface{}{
+				"capability": capabilityStr,
+				"action":     "assign",
+			},
+		)); err != nil {
+			return fmt.Errorf("capability assignment audit failed: %w", err)
+		}
 
-	return nil
+		return nil
+	})
 }
 
 // RevokeCapability revokes a capability from a user.
@@ -363,11 +368,30 @@ func (s *CapabilityService) RevokeCapability(
 		}
 	}
 
-	// Revoke the capability through the guarded write path. Revocation can drop
-	// an admin's capability coverage below full access, so the repository
-	// serializes the change against the full-access admin invariant and refuses
-	// it if the system would be left with zero full-access admins.
-	err = s.capabilityRepo.RevokeGuarded(ctx, activeCap.ID)
+	// Revoke the capability and write its audit record in one transaction.
+	// The invariant lock/verify and the audit write share this transaction, so
+	// any failure rolls the revocation back.
+	err = s.db.WithTx(ctx, func(tx db.Tx) error {
+		if err := invariant.Lock(ctx, tx); err != nil {
+			return err
+		}
+		if err := s.capabilityRepo.Revoke(ctx, tx, activeCap.ID, nil); err != nil {
+			return err
+		}
+		if err := invariant.Verify(ctx, tx); err != nil {
+			return err
+		}
+		if err := s.auditLogger.RecordTx(ctx, tx, audit.AdminEntry(revokedBy,
+			"capability_revoked", "user_capability", targetUserID,
+			map[string]interface{}{
+				"capability": capabilityStr,
+				"action":     "revoke",
+			},
+		)); err != nil {
+			return fmt.Errorf("capability revocation audit failed: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
 		if errors.Is(err, invariant.ErrLastFullAccessAdmin) {
 			return &ErrLastFullAccessAdminCapability{
@@ -377,15 +401,6 @@ func (s *CapabilityService) RevokeCapability(
 		}
 		return fmt.Errorf("failed to revoke capability: %w", err)
 	}
-
-	// Write audit log
-	s.auditLogger.LogSafe(ctx, revokedBy,
-		"capability_revoked", "user_capability", targetUserID,
-		map[string]interface{}{
-			"capability": capabilityStr,
-			"action":     "revoke",
-		},
-	)
 
 	return nil
 }

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -155,7 +156,7 @@ type notificationLifecycleFixture struct {
 
 type noopOutbox struct{}
 
-func (n *noopOutbox) InsertTx(context.Context, db.Tx, string, any, string) error {
+func (n *noopOutbox) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
 	return nil
 }
 

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -27,13 +28,7 @@ import (
 // emission does not require real outbox rows in these integration tests.
 type commentWireTestOutbox struct{}
 
-func (commentWireTestOutbox) InsertTx(
-	ctx context.Context,
-	tx db.Tx,
-	eventType string,
-	payload any,
-	idempotencyKey string,
-) error {
+func (commentWireTestOutbox) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
 	return nil
 }
 

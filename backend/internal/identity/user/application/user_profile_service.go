@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"strings"
 	"time"
 
@@ -310,7 +311,7 @@ func (s *UserProfileService) SelfDeleteAccount(ctx context.Context, userID uuid.
 	if err != nil {
 		return fmt.Errorf("marshal user.deleted payload: %w", err)
 	}
-	if err := s.outboxRepo.InsertEvent(ctx, tx, events.EventUserDeleted, userID, payload); err != nil {
+	if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope(events.EventUserDeleted, userID, payload)); err != nil {
 		return fmt.Errorf("insert user.deleted outbox event: %w", err)
 	}
 

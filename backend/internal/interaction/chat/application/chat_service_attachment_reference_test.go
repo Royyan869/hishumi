@@ -494,3 +494,14 @@ func TestValidateAttachmentReferences_RejectsNotFound_Auction(t *testing.T) {
 		t.Fatal("expected rejection for not-found auction")
 	}
 }
+
+func (m *mockAttachmentSocialRepo) DeleteBlockEpisode(context.Context, interface{}, uuid.UUID, uuid.UUID) error {
+	return nil
+}
+
+func (m *mockAttachmentSocialRepo) EnsureBlockEpisode(context.Context, interface{}, uuid.UUID, uuid.UUID) error {
+	return nil
+}
+func (m *mockAttachmentSocialRepo) GetBlockEpisode(context.Context, interface{}, uuid.UUID, uuid.UUID) (*time.Time, bool, error) {
+	return nil, false, nil
+}

@@ -51,9 +51,9 @@ func NewCanonicalFinalizationService(
 // SetAuditService wires the audit service into the internal settlement
 // service so payment.settled audit behavior remains identical.
 func (s *CanonicalFinalizationService) SetAuditService(auditService interface {
-	PaymentSettled(ctx context.Context, tx db.Tx, paymentID uuid.UUID, amount int64)
-	PaymentFailed(ctx context.Context, tx db.Tx, paymentID uuid.UUID, reason string)
-	PaymentCreated(ctx context.Context, tx db.Tx, paymentID, userID uuid.UUID, amount int64)
+	PaymentSettled(ctx context.Context, tx db.Tx, paymentID uuid.UUID, amount int64) error
+	PaymentFailed(ctx context.Context, tx db.Tx, paymentID uuid.UUID, reason string) error
+	PaymentCreated(ctx context.Context, tx db.Tx, paymentID, userID uuid.UUID, amount int64) error
 }) {
 	s.settlementService.SetAuditService(auditService)
 }

@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"testing"
 
 	"github.com/google/uuid"
@@ -41,7 +42,9 @@ type outboxStub struct {
 	keys  []string
 }
 
-func (o *outboxStub) InsertTx(_ context.Context, _ db.Tx, eventType string, _ any, idempotencyKey string) error {
+func (o *outboxStub) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
+	eventType := env.EventType
+	idempotencyKey := env.IdempotencyKey
 	o.types = append(o.types, eventType)
 	o.keys = append(o.keys, idempotencyKey)
 	return nil

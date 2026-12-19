@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/hishumi/backend/internal/audit"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -27,15 +28,12 @@ func init() {
 // Test helpers
 // ============================================================================
 
-// noopAuditLogger satisfies audit.AdminAuditLogger without any I/O.
+// noopAuditLogger satisfies audit.Port without any I/O.
 type noopAuditLogger struct{}
 
-func (n *noopAuditLogger) Log(_ context.Context, _ uuid.UUID, _, _ string, _ uuid.UUID, _ map[string]interface{}) error {
-	return nil
-}
-func (n *noopAuditLogger) LogSafe(_ context.Context, _ uuid.UUID, _, _ string, _ uuid.UUID, _ map[string]interface{}) {
-}
-func (n *noopAuditLogger) LogTx(_ context.Context, _ db.Tx, _ uuid.UUID, _, _ string, _ uuid.UUID, _ map[string]interface{}) error {
+func (n *noopAuditLogger) Record(ctx context.Context, entry audit.Entry) error { return nil }
+
+func (n *noopAuditLogger) RecordTx(ctx context.Context, tx db.Tx, entry audit.Entry) error {
 	return nil
 }
 

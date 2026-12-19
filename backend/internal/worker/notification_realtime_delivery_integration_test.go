@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"testing"
 
 	"github.com/google/uuid"
@@ -54,7 +55,7 @@ type failingRealtimeOutbox struct {
 	err error
 }
 
-func (f *failingRealtimeOutbox) InsertTx(context.Context, dbpkg.Tx, string, any, string) error {
+func (f *failingRealtimeOutbox) Append(ctx context.Context, tx dbpkg.Tx, env outboxpkg.Envelope) error {
 	return f.err
 }
 
@@ -256,8 +257,8 @@ func TestCanonicalOutboxWorker_ClaimsChatRoomUpdatedEvent(t *testing.T) {
 
 	eventID := uuid.New()
 	_, err = f.appDB.Pool().Exec(context.Background(), `
-		INSERT INTO outbox (id, aggregate_type, aggregate_id, event_type, payload, status, retry_count, next_attempt_at, created_at, updated_at, idempotency_key)
-		VALUES ($1, 'chat_room', $2, 'chat.room.updated', $3, 'pending', 0, NOW(), NOW(), NOW(), $4)
+		INSERT INTO outbox (id, aggregate_type, aggregate_id, event_type, event_version, producer, payload, status, retry_count, next_attempt_at, created_at, updated_at, idempotency_key)
+		VALUES ($1, 'chat_room', $2, 'chat.room.updated', 1, 'chat', $3, 'pending', 0, NOW(), NOW(), NOW(), $4)
 	`, eventID, roomID, payload, "phase2a.chat.room.updated."+uuid.NewString())
 	require.NoError(t, err)
 
@@ -278,8 +279,8 @@ func TestCanonicalOutboxWorker_RealtimeFailureSchedulesRetry(t *testing.T) {
 	eventID := uuid.New()
 
 	_, err := f.appDB.Pool().Exec(context.Background(), `
-		INSERT INTO outbox (id, aggregate_type, aggregate_id, event_type, payload, status, retry_count, next_attempt_at, created_at, updated_at, idempotency_key)
-		VALUES ($1, 'notification', $2, 'notification.created', '{"recipient_id":"not-a-uuid"}', 'pending', 0, NOW(), NOW(), NOW(), $3)
+		INSERT INTO outbox (id, aggregate_type, aggregate_id, event_type, event_version, producer, payload, status, retry_count, next_attempt_at, created_at, updated_at, idempotency_key)
+		VALUES ($1, 'notification', $2, 'notification.created', 1, 'notification', '{"recipient_id":"not-a-uuid"}', 'pending', 0, NOW(), NOW(), NOW(), $3)
 	`, eventID, uuid.New(), "phase2a.malformed."+uuid.NewString())
 	require.NoError(t, err)
 

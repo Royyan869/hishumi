@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"testing"
 	"time"
 
@@ -28,13 +29,10 @@ type mockOutboxRepo struct {
 	calls []capturedOutboxEvent
 }
 
-func (m *mockOutboxRepo) InsertEvent(
-	_ context.Context,
-	_ db.Tx,
-	eventType string,
-	entityID uuid.UUID,
-	payload []byte,
-) error {
+func (m *mockOutboxRepo) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
+	eventType := env.EventType
+	entityID := env.AggregateID
+	payload := outboxpkg.PayloadBytes(env)
 	m.calls = append(m.calls, capturedOutboxEvent{
 		eventType: eventType,
 		entityID:  entityID,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/hishumi/backend/internal/audit"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -40,12 +41,9 @@ func (m *mockDeliveryQuerier) GetFailedDeliveriesPaginated(_ context.Context, _,
 // mockAuditLogger is a no-op audit logger for testing.
 type mockAuditLogger struct{}
 
-func (m *mockAuditLogger) Log(_ context.Context, _ uuid.UUID, _ string, _ string, _ uuid.UUID, _ map[string]interface{}) error {
-	return nil
-}
-func (m *mockAuditLogger) LogSafe(_ context.Context, _ uuid.UUID, _ string, _ string, _ uuid.UUID, _ map[string]interface{}) {
-}
-func (m *mockAuditLogger) LogTx(_ context.Context, _ dbpkg.Tx, _ uuid.UUID, _ string, _ string, _ uuid.UUID, _ map[string]interface{}) error {
+func (m *mockAuditLogger) Record(ctx context.Context, entry audit.Entry) error { return nil }
+
+func (m *mockAuditLogger) RecordTx(ctx context.Context, tx dbpkg.Tx, entry audit.Entry) error {
 	return nil
 }
 
@@ -292,13 +290,13 @@ type capturingAuditLogger struct {
 	actions []string
 }
 
-func (l *capturingAuditLogger) Log(context.Context, uuid.UUID, string, string, uuid.UUID, map[string]interface{}) error {
+func (l *capturingAuditLogger) Record(ctx context.Context, entry audit.Entry) error {
+	l.actions = append(l.actions, entry.Action)
 	return nil
 }
-func (l *capturingAuditLogger) LogSafe(_ context.Context, _ uuid.UUID, action, _ string, _ uuid.UUID, _ map[string]interface{}) {
-	l.actions = append(l.actions, action)
-}
-func (l *capturingAuditLogger) LogTx(context.Context, dbpkg.Tx, uuid.UUID, string, string, uuid.UUID, map[string]interface{}) error {
+
+func (l *capturingAuditLogger) RecordTx(ctx context.Context, tx dbpkg.Tx, entry audit.Entry) error {
+	l.actions = append(l.actions, entry.Action)
 	return nil
 }
 

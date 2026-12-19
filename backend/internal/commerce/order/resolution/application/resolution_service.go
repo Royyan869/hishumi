@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"strings"
 	"time"
 
@@ -78,16 +79,9 @@ type OrderReleaser interface {
 	CompleteFromResolution(ctx context.Context, tx db.Tx, orderID, adminID uuid.UUID) error
 }
 
-// Outbox emits durable events inside the same transaction.
-//
-// InsertEvent is keyed by (eventType, entityID): it is the correct authority
-// for a transition that can happen at most once per case. InsertEventWithSuffix
-// is required for transitions that legitimately repeat on one case (settlement
-// attempts): the bare key would silently swallow every attempt after the first
-// at the outbox layer, before any consumer could observe it.
+// Outbox emits durable canonical envelopes inside the same transaction.
 type Outbox interface {
-	InsertEvent(ctx context.Context, tx db.Tx, eventType string, entityID uuid.UUID, payload []byte) error
-	InsertEventWithSuffix(ctx context.Context, tx db.Tx, eventType string, entityID uuid.UUID, payload []byte, suffix string) error
+	Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error
 }
 
 // ErrDuplicateResolutionCase is returned when a second case is submitted for
@@ -919,7 +913,7 @@ func (s *Service) emit(ctx context.Context, tx db.Tx, eventType string, caseID u
 	if err != nil {
 		return err
 	}
-	return s.outbox.InsertEvent(ctx, tx, eventType, caseID, b)
+	return s.outbox.Append(ctx, tx, outboxpkg.NewEnvelope(eventType, caseID, b))
 }
 
 // emitAttempt writes a repeatable per-case transition (settlement attempt).
@@ -933,7 +927,7 @@ func (s *Service) emitAttempt(ctx context.Context, tx db.Tx, eventType string, c
 	if err != nil {
 		return err
 	}
-	return s.outbox.InsertEventWithSuffix(ctx, tx, eventType, caseID, b, attemptID.String())
+	return s.outbox.Append(ctx, tx, outboxpkg.NewEnvelopeWithSuffix(eventType, caseID, b, attemptID.String()))
 }
 
 // adminAmountOf is the audit/notification amount for an admin decision. It is

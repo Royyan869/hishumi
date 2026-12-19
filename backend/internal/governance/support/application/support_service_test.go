@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"errors"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"testing"
@@ -330,7 +331,7 @@ func (m *mockTransactor) WithTx(ctx context.Context, fn func(tx db.Tx) error) er
 // mockOutboxInserter is a mock outbox inserter.
 type mockOutboxInserter struct{}
 
-func (m *mockOutboxInserter) InsertTx(ctx context.Context, tx db.Tx, eventType string, payload any, idempotencyKey string) error {
+func (m *mockOutboxInserter) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
 	return nil
 }
 
@@ -346,11 +347,11 @@ func TestService_CreateTicket(t *testing.T) {
 	transactor := &mockTransactor{}
 
 	service := &Service{
-		repo:        repo,
-		chatService: chatSvc,
-		outboxRepo:  outbox,
-		db:          transactor,
-		log:         zap.NewNop(),
+		repo:         repo,
+		chatService:  chatSvc,
+		outboxRepo:   outbox,
+		db:           transactor,
+		log:          zap.NewNop(),
 		blockChecker: allowAllBlockChecker{},
 	}
 
@@ -411,11 +412,11 @@ func TestService_CreateTicket_RejectsInvalidTaxonomy(t *testing.T) {
 	transactor := &mockTransactor{}
 
 	service := &Service{
-		repo:        repo,
-		chatService: chatSvc,
-		outboxRepo:  &mockOutboxInserter{},
-		db:          transactor,
-		log:         zap.NewNop(),
+		repo:         repo,
+		chatService:  chatSvc,
+		outboxRepo:   &mockOutboxInserter{},
+		db:           transactor,
+		log:          zap.NewNop(),
 		blockChecker: allowAllBlockChecker{},
 	}
 
@@ -462,11 +463,11 @@ func TestService_ClaimTicket(t *testing.T) {
 	transactor := &mockTransactor{}
 
 	service := &Service{
-		repo:        repo,
-		chatService: chatSvc,
-		outboxRepo:  outbox,
-		db:          transactor,
-		log:         zap.NewNop(),
+		repo:         repo,
+		chatService:  chatSvc,
+		outboxRepo:   outbox,
+		db:           transactor,
+		log:          zap.NewNop(),
 		blockChecker: allowAllBlockChecker{},
 	}
 
@@ -521,11 +522,11 @@ func TestService_ResolveTicket(t *testing.T) {
 	transactor := &mockTransactor{}
 
 	service := &Service{
-		repo:        repo,
-		chatService: chatSvc,
-		outboxRepo:  outbox,
-		db:          transactor,
-		log:         zap.NewNop(),
+		repo:         repo,
+		chatService:  chatSvc,
+		outboxRepo:   outbox,
+		db:           transactor,
+		log:          zap.NewNop(),
 		blockChecker: allowAllBlockChecker{},
 	}
 
@@ -579,11 +580,11 @@ func TestService_CloseTicket(t *testing.T) {
 	transactor := &mockTransactor{}
 
 	service := &Service{
-		repo:        repo,
-		chatService: chatSvc,
-		outboxRepo:  outbox,
-		db:          transactor,
-		log:         zap.NewNop(),
+		repo:         repo,
+		chatService:  chatSvc,
+		outboxRepo:   outbox,
+		db:           transactor,
+		log:          zap.NewNop(),
 		blockChecker: allowAllBlockChecker{},
 	}
 
@@ -642,11 +643,11 @@ func TestService_ReopenTicket(t *testing.T) {
 	transactor := &mockTransactor{}
 
 	service := &Service{
-		repo:        repo,
-		chatService: chatSvc,
-		outboxRepo:  outbox,
-		db:          transactor,
-		log:         zap.NewNop(),
+		repo:         repo,
+		chatService:  chatSvc,
+		outboxRepo:   outbox,
+		db:           transactor,
+		log:          zap.NewNop(),
 		blockChecker: allowAllBlockChecker{},
 	}
 
@@ -723,11 +724,11 @@ func TestService_ReopenTicket_OwnershipCheck(t *testing.T) {
 	transactor := &mockTransactor{}
 
 	service := &Service{
-		repo:        repo,
-		chatService: chatSvc,
-		outboxRepo:  outbox,
-		db:          transactor,
-		log:         zap.NewNop(),
+		repo:         repo,
+		chatService:  chatSvc,
+		outboxRepo:   outbox,
+		db:           transactor,
+		log:          zap.NewNop(),
 		blockChecker: allowAllBlockChecker{},
 	}
 
@@ -794,11 +795,11 @@ func TestService_UpdatePriority(t *testing.T) {
 	transactor := &mockTransactor{}
 
 	service := &Service{
-		repo:        repo,
-		chatService: chatSvc,
-		outboxRepo:  outbox,
-		db:          transactor,
-		log:         zap.NewNop(),
+		repo:         repo,
+		chatService:  chatSvc,
+		outboxRepo:   outbox,
+		db:           transactor,
+		log:          zap.NewNop(),
 		blockChecker: allowAllBlockChecker{},
 	}
 
@@ -824,11 +825,11 @@ func TestService_UpdateCategory(t *testing.T) {
 	transactor := &mockTransactor{}
 
 	service := &Service{
-		repo:        repo,
-		chatService: chatSvc,
-		outboxRepo:  outbox,
-		db:          transactor,
-		log:         zap.NewNop(),
+		repo:         repo,
+		chatService:  chatSvc,
+		outboxRepo:   outbox,
+		db:           transactor,
+		log:          zap.NewNop(),
 		blockChecker: allowAllBlockChecker{},
 	}
 
@@ -1068,11 +1069,11 @@ func TestService_SetWaitingForUser(t *testing.T) {
 	transactor := &mockTransactor{}
 
 	service := &Service{
-		repo:        repo,
-		chatService: chatSvc,
-		outboxRepo:  outbox,
-		db:          transactor,
-		log:         zap.NewNop(),
+		repo:         repo,
+		chatService:  chatSvc,
+		outboxRepo:   outbox,
+		db:           transactor,
+		log:          zap.NewNop(),
 		blockChecker: allowAllBlockChecker{},
 	}
 
@@ -1123,11 +1124,11 @@ func TestService_AllStateTransitionsCreateEvents(t *testing.T) {
 	transactor := &mockTransactor{}
 
 	service := &Service{
-		repo:        repo,
-		chatService: chatSvc,
-		outboxRepo:  outbox,
-		db:          transactor,
-		log:         zap.NewNop(),
+		repo:         repo,
+		chatService:  chatSvc,
+		outboxRepo:   outbox,
+		db:           transactor,
+		log:          zap.NewNop(),
 		blockChecker: allowAllBlockChecker{},
 	}
 
@@ -1261,7 +1262,7 @@ type failingOutboxInserter struct {
 	called bool
 }
 
-func (f *failingOutboxInserter) InsertTx(ctx context.Context, tx db.Tx, eventType string, payload any, idempotencyKey string) error {
+func (f *failingOutboxInserter) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
 	f.called = true
 	return errors.New("simulated outbox write failure")
 }
@@ -1274,11 +1275,11 @@ func TestCreateTicket_OutboxFailure_RollsBackTransaction(t *testing.T) {
 	transactor := &mockTransactor{}
 
 	service := &Service{
-		repo:        repo,
-		chatService: chatSvc,
-		outboxRepo:  outbox,
-		db:          transactor,
-		log:         zap.NewNop(),
+		repo:         repo,
+		chatService:  chatSvc,
+		outboxRepo:   outbox,
+		db:           transactor,
+		log:          zap.NewNop(),
 		blockChecker: allowAllBlockChecker{},
 	}
 
@@ -1321,7 +1322,8 @@ type selectiveFailingOutbox struct {
 	called map[string]bool
 }
 
-func (s *selectiveFailingOutbox) InsertTx(_ context.Context, _ db.Tx, eventType string, _ any, _ string) error {
+func (s *selectiveFailingOutbox) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
+	eventType := env.EventType
 	if s.called == nil {
 		s.called = make(map[string]bool)
 	}
@@ -1338,11 +1340,11 @@ func TestResolveTicket_OutboxFailure_RollsBackTransaction(t *testing.T) {
 	outbox := &selectiveFailingOutbox{failOn: "support.ticket.resolved"}
 
 	service := &Service{
-		repo:        repo,
-		chatService: &mockChatService{},
-		outboxRepo:  outbox,
-		db:          &mockTransactor{},
-		log:         zap.NewNop(),
+		repo:         repo,
+		chatService:  &mockChatService{},
+		outboxRepo:   outbox,
+		db:           &mockTransactor{},
+		log:          zap.NewNop(),
 		blockChecker: allowAllBlockChecker{},
 	}
 
@@ -1368,11 +1370,11 @@ func TestCloseTicket_OutboxFailure_RollsBackTransaction(t *testing.T) {
 	outbox := &selectiveFailingOutbox{failOn: "support.ticket.closed"}
 
 	service := &Service{
-		repo:        repo,
-		chatService: &mockChatService{},
-		outboxRepo:  outbox,
-		db:          &mockTransactor{},
-		log:         zap.NewNop(),
+		repo:         repo,
+		chatService:  &mockChatService{},
+		outboxRepo:   outbox,
+		db:           &mockTransactor{},
+		log:          zap.NewNop(),
 		blockChecker: allowAllBlockChecker{},
 	}
 
@@ -1400,11 +1402,11 @@ func TestSetWaitingForUser_OutboxFailure_RollsBackTransaction(t *testing.T) {
 	outbox := &selectiveFailingOutbox{failOn: "support.ticket_waiting_user"}
 
 	service := &Service{
-		repo:        repo,
-		chatService: &mockChatService{},
-		outboxRepo:  outbox,
-		db:          &mockTransactor{},
-		log:         zap.NewNop(),
+		repo:         repo,
+		chatService:  &mockChatService{},
+		outboxRepo:   outbox,
+		db:           &mockTransactor{},
+		log:          zap.NewNop(),
 		blockChecker: allowAllBlockChecker{},
 	}
 
@@ -1430,7 +1432,9 @@ type recordingOutboxInserter struct {
 	keys map[string][]string
 }
 
-func (r *recordingOutboxInserter) InsertTx(_ context.Context, _ db.Tx, eventType string, _ any, idempotencyKey string) error {
+func (r *recordingOutboxInserter) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
+	eventType := env.EventType
+	idempotencyKey := env.IdempotencyKey
 	if r.keys == nil {
 		r.keys = make(map[string][]string)
 	}
@@ -1444,11 +1448,11 @@ func TestSetWaitingForUser_RepeatedCycles_UniqueIdempotencyKeys(t *testing.T) {
 	outbox := &recordingOutboxInserter{}
 
 	service := &Service{
-		repo:        repo,
-		chatService: &mockChatService{},
-		outboxRepo:  outbox,
-		db:          &mockTransactor{},
-		log:         zap.NewNop(),
+		repo:         repo,
+		chatService:  &mockChatService{},
+		outboxRepo:   outbox,
+		db:           &mockTransactor{},
+		log:          zap.NewNop(),
 		blockChecker: allowAllBlockChecker{},
 	}
 
@@ -1484,11 +1488,11 @@ func TestResolveTicket_RepeatedCycles_UniqueIdempotencyKeys(t *testing.T) {
 	outbox := &recordingOutboxInserter{}
 
 	service := &Service{
-		repo:        repo,
-		chatService: &mockChatService{},
-		outboxRepo:  outbox,
-		db:          &mockTransactor{},
-		log:         zap.NewNop(),
+		repo:         repo,
+		chatService:  &mockChatService{},
+		outboxRepo:   outbox,
+		db:           &mockTransactor{},
+		log:          zap.NewNop(),
 		blockChecker: allowAllBlockChecker{},
 	}
 

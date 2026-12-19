@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -133,7 +134,7 @@ func (m *ownershipMockChatService) SendSystemMessage(ctx context.Context, roomID
 
 type ownershipMockOutboxInserter struct{}
 
-func (m *ownershipMockOutboxInserter) InsertTx(ctx context.Context, tx db.Tx, eventType string, payload any, idempotencyKey string) error {
+func (m *ownershipMockOutboxInserter) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
 	return nil
 }
 

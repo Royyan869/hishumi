@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"strings"
 	"time"
 
@@ -30,7 +31,7 @@ import (
 //   - Payout authority predicate (HasPayoutAuthority / IsUserVerified) is the
 //     single source of truth consulted by WithdrawService
 //   - Every admin transition (approve / reject / request_resubmission) writes
-//     an admin_audit_logs row and emits the KYC outbox event (wire name deferred to protected notification owner)
+//     an audit_records row and emits the KYC outbox event (wire name deferred to protected notification owner)
 //     atomically inside the same transaction.
 //   - The canonical legal name lives on user_verifications.full_name and is
 //     frozen after approval.
@@ -40,7 +41,7 @@ import (
 type VerificationService struct {
 	db          Transactor
 	repo        *repository.UserVerificationRepository
-	auditLogger audit.AdminAuditLogger
+	auditLogger audit.Port
 	outboxRepo  *outboxrepo.OutboxRepository
 	authorizer  CapabilityAuthorizer
 
@@ -185,7 +186,7 @@ const (
 func NewVerificationService(
 	db Transactor,
 	repo *repository.UserVerificationRepository,
-	auditLogger audit.AdminAuditLogger,
+	auditLogger audit.Port,
 	outboxRepo *outboxrepo.OutboxRepository,
 	authorizer CapabilityAuthorizer,
 ) *VerificationService {
@@ -804,7 +805,7 @@ func (s *VerificationService) writeAuditTx(
 	if s.auditLogger == nil {
 		return nil
 	}
-	if err := s.auditLogger.LogTx(ctx, tx, adminID, action, TargetTypeUserVerification, userID, metadata); err != nil {
+	if err := s.auditLogger.RecordTx(ctx, tx, audit.AdminEntry(adminID, action, TargetTypeUserVerification, userID, metadata)); err != nil {
 		return fmt.Errorf("verification: audit log failed: %w", err)
 	}
 	return nil
@@ -824,7 +825,7 @@ func (s *VerificationService) emitEventTx(
 	if err != nil {
 		return fmt.Errorf("verification: marshal event payload: %w", err)
 	}
-	if err := s.outboxRepo.InsertEvent(ctx, tx, eventType, userID, payloadBytes); err != nil {
+	if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope(eventType, userID, payloadBytes)); err != nil {
 		return fmt.Errorf("outbox %s: %w", eventType, err)
 	}
 	return nil

@@ -44,7 +44,7 @@ type adminAuctionCanceller interface {
 type AdminAuctionHandler struct {
 	auctionService   adminAuctionCanceller
 	database         db.Transactor
-	adminAuditLogger audit.AdminAuditLogger
+	adminAuditLogger audit.Port
 	log              *zap.Logger
 }
 
@@ -53,7 +53,7 @@ type AdminAuctionHandler struct {
 func NewAdminAuctionHandler(
 	auctionService *auctionApp.AuctionService,
 	database *db.DB,
-	adminAuditLogger audit.AdminAuditLogger,
+	adminAuditLogger audit.Port,
 	log *zap.Logger,
 ) *AdminAuctionHandler {
 	if log == nil {
@@ -151,15 +151,15 @@ func (h *AdminAuctionHandler) CancelAuction(c *gin.Context) {
 	}
 
 	if h.adminAuditLogger != nil {
-		h.adminAuditLogger.LogSafe(ctx, adminID,
-			audit.ActionAuctionAdminCancelled, audit.TargetTypeAuction, auction.ID,
-			map[string]interface{}{
-				"reason":        req.Reason,
-				"status_before": string(statusBefore),
-				"status_after":  string(auction.Status),
-				"seller_id":     auction.SellerID.String(),
-			},
-		)
+		if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(adminID, audit.ActionAuctionAdminCancelled, audit.TargetTypeAuction, auction.ID, map[string]interface{}{
+			"reason":        req.Reason,
+			"status_before": string(statusBefore),
+			"status_after":  string(auction.Status),
+			"seller_id":     auction.SellerID.String(),
+		})); err != nil {
+			response.InternalServerError(c, "Failed to record audit")
+			return
+		}
 	}
 
 	response.Success(c, adminCancelAuctionResponse{

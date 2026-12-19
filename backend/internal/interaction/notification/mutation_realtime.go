@@ -3,6 +3,7 @@ package notification
 import (
 	"context"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 
 	"github.com/google/uuid"
 	"github.com/hishumi/backend/internal/realtime"
@@ -12,7 +13,7 @@ import (
 // OutboxInserter inserts a durable outbox event inside the caller's
 // transaction. Satisfied by the platform outbox repository.
 type OutboxInserter interface {
-	InsertTx(ctx context.Context, tx db.Tx, eventType string, payload any, idempotencyKey string) error
+	Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error
 }
 
 // UnreadCounter computes the canonical unread count for a recipient inside
@@ -63,7 +64,7 @@ func (e *MutationRealtimeEmitter) EmitStateUpdated(
 	// Each committed mutation is a distinct logical event: a fresh key keeps
 	// the outbox unique (idempotency_key) satisfied without dedup semantics.
 	idempotencyKey := "notification.updated." + uuid.NewString()
-	if err := e.Outbox.InsertTx(ctx, tx, realtime.EventTypeNotificationUpdated, payload, idempotencyKey); err != nil {
+	if err := e.Outbox.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey(realtime.EventTypeNotificationUpdated, uuid.Nil, payload, idempotencyKey)); err != nil {
 		return fmt.Errorf("insert notification.updated outbox event failed: %w", err)
 	}
 	return nil

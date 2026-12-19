@@ -25,13 +25,13 @@ import (
 // None of these endpoints mutate any data.
 type AdminFinanceHandler struct {
 	pool             *pgxpool.Pool
-	adminAuditLogger audit.AdminAuditLogger
+	adminAuditLogger audit.Port
 	log              *zap.Logger
 }
 
 func NewAdminFinanceHandler(
 	pool *pgxpool.Pool,
-	adminAuditLogger audit.AdminAuditLogger,
+	adminAuditLogger audit.Port,
 	log *zap.Logger,
 ) *AdminFinanceHandler {
 	if log == nil {
@@ -117,17 +117,17 @@ func (h *AdminFinanceHandler) ListLedger(c *gin.Context) {
 		return
 	}
 
-	h.adminAuditLogger.LogSafe(ctx, actorID,
-		"admin_ledger_exported", "ledger", uuid.Nil,
-		map[string]interface{}{
-			"from":           fromTime,
-			"to":             toTime,
-			"reference_type": referenceType,
-			"limit":          limit,
-			"offset":         offset,
-			"result_count":   len(txRows),
-		},
-	)
+	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(actorID, "admin_ledger_exported", "ledger", uuid.Nil, map[string]interface{}{
+		"from":           fromTime,
+		"to":             toTime,
+		"reference_type": referenceType,
+		"limit":          limit,
+		"offset":         offset,
+		"result_count":   len(txRows),
+	})); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"transactions": txRows,
@@ -385,15 +385,15 @@ func (h *AdminFinanceHandler) RunVerifier(c *gin.Context) {
 
 	res := buildVerifierResponse(report)
 
-	h.adminAuditLogger.LogSafe(ctx, actorID,
-		"admin_finance_verified", "finance", uuid.Nil,
-		map[string]interface{}{
-			"mode":          modeStr,
-			"passed":        res.Passed,
-			"error_count":   res.ErrorCount,
-			"warning_count": res.WarningCount,
-		},
-	)
+	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(actorID, "admin_finance_verified", "finance", uuid.Nil, map[string]interface{}{
+		"mode":          modeStr,
+		"passed":        res.Passed,
+		"error_count":   res.ErrorCount,
+		"warning_count": res.WarningCount,
+	})); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return
+	}
 
 	status := http.StatusOK
 	if !res.Passed {
@@ -541,7 +541,7 @@ var commissionReferenceTypes = map[string]bool{
 	"partial_refund_release": true,
 	// SELLER EARNINGS FINALITY (Owner decision, final): no new post-release
 	// commission reversal may be created; retained for historical rows only.
-	"refund_reversal":        true, // commission reversal on after-release refunds (negative)
+	"refund_reversal": true, // commission reversal on after-release refunds (negative)
 }
 
 // buildFinanceSummaryResponse is a pure function: given already-queried data,

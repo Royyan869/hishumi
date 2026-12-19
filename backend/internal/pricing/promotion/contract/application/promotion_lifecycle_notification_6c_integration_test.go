@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"testing"
 
 	"github.com/google/uuid"
@@ -406,7 +407,7 @@ func TestPromotion6C_AutoPause(t *testing.T) {
 
 type failingOutbox struct{}
 
-func (failingOutbox) InsertEvent(_ context.Context, _ db.Tx, _ string, _ uuid.UUID, _ []byte) error {
+func (failingOutbox) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
 	return errTestOutboxDown
 }
 

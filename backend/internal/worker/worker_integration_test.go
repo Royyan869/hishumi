@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"sync"
 	"testing"
 	"time"
@@ -32,7 +33,10 @@ type recordingOutbox struct {
 	events []recordedOutboxEvent
 }
 
-func (o *recordingOutbox) InsertTx(ctx context.Context, tx db.Tx, eventType string, payload any, idempotencyKey string) error {
+func (o *recordingOutbox) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
+	eventType := env.EventType
+	payload := env.Payload
+	idempotencyKey := env.IdempotencyKey
 	m, ok := payload.(map[string]any)
 	if !ok {
 		return fmt.Errorf("unexpected outbox payload type %T", payload)

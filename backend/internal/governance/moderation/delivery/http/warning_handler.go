@@ -21,7 +21,7 @@ type WarningHandler struct {
 	warningService   *warningApp.WarningService
 	db               db.Transactor
 	log              *zap.Logger
-	adminAuditLogger audit.AdminAuditLogger
+	adminAuditLogger audit.Port
 }
 
 // NewWarningHandler creates a new WarningHandler.
@@ -29,7 +29,7 @@ func NewWarningHandler(
 	warningService *warningApp.WarningService,
 	db db.Transactor,
 	log *zap.Logger,
-	adminAuditLogger audit.AdminAuditLogger,
+	adminAuditLogger audit.Port,
 ) *WarningHandler {
 	if log == nil {
 		log = zap.NewNop()
@@ -421,12 +421,12 @@ func (h *WarningHandler) AdminRevokeWarning(c *gin.Context) {
 	})
 
 	if h.adminAuditLogger != nil {
-		h.adminAuditLogger.LogSafe(ctx, adminID,
-			"admin_warning_revoked", "warning", warning.ID,
-			map[string]interface{}{
-				"user_id": warning.UserID.String(),
-			},
-		)
+		if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(adminID, "admin_warning_revoked", "warning", warning.ID, map[string]interface{}{
+			"user_id": warning.UserID.String(),
+		})); err != nil {
+			response.InternalServerError(c, "Failed to record audit")
+			return
+		}
 	}
 }
 

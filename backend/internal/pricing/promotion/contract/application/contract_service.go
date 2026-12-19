@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"math"
 	"sort"
 	"strings"
@@ -344,7 +345,7 @@ func (e *ErrPromotionSellerSlotOccupied) Error() string {
 // OutboxInserter is the canonical transactional outbox boundary. The contract
 // service owns the event payload; the transport owns persistence.
 type OutboxInserter interface {
-	InsertEvent(ctx context.Context, tx db.Tx, eventType string, entityID uuid.UUID, payload []byte) error
+	Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error
 }
 
 // PromotionContractService owns the canonical contract lifecycle.
@@ -1210,7 +1211,7 @@ func (s *PromotionContractService) emitCampaignEvent(
 	if err != nil {
 		return fmt.Errorf("marshal %s payload: %w", eventType, err)
 	}
-	if err := s.outbox.InsertEvent(ctx, tx, eventType, c.ID, b); err != nil {
+	if err := s.outbox.Append(ctx, tx, outboxpkg.NewEnvelope(eventType, c.ID, b)); err != nil {
 		return fmt.Errorf("insert %s outbox event: %w", eventType, err)
 	}
 	return nil

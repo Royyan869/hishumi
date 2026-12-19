@@ -57,10 +57,10 @@ func TestOutboxReplay_StaleLifecycleEventDoesNotCloseNewSession(t *testing.T) {
 			eventID := uuid.New()
 			_, err := h.tdb.Pool().Exec(ctx, `
 				INSERT INTO outbox (
-					id, aggregate_type, aggregate_id, event_type, payload,
+					id, aggregate_type, aggregate_id, event_type, event_version, producer, payload,
 					status, retry_count, next_attempt_at, idempotency_key,
 					last_error, dead_letter_at, created_at, updated_at
-				) VALUES ($1, 'for_sale', $2, $3, $4, 'dead_letter', 5, NULL, $5,
+				) VALUES ($1, 'for_sale', $2, $3, 1, 'for_sale', $4, 'dead_letter', 5, NULL, $5,
 				          'injected lifecycle failure', NOW() - INTERVAL '1 hour', NOW(), NOW())
 			`, eventID, forSaleID, tc.eventType, payload, tc.eventType+"."+forSaleID.String()+".1")
 			require.NoError(t, err)
@@ -91,7 +91,7 @@ func TestOutboxReplay_StaleLifecycleEventDoesNotCloseNewSession(t *testing.T) {
 			replaySvc := outboxApp.NewAdminReplayService(
 				h.appDB,
 				outboxRepo.NewOutboxRepository(h.appDB),
-				audit.NewAdminAuditLoggerDB(h.tdb.Pool()),
+				audit.NewSQLPort(h.tdb.Pool()),
 			)
 			_, err = replaySvc.ReplayDeadLetter(ctx, uuid.New(), eventID)
 			require.NoError(t, err)

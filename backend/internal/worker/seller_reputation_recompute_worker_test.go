@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"strings"
 	"sync"
 	"testing"
@@ -96,9 +97,10 @@ type reputationOutboxCall struct {
 	Payload        any
 }
 
-func (m *mockReputationOutbox) InsertTx(
-	_ context.Context, _ db.Tx, eventType string, payload any, idempotencyKey string,
-) error {
+func (m *mockReputationOutbox) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
+	eventType := env.EventType
+	payload := env.Payload
+	idempotencyKey := env.IdempotencyKey
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.inserts = append(m.inserts, reputationOutboxCall{

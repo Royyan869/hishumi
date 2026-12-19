@@ -28,7 +28,7 @@ var ErrAmountMismatch = errors.New("payment amount mismatch")
 // It enforces row locking with FOR UPDATE to prevent race conditions.
 type PaymentRepository struct {
 	auditService interface { // Minimal interface to avoid circular import
-		PaymentCreated(ctx context.Context, tx db.Tx, paymentID, userID uuid.UUID, amount int64)
+		PaymentCreated(ctx context.Context, tx db.Tx, paymentID, userID uuid.UUID, amount int64) error
 	}
 }
 
@@ -138,7 +138,9 @@ func (r *PaymentRepository) CreatePayment(
 
 	// AUDIT: Emit payment.created event AFTER successful creation
 	if r.auditService != nil {
-		r.auditService.PaymentCreated(ctx, tx, payment.ID, payment.UserID, payment.GrossAmount.Int64())
+		if err := r.auditService.PaymentCreated(ctx, tx, payment.ID, payment.UserID, payment.GrossAmount.Int64()); err != nil {
+			return nil, fmt.Errorf("audit payment created: %w", err)
+		}
 	}
 
 	return payment, nil
@@ -543,7 +545,7 @@ func NewPaymentRepository() *PaymentRepository {
 // SetAuditService sets the audit service for audit logging.
 // This is called during dependency injection to enable audit events.
 func (r *PaymentRepository) SetAuditService(auditService interface { // Minimal interface to avoid circular import
-	PaymentCreated(ctx context.Context, tx db.Tx, paymentID, userID uuid.UUID, amount int64)
+	PaymentCreated(ctx context.Context, tx db.Tx, paymentID, userID uuid.UUID, amount int64) error
 }) {
 	r.auditService = auditService
 }

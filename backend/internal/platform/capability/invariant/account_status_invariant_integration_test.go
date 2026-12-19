@@ -99,8 +99,8 @@ func TestAccountStatusInvariant_LastFullAccessAdmin_SuspendAndBanRejected(t *tes
 			defer cleanup()
 			ctx := context.Background()
 
-			repo, database := newRepo(t, tdb)
-			target := insertAdmin(t, ctx, tdb, repo)
+			_, database := newRepo(t, tdb)
+			target := insertAdmin(t, ctx, tdb, database)
 
 			svc := adminApp.NewAdminService(database, adminInfra.NewAdminRepository(), noopAuditLogger{}, nil)
 
@@ -125,9 +125,9 @@ func TestAccountStatusInvariant_AllowedWhenAnotherFullAccessAdminRemains(t *test
 			defer cleanup()
 			ctx := context.Background()
 
-			repo, database := newRepo(t, tdb)
-			target := insertAdmin(t, ctx, tdb, repo)
-			_ = insertAdmin(t, ctx, tdb, repo) // second active full-access admin
+			_, database := newRepo(t, tdb)
+			target := insertAdmin(t, ctx, tdb, database)
+			_ = insertAdmin(t, ctx, tdb, database) // second active full-access admin
 
 			svc := adminApp.NewAdminService(database, adminInfra.NewAdminRepository(), noopAuditLogger{}, nil)
 
@@ -147,8 +147,8 @@ func TestAccountStatusInvariant_NonFullAccessTarget_Unaffected(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	repo, database := newRepo(t, tdb)
-	_ = insertAdmin(t, ctx, tdb, repo) // keeps >=1 active full-access admin
+	_, database := newRepo(t, tdb)
+	_ = insertAdmin(t, ctx, tdb, database) // keeps >=1 active full-access admin
 
 	svc := adminApp.NewAdminService(database, adminInfra.NewAdminRepository(), noopAuditLogger{}, nil)
 

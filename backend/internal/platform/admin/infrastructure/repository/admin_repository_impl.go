@@ -528,8 +528,10 @@ func (r *AdminRepositoryImpl) ListAuditLogs(
 	}
 
 	baseQuery := `
-		SELECT id, actor_id, action_type, target_type, target_id, metadata, created_at
-		FROM admin_audit_logs
+		SELECT id, COALESCE(actor_id, '00000000-0000-0000-0000-000000000000'::uuid) AS actor_id,
+		       action AS action_type, target_type, target_id, metadata,
+		       occurred_at AS created_at
+		FROM audit_records
 		WHERE 1=1
 	`
 
@@ -544,7 +546,7 @@ func (r *AdminRepositoryImpl) ListAuditLogs(
 	}
 
 	if filters.Action != "" {
-		baseQuery += fmt.Sprintf(" AND action_type = $%d", argNum)
+		baseQuery += fmt.Sprintf(" AND action = $%d", argNum)
 		args = append(args, filters.Action)
 		argNum++
 	}
@@ -562,7 +564,7 @@ func (r *AdminRepositoryImpl) ListAuditLogs(
 	}
 
 	// Add sorting and pagination (always sort by created_at DESC)
-	baseQuery += " ORDER BY created_at DESC"
+	baseQuery += " ORDER BY occurred_at DESC, id DESC"
 	baseQuery += fmt.Sprintf(" LIMIT $%d OFFSET $%d", argNum, argNum+1)
 	args = append(args, filters.PageSize, (filters.Page-1)*filters.PageSize)
 
@@ -600,7 +602,7 @@ func (r *AdminRepositoryImpl) CountAuditLogs(
 		return 0, fmt.Errorf("invalid transaction type")
 	}
 
-	countQuery := `SELECT COUNT(*) FROM admin_audit_logs WHERE 1=1`
+	countQuery := `SELECT COUNT(*) FROM audit_records WHERE 1=1`
 
 	args := []interface{}{}
 	argNum := 1
@@ -613,7 +615,7 @@ func (r *AdminRepositoryImpl) CountAuditLogs(
 	}
 
 	if filters.Action != "" {
-		countQuery += fmt.Sprintf(" AND action_type = $%d", argNum)
+		countQuery += fmt.Sprintf(" AND action = $%d", argNum)
 		args = append(args, filters.Action)
 		argNum++
 	}

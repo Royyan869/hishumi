@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"github.com/hishumi/backend/internal/audit"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -39,10 +40,9 @@ import (
 
 type fakeAppealAuditLogger struct{}
 
-func (fakeAppealAuditLogger) LogSafe(ctx context.Context, actorID uuid.UUID, actionType string, targetType string, targetID uuid.UUID, metadata map[string]interface{}) {
-}
+func (fakeAppealAuditLogger) Record(ctx context.Context, entry audit.Entry) error { return nil }
 
-func (fakeAppealAuditLogger) LogTx(context.Context, db.Tx, uuid.UUID, string, string, uuid.UUID, map[string]interface{}) error {
+func (fakeAppealAuditLogger) RecordTx(ctx context.Context, tx db.Tx, entry audit.Entry) error {
 	return nil
 }
 

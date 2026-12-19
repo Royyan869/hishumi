@@ -4,6 +4,7 @@ package application
 
 import (
 	"context"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"testing"
 
 	"github.com/google/uuid"
@@ -14,7 +15,7 @@ import (
 // noopChatOutbox is a no-op OutboxInserter for tests that don't need outbox queries.
 type noopChatOutbox struct{}
 
-func (n noopChatOutbox) InsertTx(context.Context, db.Tx, string, any, string) error {
+func (n noopChatOutbox) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
 	return nil
 }
 

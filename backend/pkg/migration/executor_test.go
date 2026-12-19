@@ -261,6 +261,84 @@ func TestLoadMigrations_UnparseableVersion(t *testing.T) {
 	}
 }
 
+func TestLoadMigrations_DuplicateVersion(t *testing.T) {
+	tempRoot := t.TempDir()
+	dir := filepath.Join(tempRoot, "migrations")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"000001_first.up.sql", "000001_second.up.sql"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("SELECT 1;"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := LoadMigrations(dir); err == nil {
+		t.Fatal("expected duplicate migration version error")
+	}
+}
+
+func TestValidateApplied(t *testing.T) {
+	chain := []Migration{
+		{Version: 1, Name: "canonical_schema"},
+		{Version: 3, Name: "terms_acceptance"},
+	}
+	exact := []AppliedMigration{
+		{Version: 1, Name: "canonical_schema"},
+		{Version: 3, Name: "terms_acceptance"},
+	}
+	if err := ValidateApplied(chain, exact); err != nil {
+		t.Fatalf("exact ledger rejected: %v", err)
+	}
+
+	cases := []struct {
+		name    string
+		applied []AppliedMigration
+		wantErr string
+	}{
+		{
+			name:    "behind chain",
+			applied: exact[:1],
+			wantErr: "behind",
+		},
+		{
+			name: "unknown higher version",
+			applied: append(
+				append([]AppliedMigration(nil), exact...),
+				AppliedMigration{Version: 225, Name: "legacy_chain"},
+			),
+			wantErr: "unknown applied migration",
+		},
+		{
+			name: "renamed entry",
+			applied: []AppliedMigration{
+				{Version: 1, Name: "canonical_schema"},
+				{Version: 3, Name: "something_else"},
+			},
+			wantErr: "does not match",
+		},
+		{
+			name: "out of order entry",
+			applied: []AppliedMigration{
+				{Version: 3, Name: "terms_acceptance"},
+				{Version: 1, Name: "canonical_schema"},
+			},
+			wantErr: "does not match",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateApplied(chain, tc.applied)
+			if err == nil {
+				t.Fatalf("expected error containing %q", tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error %q does not contain %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 // --- isStandaloneTxControl tests ---
 
 func TestIsStandaloneTxControl(t *testing.T) {

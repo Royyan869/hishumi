@@ -51,12 +51,12 @@ func main() {
 	}
 	log.Printf("database: %s:%s/%s", cfg.Database.Host, cfg.Database.Port, cfg.Database.Name)
 
-	// Bootstrap the ledger before reading the applied version: CurrentVersion
-	// queries public.schema_migrations, which does not exist on a freshly
-	// created database. EnsureSchemaMigrationsTable creates it when missing
-	// (and fails closed on a legacy ledger) so this CLI can migrate an empty
-	// database, not only one that has been migrated before. Run() calls it
-	// again internally; the call is idempotent.
+	// Bootstrap the ledger before reading applied rows: LoadApplied queries
+	// public.schema_migrations, which does not exist on a freshly created
+	// database. EnsureSchemaMigrationsTable creates it when missing (and fails
+	// closed on a legacy ledger) so this CLI can migrate an empty database, not
+	// only one that has been migrated before. Run() calls it again internally;
+	// the call is idempotent.
 	if err := migration.EnsureSchemaMigrationsTable(ctx, pool); err != nil {
 		log.Fatalf("failed to prepare the schema_migrations ledger: %v", err)
 	}
@@ -78,18 +78,15 @@ func main() {
 	}
 	head := migrations[len(migrations)-1].Version
 
-	before, err := migration.CurrentVersion(ctx, pool)
+	appliedBefore, err := migration.LoadApplied(ctx, pool)
 	if err != nil {
-		log.Fatalf("failed to read the applied schema version: %v", err)
+		log.Fatalf("failed to read the applied migration ledger: %v", err)
 	}
-
-	pending := 0
-	for _, m := range migrations {
-		if m.Version > before {
-			pending++
-		}
+	before := 0
+	if len(appliedBefore) > 0 {
+		before = appliedBefore[len(appliedBefore)-1].Version
 	}
-	log.Printf("chain %s: head=%d applied=%d pending=%d", dir, head, before, pending)
+	log.Printf("chain %s: head=%d applied=%d ledger_rows=%d", dir, head, before, len(appliedBefore))
 
 	if err := migration.Run(ctx, pool, dir); err != nil {
 		log.Fatalf("migration run failed: %v", err)
@@ -130,13 +127,16 @@ func main() {
 			subscriptionbootstrap.CanonicalYearlyFeeRupiah, subscriptionbootstrap.CanonicalDurationDays)
 	}
 
-	after, err := migration.CurrentVersion(ctx, pool)
+	applied, err := migration.LoadApplied(ctx, pool)
 	if err != nil {
-		log.Fatalf("failed to read the schema version after the run: %v", err)
+		log.Fatalf("failed to read the applied migration ledger after the run: %v", err)
 	}
-	log.Printf("schema version %d -> %d (chain head %d)", before, after, head)
-
-	if after != head {
-		log.Fatalf("schema version %d does not match chain head %d after the run", after, head)
+	if err := migration.ValidateApplied(migrations, applied); err != nil {
+		log.Fatalf("applied migration ledger does not match the migration chain after the run: %v", err)
 	}
+	after := 0
+	if len(applied) > 0 {
+		after = applied[len(applied)-1].Version
+	}
+	log.Printf("schema version %d -> %d (chain head %d, ledger verified)", before, after, head)
 }

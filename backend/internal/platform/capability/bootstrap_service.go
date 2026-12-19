@@ -4,10 +4,13 @@ package capability
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
+	"github.com/hishumi/backend/internal/audit"
 	"github.com/hishumi/backend/internal/platform/capability/entity"
 	capabilityRepo "github.com/hishumi/backend/internal/platform/capability/repository"
+	"github.com/hishumi/backend/pkg/db"
 )
 
 // BootstrapResult summarizes the outcome of a bootstrap operation.
@@ -45,13 +48,21 @@ type BootstrapError struct {
 // This is a BOOTSTRAP service, NOT a general-purpose capability management system.
 // Use this for initial setup only, not for ongoing capability administration.
 type BootstrapService struct {
-	repo capabilityRepo.CapabilityRepository
+	repo        capabilityRepo.CapabilityRepository
+	auditLogger audit.Port
+	processRef  string
 }
 
 // NewBootstrapService creates a new BootstrapService.
-func NewBootstrapService(repo capabilityRepo.CapabilityRepository) *BootstrapService {
+func NewBootstrapService(
+	repo capabilityRepo.CapabilityRepository,
+	auditLogger audit.Port,
+	processRef string,
+) *BootstrapService {
 	return &BootstrapService{
-		repo: repo,
+		repo:        repo,
+		auditLogger: auditLogger,
+		processRef:  processRef,
 	}
 }
 
@@ -79,11 +90,18 @@ func NewBootstrapService(repo capabilityRepo.CapabilityRepository) *BootstrapSer
 //	}, nil)
 func (s *BootstrapService) AssignInitialCapabilities(
 	ctx context.Context,
-	tx interface{},
+	tx db.Tx,
 	targetUserID uuid.UUID,
 	capabilities []string,
 	grantedBy *uuid.UUID,
 ) (*BootstrapResult, error) {
+	if s.auditLogger == nil {
+		return nil, fmt.Errorf("bootstrap audit logger is not configured")
+	}
+	if strings.TrimSpace(s.processRef) == "" {
+		return nil, fmt.Errorf("bootstrap process identity is required")
+	}
+
 	result := &BootstrapResult{
 		Errors: make([]BootstrapError, 0),
 	}
@@ -129,6 +147,24 @@ func (s *BootstrapService) AssignInitialCapabilities(
 				Reason:     fmt.Sprintf("grant failed: %v", err),
 			})
 			continue
+		}
+
+		if err := s.auditLogger.RecordTx(ctx, tx, audit.SystemEntry(
+			audit.ActorTypeSystem,
+			s.processRef,
+			"capability_assigned",
+			"user_capability",
+			targetUserID,
+			map[string]interface{}{
+				"capability": capStr,
+				"action":     "assign",
+			},
+		)); err != nil {
+			result.Errors = append(result.Errors, BootstrapError{
+				Capability: capStr,
+				Reason:     fmt.Sprintf("audit failed: %v", err),
+			})
+			return result, fmt.Errorf("capability grant audit failed for %s: %w", capStr, err)
 		}
 
 		result.Created++

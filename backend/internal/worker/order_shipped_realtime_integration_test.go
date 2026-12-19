@@ -55,8 +55,8 @@ func TestOrderShippedRealtime_DeliversToBuyerAndSellerOnly(t *testing.T) {
 
 	eventID := uuid.New()
 	_, err = appDB.Pool().Exec(ctx, `
-		INSERT INTO outbox (id, aggregate_type, aggregate_id, event_type, payload, status, retry_count, next_attempt_at, created_at, updated_at, idempotency_key)
-		VALUES ($1, 'order', $2, 'order.shipped', $3, 'pending', 0, NOW(), NOW(), NOW(), $4)
+		INSERT INTO outbox (id, aggregate_type, aggregate_id, event_type, event_version, producer, payload, status, retry_count, next_attempt_at, created_at, updated_at, idempotency_key)
+		VALUES ($1, 'order', $2, 'order.shipped', 1, 'order', $3, 'pending', 0, NOW(), NOW(), NOW(), $4)
 	`, eventID, orderID, payload, "phase2b2.order.shipped."+eventID.String())
 	require.NoError(t, err)
 

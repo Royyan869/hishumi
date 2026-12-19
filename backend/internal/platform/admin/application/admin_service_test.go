@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"errors"
+	"github.com/hishumi/backend/internal/audit"
 	"testing"
 
 	"github.com/google/uuid"
@@ -86,16 +87,14 @@ type mockAuditLogger struct {
 	lastAction string
 }
 
-func (m *mockAuditLogger) Log(ctx context.Context, actorID uuid.UUID, actionType string, targetType string, targetID uuid.UUID, metadata map[string]interface{}) error {
+func (m *mockAuditLogger) Record(ctx context.Context, entry audit.Entry) error {
+	actionType := entry.Action
 	m.lastAction = actionType
 	return nil
 }
 
-func (m *mockAuditLogger) LogSafe(ctx context.Context, actorID uuid.UUID, actionType string, targetType string, targetID uuid.UUID, metadata map[string]interface{}) {
-	m.lastAction = actionType
-}
-
-func (m *mockAuditLogger) LogTx(ctx context.Context, tx db.Tx, actorID uuid.UUID, actionType string, targetType string, targetID uuid.UUID, metadata map[string]interface{}) error {
+func (m *mockAuditLogger) RecordTx(ctx context.Context, tx db.Tx, entry audit.Entry) error {
+	actionType := entry.Action
 	m.lastAction = actionType
 	return nil
 }

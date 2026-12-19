@@ -87,16 +87,13 @@ func (r *verificationMockRow) Scan(dest ...any) error {
 
 type verificationMockAuditLogger struct{}
 
-var _ audit.AdminAuditLogger = (*verificationMockAuditLogger)(nil)
+var _ audit.Port = (*verificationMockAuditLogger)(nil)
 
-func (m *verificationMockAuditLogger) Log(ctx context.Context, actorID uuid.UUID, actionType string, targetType string, targetID uuid.UUID, metadata map[string]interface{}) error {
+func (m *verificationMockAuditLogger) Record(ctx context.Context, entry audit.Entry) error {
 	return nil
 }
 
-func (m *verificationMockAuditLogger) LogSafe(ctx context.Context, actorID uuid.UUID, actionType string, targetType string, targetID uuid.UUID, metadata map[string]interface{}) {
-}
-
-func (m *verificationMockAuditLogger) LogTx(ctx context.Context, tx db.Tx, actorID uuid.UUID, actionType string, targetType string, targetID uuid.UUID, metadata map[string]interface{}) error {
+func (m *verificationMockAuditLogger) RecordTx(ctx context.Context, tx db.Tx, entry audit.Entry) error {
 	return nil
 }
 

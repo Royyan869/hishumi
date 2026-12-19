@@ -43,9 +43,9 @@ func insertLaneEvent(
 	id := uuid.New()
 	_, err := appDB.Pool().Exec(ctx, `
 		INSERT INTO outbox (
-			id, aggregate_type, aggregate_id, event_type, payload,
+			id, aggregate_type, aggregate_id, event_type, event_version, producer, payload,
 			status, retry_count, next_attempt_at, created_at, updated_at, idempotency_key
-		) VALUES ($1, 'lane', $2, $3, $4, $5, 0, $6, $6, $6, $7)
+		) VALUES ($1, 'lane', $2, $3, 1, 'lane', $4, $5, 0, $6, $6, $6, $7)
 	`, id, uuid.New(), eventType, `{"test":"lane"}`, repository.StatusPending, createdAt, eventType+"."+id.String())
 	require.NoError(t, err)
 	return id

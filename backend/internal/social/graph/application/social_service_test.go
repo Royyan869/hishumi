@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"testing"
 	"time"
 
@@ -1137,7 +1138,10 @@ type mockSocialOutboxInserter struct {
 	insertTxFunc func(ctx context.Context, tx db.Tx, eventType string, payload any, idempotencyKey string) error
 }
 
-func (m *mockSocialOutboxInserter) InsertTx(ctx context.Context, tx db.Tx, eventType string, payload any, idempotencyKey string) error {
+func (m *mockSocialOutboxInserter) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
+	eventType := env.EventType
+	payload := env.Payload
+	idempotencyKey := env.IdempotencyKey
 	if m.insertTxFunc != nil {
 		return m.insertTxFunc(ctx, tx, eventType, payload, idempotencyKey)
 	}

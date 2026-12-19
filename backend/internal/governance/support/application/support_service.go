@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"sort"
 	"time"
 
@@ -77,7 +78,7 @@ type ChatService interface {
 
 // OutboxInserter defines the interface for inserting outbox events.
 type OutboxInserter interface {
-	InsertTx(ctx context.Context, tx db.Tx, eventType string, payload any, idempotencyKey string) error
+	Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error
 }
 
 // OrderEscrowService defines the interface for order validation.
@@ -287,7 +288,7 @@ func (s *Service) CreateTicket(ctx context.Context, req *CreateTicketRequest) (*
 				"chat_room_id":    ticket.ChatRoomID,
 				"linked_order_id": ticket.LinkedOrderID,
 			}
-			if err := s.outboxRepo.InsertTx(ctx, tx, "support.ticket.created", payload, ticket.ID.String()); err != nil {
+			if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey("support.ticket.created", uuid.Nil, payload, ticket.ID.String())); err != nil {
 				return fmt.Errorf("outbox support.ticket.created: %w", err)
 			}
 		}
@@ -685,7 +686,7 @@ func (s *Service) ResolveTicket(ctx context.Context, req *ResolveTicketRequest) 
 				"status":       "resolved",
 			}
 			idempotencyKey := fmt.Sprintf("support.ticket.resolved.%s.%d", ticket.ID.String(), time.Now().UnixMilli())
-			if err := s.outboxRepo.InsertTx(ctx, tx, "support.ticket.resolved", payload, idempotencyKey); err != nil {
+			if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey("support.ticket.resolved", uuid.Nil, payload, idempotencyKey)); err != nil {
 				return fmt.Errorf("outbox support.ticket.resolved: %w", err)
 			}
 		}
@@ -748,7 +749,7 @@ func (s *Service) CloseTicket(ctx context.Context, req *CloseTicketRequest) erro
 				"status":       "closed",
 			}
 			idempotencyKey := fmt.Sprintf("support.ticket.closed.%s.%d", ticket.ID.String(), time.Now().UnixMilli())
-			if err := s.outboxRepo.InsertTx(ctx, tx, "support.ticket.closed", payload, idempotencyKey); err != nil {
+			if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey("support.ticket.closed", uuid.Nil, payload, idempotencyKey)); err != nil {
 				return fmt.Errorf("outbox support.ticket.closed: %w", err)
 			}
 		}
@@ -951,7 +952,7 @@ func (s *Service) SetWaitingForUser(ctx context.Context, ticketID uuid.UUID, adm
 				"status":       "waiting_user",
 			}
 			idempotencyKey := fmt.Sprintf("support.ticket_waiting_user.%s.%d", ticket.ID.String(), time.Now().UnixMilli())
-			if err := s.outboxRepo.InsertTx(ctx, tx, "support.ticket_waiting_user", payload, idempotencyKey); err != nil {
+			if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey("support.ticket_waiting_user", uuid.Nil, payload, idempotencyKey)); err != nil {
 				return fmt.Errorf("outbox support.ticket_waiting_user: %w", err)
 			}
 		}
@@ -1017,7 +1018,7 @@ func (s *Service) HandleUserReply(ctx context.Context, chatRoomID uuid.UUID, sen
 				"status":       "in_progress",
 			}
 			idempotencyKey := fmt.Sprintf("support.ticket.user_responded.%s.%d", ticket.ID.String(), time.Now().UnixMilli())
-			if err := s.outboxRepo.InsertTx(ctx, tx, "support.ticket.user_responded", payload, idempotencyKey); err != nil {
+			if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey("support.ticket.user_responded", uuid.Nil, payload, idempotencyKey)); err != nil {
 				return fmt.Errorf("outbox support.ticket.user_responded: %w", err)
 			}
 		}

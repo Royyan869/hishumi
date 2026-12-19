@@ -1,21 +1,11 @@
--- CANDIDATE canonical baseline (AUDIT 05 Phase 2 experiment artifact).
--- NOT an active migration. Lives outside backend/migrations/.
--- Generated 2026-12-16 from isolated database audit05_replay, which replayed
--- the full active chain 000001 -> 000225 (221 files) on PostgreSQL 16.14
--- (container hishumi-audit05-pg, port 5544) using pg_dump 16.14:
---   pg_dump --schema-only --no-owner --no-privileges --exclude-table=public.schema_migrations
---   pg_dump --data-only --no-owner --no-privileges --column-inserts
---     -t payment_methods -t platform_configs -t promotion_cutover_freeze
---     -t seller_subscription_configs -t support_greeting_templates
---     -t support_quick_replies -t varieties
--- Transformations (recorded, no semantic change):
---   1. Stripped pg_dump comments, session SETs, search_path reset, psql
---      \restrict/\unrestrict meta-commands (not executable by pkg/migration Split/Exec).
---   2. Excluded public.schema_migrations DDL+rows (runner-owned ledger).
---   3. Excluded canonical_geographies rows (91143 rows; CLI-seeded via geography.Seed).
---   4. Normalized the single promotion_cutover_freeze seed row to the operator
---      artifact canonical seed (1,false,0); experiment provenance removed.
--- Seed-row created_at/updated_at timestamps are replay moments; no contract reads them.
+-- Hishumi canonical schema baseline (clean build from zero).
+--
+-- This is the single source of truth for building the current Hishumi schema
+-- on an empty PostgreSQL database. It includes the canonical outbox envelope,
+-- consumer inbox, AuditPort storage, and Terms acceptance schema directly.
+-- There are no legacy tables, backfills, compatibility migrations, or data
+-- repair steps. Forward-only feature migrations continue after version 1.
+
 CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA public;
 COMMENT ON EXTENSION btree_gist IS 'support for indexing common datatypes in GiST';
 CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;
@@ -449,15 +439,15 @@ BEGIN
     WHERE actor_id = OLD.id AND actor_kind = 'user';
     RETURN OLD;
 END $$;
-CREATE FUNCTION public.prevent_audit_events_mutation() RETURNS trigger
+CREATE FUNCTION public.prevent_audit_records_mutation() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 BEGIN
     IF TG_OP = 'UPDATE' THEN
-        RAISE EXCEPTION 'audit_events rows are immutable (append-only audit trail)';
+        RAISE EXCEPTION 'audit_records rows are immutable (append-only audit trail)';
     END IF;
     IF TG_OP = 'DELETE' THEN
-        RAISE EXCEPTION 'audit_events rows are immutable (append-only audit trail)';
+        RAISE EXCEPTION 'audit_records rows are immutable (append-only audit trail)';
     END IF;
     RETURN NULL;
 END;
@@ -474,6 +464,27 @@ CREATE FUNCTION public.prevent_decisions_update() RETURNS trigger
     AS $$
 BEGIN
     RAISE EXCEPTION 'decisions rows are immutable (append-only governance history)';
+END;
+$$;
+CREATE FUNCTION public.prevent_outbox_immutable_fields_mutation() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF NEW.id IS DISTINCT FROM OLD.id
+       OR NEW.aggregate_type IS DISTINCT FROM OLD.aggregate_type
+       OR NEW.aggregate_id IS DISTINCT FROM OLD.aggregate_id
+       OR NEW.event_type IS DISTINCT FROM OLD.event_type
+       OR NEW.event_version IS DISTINCT FROM OLD.event_version
+       OR NEW.producer IS DISTINCT FROM OLD.producer
+       OR NEW.occurred_at IS DISTINCT FROM OLD.occurred_at
+       OR NEW.payload IS DISTINCT FROM OLD.payload
+       OR NEW.idempotency_key IS DISTINCT FROM OLD.idempotency_key
+       OR NEW.correlation_id IS DISTINCT FROM OLD.correlation_id
+       OR NEW.causation_id IS DISTINCT FROM OLD.causation_id
+       OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+        RAISE EXCEPTION 'outbox envelope fields are immutable after append';
+    END IF;
+    RETURN NEW;
 END;
 $$;
 CREATE FUNCTION public.prevent_post_resource_occurrences_update() RETURNS trigger
@@ -640,15 +651,6 @@ CREATE TABLE public.addresses (
     is_map_location_shared boolean DEFAULT false NOT NULL,
     CONSTRAINT addresses_map_shared_requires_coordinates_check CHECK (((is_map_location_shared = false) OR ((latitude IS NOT NULL) AND (longitude IS NOT NULL))))
 );
-CREATE TABLE public.admin_audit_logs (
-    id uuid DEFAULT gen_random_uuid() NOT NULL,
-    actor_id uuid NOT NULL,
-    action_type text NOT NULL,
-    target_type text NOT NULL,
-    target_id uuid NOT NULL,
-    metadata jsonb,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
-);
 CREATE TABLE public.appeals (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     appealed_by uuid NOT NULL,
@@ -707,15 +709,26 @@ CREATE TABLE public.auctions (
     CONSTRAINT auctions_check1 CHECK ((end_at > start_at)),
     CONSTRAINT auctions_start_price_check CHECK ((start_price >= 0))
 );
-CREATE TABLE public.audit_events (
+CREATE TABLE public.audit_records (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
-    event_type text NOT NULL,
-    entity_type text NOT NULL,
-    entity_id uuid NOT NULL,
+    occurred_at timestamp with time zone DEFAULT now() NOT NULL,
+    recorded_at timestamp with time zone DEFAULT now() NOT NULL,
     actor_type text NOT NULL,
     actor_id uuid,
-    payload_json jsonb,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
+    actor_ref text,
+    action text NOT NULL,
+    target_type text NOT NULL,
+    target_id uuid NOT NULL,
+    reason text,
+    outcome text,
+    source_domain text,
+    metadata jsonb,
+    correlation_id text,
+    idempotency_key text,
+    CONSTRAINT audit_records_action_nonempty CHECK ((length(btrim(action)) > 0)),
+    CONSTRAINT audit_records_actor_present CHECK (((actor_id IS NOT NULL) OR ((actor_ref IS NOT NULL) AND (length(btrim(actor_ref)) > 0)))),
+    CONSTRAINT audit_records_actor_type_check CHECK ((actor_type = ANY (ARRAY['admin'::text, 'user'::text, 'system'::text, 'worker'::text, 'service'::text]))),
+    CONSTRAINT audit_records_target_type_nonempty CHECK ((length(btrim(target_type)) > 0))
 );
 CREATE TABLE public.auth_refresh_sessions (
     id uuid NOT NULL,
@@ -1024,7 +1037,7 @@ CREATE TABLE public.discounts (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     description text DEFAULT ''::text NOT NULL,
-    CONSTRAINT discounts_code_canonical_check CHECK ((((char_length(code) >= 3) AND (char_length(code) <= 20)) AND (translate(code, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'::text, ''::text) = ''::text))),
+    CONSTRAINT discounts_code_canonical_check CHECK (((char_length(code) >= 3) AND (char_length(code) <= 20) AND (translate(code, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'::text, ''::text) = ''::text))),
     CONSTRAINT discounts_current_usage_count_check CHECK ((current_usage_count >= 0)),
     CONSTRAINT discounts_min_purchase_check CHECK ((min_purchase >= (0)::numeric)),
     CONSTRAINT discounts_total_usage_limit_check CHECK ((total_usage_limit >= 0)),
@@ -1420,6 +1433,16 @@ CREATE TABLE public.outbox (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     last_error text,
     dead_letter_at timestamp with time zone,
+    event_version integer DEFAULT 1 NOT NULL,
+    producer text NOT NULL,
+    occurred_at timestamp with time zone DEFAULT now() NOT NULL,
+    correlation_id text,
+    causation_id text,
+    claimed_at timestamp with time zone,
+    processed_at timestamp with time zone,
+    CONSTRAINT outbox_event_version_positive CHECK ((event_version > 0)),
+    CONSTRAINT outbox_idempotency_key_nonempty CHECK ((length(btrim(idempotency_key)) > 0)),
+    CONSTRAINT outbox_producer_nonempty CHECK ((length(btrim(producer)) > 0)),
     CONSTRAINT outbox_retry_count_check CHECK ((retry_count >= 0))
 );
 CREATE TABLE public.outbox_archive (
@@ -1436,7 +1459,20 @@ CREATE TABLE public.outbox_archive (
     updated_at timestamp with time zone NOT NULL,
     archived_at timestamp with time zone DEFAULT now() NOT NULL,
     last_error text,
-    dead_letter_at timestamp with time zone
+    dead_letter_at timestamp with time zone,
+    event_version integer DEFAULT 1 NOT NULL,
+    producer text NOT NULL,
+    occurred_at timestamp with time zone NOT NULL,
+    correlation_id text,
+    causation_id text,
+    processed_at timestamp with time zone
+);
+CREATE TABLE public.outbox_consumer_inbox (
+    consumer_name text NOT NULL,
+    event_id uuid NOT NULL,
+    event_type text NOT NULL,
+    processed_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT outbox_consumer_inbox_consumer_nonempty CHECK ((length(btrim(consumer_name)) > 0))
 );
 CREATE TABLE public.payment_attempts (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
@@ -1521,16 +1557,6 @@ CREATE TABLE public.payments (
 );
 COMMENT ON COLUMN public.payments.payment_method_code IS 'Canonical payment method selected by the buyer before this payment was created. Set by every flow that carries a payment-method fee: order, billing (promote balance top-up), and seller subscription.';
 COMMENT ON COLUMN public.payments.subscription_duration_days IS 'Purchased seller-subscription entitlement length in days, snapshotted at initiation. NON-NULL only for reference_type = subscription. A later config change never alters an already-purchased entitlement.';
-CREATE TABLE public.payout_whitelist_audit_logs (
-    id uuid DEFAULT gen_random_uuid() NOT NULL,
-    seller_id uuid,
-    action text NOT NULL,
-    actor_id text NOT NULL,
-    reason text DEFAULT ''::text NOT NULL,
-    source text DEFAULT 'config'::text NOT NULL,
-    metadata jsonb,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
-);
 CREATE TABLE public.platform_configs (
     key text NOT NULL,
     value_numeric numeric,
@@ -2242,6 +2268,16 @@ CREATE TABLE public.system_alerts (
     CONSTRAINT system_alerts_severity_check CHECK ((severity = ANY (ARRAY['info'::text, 'warning'::text, 'low'::text, 'medium'::text, 'high'::text, 'critical'::text]))),
     CONSTRAINT system_alerts_status_check CHECK ((status = ANY (ARRAY['active'::text, 'open'::text, 'acknowledged'::text, 'resolved'::text, 'false_positive'::text])))
 );
+CREATE TABLE public.terms_acceptances (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    user_id uuid NOT NULL,
+    doc_type text DEFAULT 'terms'::text NOT NULL,
+    doc_version text NOT NULL,
+    accepted_at timestamp with time zone DEFAULT now() NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT terms_acceptances_doc_type_check CHECK ((doc_type = 'terms'::text)),
+    CONSTRAINT terms_acceptances_version_check CHECK (((doc_version <> ''::text) AND (length(doc_version) <= 64)))
+);
 CREATE TABLE public.user_blocks (
     blocker_id uuid NOT NULL,
     blocked_id uuid NOT NULL,
@@ -2416,8 +2452,6 @@ COMMENT ON COLUMN public.withdrawals.seller_id IS 'Withdrawal owner (users.id); 
 COMMENT ON COLUMN public.withdrawals.bank_account_id IS 'Canonical bank account selected at request time; snapshot columns remain immutable payout/history evidence.';
 ALTER TABLE ONLY public.addresses
     ADD CONSTRAINT addresses_pkey PRIMARY KEY (id);
-ALTER TABLE ONLY public.admin_audit_logs
-    ADD CONSTRAINT admin_audit_logs_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY public.appeals
     ADD CONSTRAINT appeals_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY public.auction_bids
@@ -2428,8 +2462,8 @@ ALTER TABLE ONLY public.auctions
     ADD CONSTRAINT auctions_order_id_key UNIQUE (order_id);
 ALTER TABLE ONLY public.auctions
     ADD CONSTRAINT auctions_pkey PRIMARY KEY (id);
-ALTER TABLE ONLY public.audit_events
-    ADD CONSTRAINT audit_events_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY public.audit_records
+    ADD CONSTRAINT audit_records_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY public.auth_refresh_sessions
     ADD CONSTRAINT auth_refresh_sessions_jti_unique UNIQUE (jti);
 ALTER TABLE ONLY public.auth_refresh_sessions
@@ -2560,6 +2594,8 @@ ALTER TABLE ONLY public.outbox_archive
     ADD CONSTRAINT outbox_archive_idempotency_key_key UNIQUE (idempotency_key);
 ALTER TABLE ONLY public.outbox_archive
     ADD CONSTRAINT outbox_archive_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY public.outbox_consumer_inbox
+    ADD CONSTRAINT outbox_consumer_inbox_pkey PRIMARY KEY (consumer_name, event_id);
 ALTER TABLE ONLY public.outbox
     ADD CONSTRAINT outbox_idempotency_key_key UNIQUE (idempotency_key);
 ALTER TABLE ONLY public.outbox
@@ -2576,8 +2612,6 @@ ALTER TABLE ONLY public.payments
     ADD CONSTRAINT payments_payment_number_key UNIQUE (payment_number);
 ALTER TABLE ONLY public.payments
     ADD CONSTRAINT payments_pkey PRIMARY KEY (id);
-ALTER TABLE ONLY public.payout_whitelist_audit_logs
-    ADD CONSTRAINT payout_whitelist_audit_logs_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY public.platform_configs
     ADD CONSTRAINT platform_configs_pkey PRIMARY KEY (key);
 ALTER TABLE ONLY public.post_hashtags
@@ -2688,6 +2722,10 @@ ALTER TABLE ONLY public.support_tickets
     ADD CONSTRAINT support_tickets_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY public.system_alerts
     ADD CONSTRAINT system_alerts_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY public.terms_acceptances
+    ADD CONSTRAINT terms_acceptances_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY public.terms_acceptances
+    ADD CONSTRAINT terms_acceptances_user_version_key UNIQUE (user_id, doc_type, doc_version);
 ALTER TABLE ONLY public.seller_subscriptions
     ADD CONSTRAINT uq_seller_subscriptions_payment_id UNIQUE (payment_id);
 ALTER TABLE ONLY public.user_blocks
@@ -2747,10 +2785,6 @@ CREATE UNIQUE INDEX idx_active_payment_per_order ON public.payments USING btree 
 CREATE INDEX idx_addresses_is_primary ON public.addresses USING btree (user_id, is_primary) WHERE (is_primary = true);
 CREATE UNIQUE INDEX idx_addresses_user_active_primary_unique ON public.addresses USING btree (user_id) WHERE ((is_primary = true) AND (is_available_for_checkout = true));
 CREATE INDEX idx_addresses_user_id ON public.addresses USING btree (user_id);
-CREATE INDEX idx_admin_audit_logs_action_type ON public.admin_audit_logs USING btree (action_type);
-CREATE INDEX idx_admin_audit_logs_actor_id ON public.admin_audit_logs USING btree (actor_id);
-CREATE INDEX idx_admin_audit_logs_created_at ON public.admin_audit_logs USING btree (created_at DESC);
-CREATE INDEX idx_admin_audit_logs_target ON public.admin_audit_logs USING btree (target_type, target_id);
 CREATE INDEX idx_appeals_decision_id ON public.appeals USING btree (decision_id);
 CREATE INDEX idx_auction_bids_auction_id ON public.auction_bids USING btree (auction_id, created_at DESC);
 CREATE INDEX idx_auction_bids_bidder_id ON public.auction_bids USING btree (bidder_id);
@@ -2759,16 +2793,17 @@ CREATE INDEX idx_auctions_product_id ON public.auctions USING btree (product_id)
 CREATE INDEX idx_auctions_seller_id ON public.auctions USING btree (seller_id);
 CREATE INDEX idx_auctions_start_at ON public.auctions USING btree (start_at);
 CREATE INDEX idx_auctions_status ON public.auctions USING btree (status);
-CREATE INDEX idx_audit_events_actor ON public.audit_events USING btree (actor_type, actor_id, created_at DESC);
-CREATE INDEX idx_audit_events_entity ON public.audit_events USING btree (entity_type, entity_id, created_at DESC);
-CREATE INDEX idx_audit_events_type ON public.audit_events USING btree (event_type, created_at DESC);
+CREATE INDEX idx_audit_records_action ON public.audit_records USING btree (action);
+CREATE INDEX idx_audit_records_actor ON public.audit_records USING btree (actor_type, actor_id);
+CREATE INDEX idx_audit_records_occurred_at ON public.audit_records USING btree (occurred_at DESC);
+CREATE INDEX idx_audit_records_source_domain ON public.audit_records USING btree (source_domain);
+CREATE INDEX idx_audit_records_target ON public.audit_records USING btree (target_type, target_id);
 CREATE INDEX idx_auth_refresh_sessions_expires_at ON public.auth_refresh_sessions USING btree (expires_at);
 CREATE INDEX idx_auth_refresh_sessions_user_active ON public.auth_refresh_sessions USING btree (user_id) WHERE (status = 'active'::text);
 CREATE INDEX idx_auth_refresh_sessions_user_family ON public.auth_refresh_sessions USING btree (user_id, family_id);
 CREATE INDEX idx_auth_refresh_sessions_user_status ON public.auth_refresh_sessions USING btree (user_id, status);
 CREATE UNIQUE INDEX idx_bank_accounts_user_active_default_unique ON public.bank_accounts USING btree (user_id) WHERE ((is_default = true) AND (deleted_at IS NULL));
 CREATE INDEX idx_bank_accounts_user_id ON public.bank_accounts USING btree (user_id, deleted_at) WHERE (deleted_at IS NULL);
-CREATE INDEX idx_withdrawals_bank_account_id ON public.withdrawals USING btree (bank_account_id);
 CREATE INDEX idx_billing_transactions_payer_id ON public.billing_transactions USING btree (payer_id);
 CREATE INDEX idx_billing_transactions_status ON public.billing_transactions USING btree (status);
 CREATE INDEX idx_billing_transactions_target_id ON public.billing_transactions USING btree (target_id);
@@ -2886,8 +2921,11 @@ CREATE INDEX idx_orders_seller_id ON public.orders USING btree (seller_id);
 CREATE INDEX idx_orders_seller_timeout_at ON public.orders USING btree (seller_id, updated_at) WHERE (status = 'cancelled_timeout'::public.order_status_enum);
 CREATE INDEX idx_orders_source ON public.orders USING btree (source_type, source_id);
 CREATE INDEX idx_orders_status ON public.orders USING btree (status);
+CREATE INDEX idx_outbox_claimable ON public.outbox USING btree (status, next_attempt_at, created_at) WHERE (status = ANY (ARRAY['pending'::public.outbox_status_enum, 'failed'::public.outbox_status_enum]));
+CREATE INDEX idx_outbox_consumer_inbox_event_id ON public.outbox_consumer_inbox USING btree (event_id);
+CREATE INDEX idx_outbox_consumer_inbox_processed_at ON public.outbox_consumer_inbox USING btree (processed_at DESC);
 CREATE INDEX idx_outbox_dead_letter_at ON public.outbox USING btree (dead_letter_at DESC) WHERE (status = 'dead_letter'::public.outbox_status_enum);
-CREATE INDEX idx_outbox_status ON public.outbox USING btree (status, next_attempt_at) WHERE (status = ANY (ARRAY['pending'::public.outbox_status_enum, 'processing'::public.outbox_status_enum]));
+CREATE INDEX idx_outbox_processing_stale ON public.outbox USING btree (updated_at) WHERE (status = 'processing'::public.outbox_status_enum);
 CREATE INDEX idx_payment_attempts_order_id ON public.payment_attempts USING btree (order_id);
 CREATE INDEX idx_payment_attempts_user_id ON public.payment_attempts USING btree (user_id);
 CREATE INDEX idx_payment_webhook_events_captured_after_expiry ON public.payment_webhook_events USING btree (status, received_at DESC) WHERE (status = 'captured_after_expiry'::public.payment_webhook_status_enum);
@@ -2899,8 +2937,6 @@ CREATE INDEX idx_payments_expires_at ON public.payments USING btree (expired_at)
 CREATE INDEX idx_payments_reference ON public.payments USING btree (reference_type, reference_id);
 CREATE INDEX idx_payments_status ON public.payments USING btree (status);
 CREATE INDEX idx_payments_user_id ON public.payments USING btree (user_id);
-CREATE INDEX idx_payout_whitelist_audit_created_at ON public.payout_whitelist_audit_logs USING btree (created_at DESC);
-CREATE INDEX idx_payout_whitelist_audit_seller_id ON public.payout_whitelist_audit_logs USING btree (seller_id, created_at DESC) WHERE (seller_id IS NOT NULL);
 CREATE INDEX idx_post_hashtags_hashtag ON public.post_hashtags USING btree (hashtag);
 CREATE INDEX idx_post_hashtags_hashtag_trgm ON public.post_hashtags USING gin (hashtag public.gin_trgm_ops);
 CREATE INDEX idx_post_hashtags_post_id ON public.post_hashtags USING btree (post_id);
@@ -3006,6 +3042,7 @@ CREATE INDEX idx_system_alerts_entity_type_id ON public.system_alerts USING btre
 CREATE INDEX idx_system_alerts_group_key ON public.system_alerts USING btree (group_key) WHERE (group_key IS NOT NULL);
 CREATE INDEX idx_system_alerts_severity_status ON public.system_alerts USING btree (severity, status, created_at DESC);
 CREATE INDEX idx_system_alerts_status_created ON public.system_alerts USING btree (status, created_at DESC);
+CREATE INDEX idx_terms_acceptances_user_id ON public.terms_acceptances USING btree (user_id);
 CREATE INDEX idx_user_blocks_blocked_id ON public.user_blocks USING btree (blocked_id);
 CREATE INDEX idx_user_blocks_blocker_id ON public.user_blocks USING btree (blocker_id);
 CREATE INDEX idx_user_capabilities_active ON public.user_capabilities USING btree (user_id, capability) WHERE (revoked_at IS NULL);
@@ -3029,6 +3066,7 @@ CREATE INDEX idx_users_firebase_uid ON public.users USING btree (firebase_uid);
 CREATE INDEX idx_varieties_active_sort ON public.varieties USING btree (is_active, sort_order, display_name);
 CREATE INDEX idx_verification_documents_user_id ON public.verification_documents USING btree (user_id);
 CREATE INDEX idx_verified_nik_bindings_user_id ON public.verified_nik_bindings USING btree (user_id);
+CREATE INDEX idx_withdrawals_bank_account_id ON public.withdrawals USING btree (bank_account_id);
 CREATE INDEX idx_withdrawals_gateway_reference_no ON public.withdrawals USING btree (gateway_reference_no) WHERE (gateway_reference_no <> ''::text);
 CREATE UNIQUE INDEX idx_withdrawals_idempotency_key ON public.withdrawals USING btree (idempotency_key) WHERE (idempotency_key <> ''::text);
 CREATE UNIQUE INDEX payment_webhook_events_notification_key_key ON public.payment_webhook_events USING btree (notification_key);
@@ -3054,6 +3092,7 @@ CREATE UNIQUE INDEX uq_shipping_options_seller_name_internal_purpose_ci ON publi
 CREATE UNIQUE INDEX uq_shipping_quotes_current_active_context ON public.shipping_quotes USING btree (chat_id, product_id, source_type, source_id, seller_id, buyer_id) WHERE ((status = 'ACTIVE'::public.shipping_quote_status_enum) AND (superseded_at IS NULL));
 CREATE UNIQUE INDEX user_capabilities_unique_active_capability ON public.user_capabilities USING btree (user_id, capability) WHERE ((revoked_at IS NULL) AND (resource_id IS NULL));
 CREATE UNIQUE INDEX users_email_normalized_key ON public.users USING btree (lower(btrim(email))) WHERE ((email IS NOT NULL) AND (btrim(email) <> ''::text));
+CREATE UNIQUE INDEX ux_audit_records_idempotency_key ON public.audit_records USING btree (idempotency_key) WHERE (idempotency_key IS NOT NULL);
 CREATE UNIQUE INDEX ux_billing_transactions_promotion_contract_funding ON public.billing_transactions USING btree (target_id) WHERE (type = 'promotion_contract_funding'::public.billing_type_enum);
 CREATE UNIQUE INDEX ux_negotiation_one_active_per_buyer_for_sale ON public.negotiation_sessions USING btree (resource_type, for_sale_id, buyer_id) WHERE ((status = ANY (ARRAY['active'::public.negotiation_status_enum, 'accepted'::public.negotiation_status_enum])) AND (order_id IS NULL));
 CREATE UNIQUE INDEX ux_promotion_contract_creative_media_asset ON public.promotion_contract_creative_media USING btree (creative_id, asset_id);
@@ -3071,12 +3110,13 @@ CREATE TRIGGER for_sales_search_rev_bump BEFORE UPDATE ON public.for_sales FOR E
 CREATE TRIGGER products_auctions_search_rev_bump AFTER INSERT OR DELETE OR UPDATE ON public.products FOR EACH ROW EXECUTE FUNCTION public.products_bump_auctions_search_rev();
 CREATE TRIGGER products_search_rev_bump AFTER INSERT OR DELETE OR UPDATE ON public.products FOR EACH ROW EXECUTE FUNCTION public.products_bump_for_sales_search_rev();
 CREATE TRIGGER trg_auctions_permanent_exclusivity BEFORE INSERT OR UPDATE ON public.auctions FOR EACH ROW EXECUTE FUNCTION public.enforce_permanent_selling_surface_exclusivity();
-CREATE TRIGGER trg_audit_events_immutable BEFORE DELETE OR UPDATE ON public.audit_events FOR EACH ROW EXECUTE FUNCTION public.prevent_audit_events_mutation();
+CREATE TRIGGER trg_audit_records_immutable BEFORE DELETE OR UPDATE ON public.audit_records FOR EACH ROW EXECUTE FUNCTION public.prevent_audit_records_mutation();
 CREATE TRIGGER trg_commerce_violations_immutable BEFORE DELETE OR UPDATE ON public.commerce_violations FOR EACH ROW EXECUTE FUNCTION public.prevent_commerce_violations_mutation();
 CREATE TRIGGER trg_decisions_immutable BEFORE UPDATE ON public.decisions FOR EACH ROW EXECUTE FUNCTION public.prevent_decisions_update();
 CREATE TRIGGER trg_for_sales_permanent_exclusivity BEFORE INSERT OR UPDATE ON public.for_sales FOR EACH ROW EXECUTE FUNCTION public.enforce_permanent_selling_surface_exclusivity();
 CREATE TRIGGER trg_for_sales_single_row_per_product BEFORE INSERT OR UPDATE OF product_id ON public.for_sales FOR EACH ROW EXECUTE FUNCTION public.enforce_single_for_sale_row_per_product();
 CREATE TRIGGER trg_notifications_demote_deleted_actor BEFORE DELETE ON public.users FOR EACH ROW EXECUTE FUNCTION public.notifications_demote_deleted_actor();
+CREATE TRIGGER trg_outbox_envelope_immutable BEFORE UPDATE ON public.outbox FOR EACH ROW EXECUTE FUNCTION public.prevent_outbox_immutable_fields_mutation();
 CREATE TRIGGER trg_post_resource_occurrences_immutable BEFORE UPDATE ON public.post_resource_occurrences FOR EACH ROW EXECUTE FUNCTION public.prevent_post_resource_occurrences_update();
 CREATE TRIGGER trg_products_selling_surface_immutability BEFORE UPDATE OF selling_surface ON public.products FOR EACH ROW EXECUTE FUNCTION public.enforce_selling_surface_immutability();
 CREATE TRIGGER trg_reports_immutable BEFORE UPDATE ON public.reports FOR EACH ROW EXECUTE FUNCTION public.prevent_reports_update();
@@ -3104,8 +3144,6 @@ ALTER TABLE ONLY public.auctions
     ADD CONSTRAINT auctions_order_id_fkey FOREIGN KEY (order_id) REFERENCES public.orders(id) ON DELETE SET NULL;
 ALTER TABLE ONLY public.auctions
     ADD CONSTRAINT auctions_seller_id_fkey FOREIGN KEY (seller_id) REFERENCES public.users(id) ON DELETE CASCADE;
-ALTER TABLE ONLY public.audit_events
-    ADD CONSTRAINT audit_events_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.users(id) ON DELETE SET NULL;
 ALTER TABLE ONLY public.auth_refresh_sessions
     ADD CONSTRAINT auth_refresh_sessions_fcm_token_id_fkey FOREIGN KEY (fcm_token_id) REFERENCES public.fcm_tokens(id);
 ALTER TABLE ONLY public.auth_refresh_sessions
@@ -3430,6 +3468,8 @@ ALTER TABLE ONLY public.support_tickets
     ADD CONSTRAINT support_tickets_linked_order_id_fkey FOREIGN KEY (linked_order_id) REFERENCES public.orders(id) ON DELETE SET NULL;
 ALTER TABLE ONLY public.support_tickets
     ADD CONSTRAINT support_tickets_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+ALTER TABLE ONLY public.terms_acceptances
+    ADD CONSTRAINT terms_acceptances_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
 ALTER TABLE ONLY public.user_blocks
     ADD CONSTRAINT user_blocks_blocked_id_fkey FOREIGN KEY (blocked_id) REFERENCES public.users(id) ON DELETE CASCADE;
 ALTER TABLE ONLY public.user_blocks
@@ -3467,6 +3507,7 @@ ALTER TABLE ONLY public.verification_documents
 ALTER TABLE ONLY public.withdrawals
     ADD CONSTRAINT withdrawals_seller_bank_account_fkey FOREIGN KEY (seller_id, bank_account_id) REFERENCES public.bank_accounts(user_id, id) ON DELETE RESTRICT;
 
+-- Migration-owned seed rows
 INSERT INTO public.payment_methods (method_code, display_name, enabled, fee_type, flat_amount_rupiah, percent_bps, min_fee_rupiah, max_fee_rupiah, midtrans_channels, sort_order, created_at, updated_at, rate_source, rate_source_note, merchant_verified_at) VALUES ('bank_transfer', 'Transfer Bank (Virtual Account)', true, 'flat', 4000, 0, NULL, NULL, '{bca_va,bni_va,bri_va,permata_va,other_va}', 10, '2026-12-15 21:32:22.599201+00', '2026-12-15 21:32:22.599201+00', 'public_baseline', 'Public Midtrans pricing checked externally on 2026-07-06. Not HiShumi''s merchant-contract rate.', NULL);
 INSERT INTO public.payment_methods (method_code, display_name, enabled, fee_type, flat_amount_rupiah, percent_bps, min_fee_rupiah, max_fee_rupiah, midtrans_channels, sort_order, created_at, updated_at, rate_source, rate_source_note, merchant_verified_at) VALUES ('qris', 'QRIS', true, 'percent', 0, 70, 500, NULL, '{other_qris}', 20, '2026-12-15 21:32:22.599201+00', '2026-12-15 21:32:22.599201+00', 'public_baseline', 'Public Midtrans pricing checked externally on 2026-07-06. Not HiShumi''s merchant-contract rate.', NULL);
 INSERT INTO public.payment_methods (method_code, display_name, enabled, fee_type, flat_amount_rupiah, percent_bps, min_fee_rupiah, max_fee_rupiah, midtrans_channels, sort_order, created_at, updated_at, rate_source, rate_source_note, merchant_verified_at) VALUES ('credit_card', 'Kartu Kredit/Debit', true, 'percent_plus_flat', 2000, 290, NULL, NULL, '{credit_card}', 30, '2026-12-15 21:32:22.599201+00', '2026-12-15 21:32:22.599201+00', 'public_baseline', 'Public Midtrans pricing checked externally on 2026-07-06. Not HiShumi''s merchant-contract rate.', NULL);
@@ -3590,3 +3631,6 @@ INSERT INTO public.varieties (id, slug, display_name, is_active, sort_order, cre
 INSERT INTO public.varieties (id, slug, display_name, is_active, sort_order, created_at, updated_at) VALUES ('10000000-0000-4000-8000-000000000019', 'doitsu', 'Doitsu', true, 25, '2026-12-15 21:33:03.195286+00', '2026-12-15 21:33:03.195286+00');
 INSERT INTO public.varieties (id, slug, display_name, is_active, sort_order, created_at, updated_at) VALUES ('10000000-0000-4000-8000-00000000001a', 'ghost-koi', 'Ghost Koi', true, 26, '2026-12-15 21:33:03.195286+00', '2026-12-15 21:33:03.195286+00');
 INSERT INTO public.varieties (id, slug, display_name, is_active, sort_order, created_at, updated_at) VALUES ('10000000-0000-4000-8000-00000000001b', 'butterfly-koi', 'Butterfly Koi', true, 27, '2026-12-15 21:33:03.195286+00', '2026-12-15 21:33:03.195286+00');
+INSERT INTO public.platform_configs (key, value_numeric, value_text, updated_by, updated_at)
+VALUES ('terms_active_version', NULL, NULL, NULL, EXTRACT(EPOCH FROM NOW())::BIGINT)
+ON CONFLICT (key) DO NOTHING;

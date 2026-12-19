@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -49,7 +50,9 @@ type b4RecordingOutbox struct {
 	events []b4OutboxEvent
 }
 
-func (o *b4RecordingOutbox) InsertTx(_ context.Context, _ db.Tx, eventType string, payload any, _ string) error {
+func (o *b4RecordingOutbox) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
+	eventType := env.EventType
+	payload := env.Payload
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	m, _ := payload.(map[string]interface{})

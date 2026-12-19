@@ -17,14 +17,14 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
+	"github.com/hishumi/backend/internal/audit"
 	forsaleApp "github.com/hishumi/backend/internal/commerce/forsale/application"
 	forsaleHttp "github.com/hishumi/backend/internal/commerce/forsale/delivery/http"
 	forsaleRepo "github.com/hishumi/backend/internal/commerce/forsale/infrastructure/repository"
 	productRepo "github.com/hishumi/backend/internal/commerce/product/infrastructure/repository"
 	commerceShared "github.com/hishumi/backend/internal/commerce/shared"
-	"github.com/hishumi/backend/internal/audit"
-	"github.com/hishumi/backend/internal/identity/auth"
 	searchES "github.com/hishumi/backend/internal/discovery/search/infrastructure/elasticsearch"
+	"github.com/hishumi/backend/internal/identity/auth"
 	chatEntity "github.com/hishumi/backend/internal/interaction/chat/entity"
 	chatRepo "github.com/hishumi/backend/internal/interaction/chat/infrastructure/repository"
 	outboxRepo "github.com/hishumi/backend/internal/platform/outbox/infrastructure/repository"
@@ -172,7 +172,7 @@ func newPublishHTTPHandlerWithChecker(t *testing.T, appDB *db.DB, checker *auth.
 
 func realRoleChecker(t *testing.T, tdb *testdb.TestDB) *auth.RoleCheckerDB {
 	t.Helper()
-	return auth.NewRoleCheckerDB(db.NewFromPool(tdb.Pool()), audit.NewAdminAuditLoggerDB(tdb.Pool()))
+	return auth.NewRoleCheckerDB(db.NewFromPool(tdb.Pool()), audit.NewSQLPort(tdb.Pool()))
 }
 
 func invokePublish(handler *forsaleHttp.ForSaleHandler, rawID string, caller *uuid.UUID) *httptest.ResponseRecorder {

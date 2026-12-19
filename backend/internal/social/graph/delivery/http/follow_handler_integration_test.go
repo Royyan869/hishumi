@@ -5,6 +5,7 @@ package http
 import (
 	"context"
 	"encoding/json"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -23,7 +24,7 @@ import (
 // mockOutbox is a no-op OutboxInserter for handler-level integration tests.
 type mockOutbox struct{}
 
-func (m *mockOutbox) InsertTx(ctx context.Context, tx db.Tx, eventType string, payload any, idempotencyKey string) error {
+func (m *mockOutbox) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
 	return nil
 }
 

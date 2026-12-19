@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -75,7 +76,7 @@ type CommentMediaInput struct {
 
 // OutboxInserter defines the interface for inserting outbox events.
 type OutboxInserter interface {
-	InsertTx(ctx context.Context, tx db.Tx, eventType string, payload any, idempotencyKey string) error
+	Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error
 }
 
 // NewCommentService creates a new CommentService.
@@ -437,7 +438,7 @@ func (s *CommentService) AddCommentWithMedia(
 						"created_at":       comment.CreatedAt.UTC().Format(time.RFC3339),
 					}
 					idempotencyKey := fmt.Sprintf("comment.reply.%s", comment.ID.String())
-					if err := s.outboxRepo.InsertTx(ctx, tx, events.EventCommentReply, payload, idempotencyKey); err != nil {
+					if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey(events.EventCommentReply, uuid.Nil, payload, idempotencyKey)); err != nil {
 						return nil, fmt.Errorf("insert outbox event failed: %w", err)
 					}
 				}
@@ -456,7 +457,7 @@ func (s *CommentService) AddCommentWithMedia(
 						"created_at":   comment.CreatedAt.UTC().Format(time.RFC3339),
 					}
 					idempotencyKey := fmt.Sprintf("comment.created.%s.%s", comment.ID.String(), post.AuthorID.String())
-					if err := s.outboxRepo.InsertTx(ctx, tx, events.EventCommentCreated, payload, idempotencyKey); err != nil {
+					if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey(events.EventCommentCreated, uuid.Nil, payload, idempotencyKey)); err != nil {
 						return nil, fmt.Errorf("insert outbox event failed: %w", err)
 					}
 				}
@@ -475,7 +476,7 @@ func (s *CommentService) AddCommentWithMedia(
 					"created_at":   comment.CreatedAt.UTC().Format(time.RFC3339),
 				}
 				idempotencyKey := fmt.Sprintf("comment.created.%s", comment.ID.String())
-				if err := s.outboxRepo.InsertTx(ctx, tx, events.EventCommentCreated, payload, idempotencyKey); err != nil {
+				if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey(events.EventCommentCreated, uuid.Nil, payload, idempotencyKey)); err != nil {
 					return nil, fmt.Errorf("insert outbox event failed: %w", err)
 				}
 			}
@@ -522,7 +523,7 @@ func (s *CommentService) insertCommentMentionEvents(
 			"created_at":        occurredAt.UTC().Format(time.RFC3339Nano),
 		}
 		key := fmt.Sprintf("comment.mentioned.%s.%s", commentID.String(), targetUserID.String())
-		if err := s.outboxRepo.InsertTx(ctx, tx, events.EventCommentMentioned, payload, key); err != nil {
+		if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey(events.EventCommentMentioned, uuid.Nil, payload, key)); err != nil {
 			return fmt.Errorf("insert mention outbox event failed: %w", err)
 		}
 	}
@@ -780,7 +781,7 @@ func (s *CommentService) AddCommerceReferenceComment(
 				"created_at":         comment.CreatedAt.UTC().Format(time.RFC3339),
 			}
 			outboxKey := fmt.Sprintf("%s.%s", eventType, comment.ID.String())
-			if err := s.outboxRepo.InsertTx(ctx, tx, eventType, payload, outboxKey); err != nil {
+			if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey(eventType, uuid.Nil, payload, outboxKey)); err != nil {
 				return nil, fmt.Errorf("insert outbox event failed: %w", err)
 			}
 		}

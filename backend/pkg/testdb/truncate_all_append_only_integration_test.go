@@ -38,7 +38,7 @@ func TestTruncateAll_ResetsAppendOnlyLedgers(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = pool.Exec(ctx, `
-		INSERT INTO audit_events (event_type, entity_type, entity_id, actor_type, actor_id)
+		INSERT INTO audit_records (action, target_type, target_id, actor_type, actor_id)
 		VALUES ('cleanup.contract.proof', 'user', $1, 'system', $1)
 	`, userID)
 	require.NoError(t, err)
@@ -50,7 +50,7 @@ func TestTruncateAll_ResetsAppendOnlyLedgers(t *testing.T) {
 
 	require.NoError(t, tdb.TruncateAll(ctx))
 
-	for _, table := range []string{"commerce_violations", "audit_events", "users"} {
+	for _, table := range []string{"commerce_violations", "audit_records", "users"} {
 		var count int
 		require.NoError(t, pool.QueryRow(ctx, `SELECT COUNT(*) FROM `+table).Scan(&count))
 		require.Zero(t, count, "%s must be empty after TruncateAll", table)

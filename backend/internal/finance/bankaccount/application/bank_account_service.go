@@ -31,7 +31,7 @@ type BankAccountService struct {
 
 	verifChecker VerificationChecker
 	authorizer   ReviewAuthorizer
-	auditLogger  audit.AdminAuditLogger
+	auditLogger  audit.Port
 }
 
 // NewBankAccountService creates a new BankAccountService.
@@ -52,7 +52,7 @@ func (s *BankAccountService) SetLogger(log *zap.Logger) {
 func (s *BankAccountService) SetReviewDependencies(
 	checker VerificationChecker,
 	authorizer ReviewAuthorizer,
-	auditLogger audit.AdminAuditLogger,
+	auditLogger audit.Port,
 ) {
 	s.verifChecker = checker
 	s.authorizer = authorizer
@@ -428,7 +428,7 @@ func (s *BankAccountService) auditReviewTx(
 			metadata["reason"] = reason
 		}
 	}
-	if err := s.auditLogger.LogTx(ctx, tx, actorID, action, audit.TargetTypeBankAccount, account.ID, metadata); err != nil {
+	if err := s.auditLogger.RecordTx(ctx, tx, audit.AdminEntry(actorID, action, audit.TargetTypeBankAccount, account.ID, metadata)); err != nil {
 		return fmt.Errorf("bank account review: audit log failed: %w", err)
 	}
 	return nil

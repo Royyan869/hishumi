@@ -22,7 +22,7 @@ type AdminAlertHandler struct {
 	alertService     *application.AlertService
 	db               *db.DB
 	log              *zap.Logger
-	adminAuditLogger audit.AdminAuditLogger
+	adminAuditLogger audit.Port
 }
 
 // NewAdminAlertHandler creates a new AdminAlertHandler.
@@ -30,7 +30,7 @@ func NewAdminAlertHandler(
 	alertService *application.AlertService,
 	db *db.DB,
 	log *zap.Logger,
-	adminAuditLogger audit.AdminAuditLogger,
+	adminAuditLogger audit.Port,
 ) *AdminAlertHandler {
 	if log == nil {
 		log = zap.NewNop()
@@ -243,10 +243,10 @@ func (h *AdminAlertHandler) AcknowledgeAlert(c *gin.Context) {
 	})
 
 	if h.adminAuditLogger != nil {
-		h.adminAuditLogger.LogSafe(ctx, adminID,
-			"admin_alert_acknowledged", "alert", alertID,
-			nil,
-		)
+		if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(adminID, "admin_alert_acknowledged", "alert", alertID, nil)); err != nil {
+			response.InternalServerError(c, "Failed to record audit")
+			return
+		}
 	}
 }
 
@@ -294,10 +294,10 @@ func (h *AdminAlertHandler) ResolveAlert(c *gin.Context) {
 	})
 
 	if h.adminAuditLogger != nil {
-		h.adminAuditLogger.LogSafe(ctx, adminID,
-			"admin_alert_resolved", "alert", alertID,
-			nil,
-		)
+		if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(adminID, "admin_alert_resolved", "alert", alertID, nil)); err != nil {
+			response.InternalServerError(c, "Failed to record audit")
+			return
+		}
 	}
 }
 
@@ -345,10 +345,10 @@ func (h *AdminAlertHandler) MarkAsFalsePositive(c *gin.Context) {
 	})
 
 	if h.adminAuditLogger != nil {
-		h.adminAuditLogger.LogSafe(ctx, adminID,
-			"admin_alert_false_positive", "alert", alertID,
-			nil,
-		)
+		if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(adminID, "admin_alert_false_positive", "alert", alertID, nil)); err != nil {
+			response.InternalServerError(c, "Failed to record audit")
+			return
+		}
 	}
 }
 

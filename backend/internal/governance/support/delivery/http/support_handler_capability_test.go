@@ -4,6 +4,7 @@ package http
 
 import (
 	"context"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -260,7 +261,7 @@ func (m *mockChatMessageService) SendSupportMessage(
 // mockOutboxInserter is a mock outbox inserter.
 type mockOutboxInserter struct{}
 
-func (m *mockOutboxInserter) InsertTx(ctx context.Context, tx db.Tx, eventType string, payload any, idempotencyKey string) error {
+func (m *mockOutboxInserter) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
 	return nil
 }
 

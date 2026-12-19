@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"sync"
 	"time"
 
@@ -478,10 +479,5 @@ func (w *AuctionSettlementWorker) emitSettlementFailedEvent(
 	}
 	payloadBytes, _ := json.Marshal(payload)
 
-	return w.outboxRepo.InsertEvent(
-		ctx, tx,
-		"auction.settlement_failed",
-		auction.ID,
-		payloadBytes,
-	)
+	return w.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope("auction.settlement_failed", auction.ID, payloadBytes))
 }

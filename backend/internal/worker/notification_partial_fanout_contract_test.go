@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"strings"
 	"testing"
 
@@ -95,7 +96,8 @@ type recordingRealtimeOutbox struct {
 	keys []string
 }
 
-func (f *recordingRealtimeOutbox) InsertTx(_ context.Context, _ dbpkg.Tx, _ string, _ any, idempotencyKey string) error {
+func (f *recordingRealtimeOutbox) Append(ctx context.Context, tx dbpkg.Tx, env outboxpkg.Envelope) error {
+	idempotencyKey := env.IdempotencyKey
 	f.keys = append(f.keys, idempotencyKey)
 	return nil
 }

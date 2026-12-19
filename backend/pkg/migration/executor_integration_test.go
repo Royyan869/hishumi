@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -577,6 +578,71 @@ func TestIntegration_AllMigrationsApply(t *testing.T) {
 	_ = pool.QueryRow(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&maxVersion)
 	if maxVersion != expectedMaxVersion {
 		t.Fatalf("expected max version %d, got %d", expectedMaxVersion, maxVersion)
+	}
+
+	migrations, err := LoadMigrations(dir)
+	if err != nil {
+		t.Fatalf("LoadMigrations: %v", err)
+	}
+	applied, err := LoadApplied(ctx, pool)
+	if err != nil {
+		t.Fatalf("LoadApplied: %v", err)
+	}
+	if err := ValidateApplied(migrations, applied); err != nil {
+		t.Fatalf("ValidateApplied: %v", err)
+	}
+	if len(applied) != expectedCount {
+		t.Fatalf("expected %d applied ledger rows, got %d", expectedCount, len(applied))
+	}
+}
+
+func TestIntegration_RejectsUnknownHigherLedgerEntry(t *testing.T) {
+	cfg := loadConfig(t)
+	pool := connectTestDB(t, cfg)
+	ctx := context.Background()
+	resetPublicSchema(t, ctx, pool)
+
+	if err := EnsureSchemaMigrationsTable(ctx, pool); err != nil {
+		t.Fatalf("EnsureSchemaMigrationsTable: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO schema_migrations (version, name) VALUES (225, 'legacy_chain')`,
+	); err != nil {
+		t.Fatalf("insert foreign ledger row: %v", err)
+	}
+
+	dir := resolveMigrationsDir(t)
+	err := Run(ctx, pool, dir)
+	if err == nil {
+		t.Fatal("Run accepted an unknown/higher ledger entry")
+	}
+	if !strings.Contains(err.Error(), "incompatible ledger") {
+		t.Fatalf("unexpected Run error: %v", err)
+	}
+
+	var usersExists bool
+	if err := pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM pg_tables
+			WHERE schemaname = 'public' AND tablename = 'users'
+		)
+	`).Scan(&usersExists); err != nil {
+		t.Fatalf("check users table: %v", err)
+	}
+	if usersExists {
+		t.Fatal("Run applied a migration despite rejecting the incompatible ledger")
+	}
+
+	applied, err := LoadApplied(ctx, pool)
+	if err != nil {
+		t.Fatalf("LoadApplied: %v", err)
+	}
+	migrations, err := LoadMigrations(dir)
+	if err != nil {
+		t.Fatalf("LoadMigrations: %v", err)
+	}
+	if err := ValidateApplied(migrations, applied); err == nil {
+		t.Fatal("ValidateApplied accepted an unknown/higher ledger entry")
 	}
 }
 

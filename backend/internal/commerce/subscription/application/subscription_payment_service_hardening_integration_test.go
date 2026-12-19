@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"sync"
 	"testing"
 	"time"
@@ -79,13 +80,7 @@ type failingOutboxRepo struct {
 	calls int
 }
 
-func (r *failingOutboxRepo) InsertEvent(
-	_ context.Context,
-	_ db.Tx,
-	_ string,
-	_ uuid.UUID,
-	_ []byte,
-) error {
+func (r *failingOutboxRepo) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
 	r.calls++
 	if r.err != nil {
 		return r.err

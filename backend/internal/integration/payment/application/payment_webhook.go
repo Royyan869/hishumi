@@ -231,9 +231,9 @@ func (s *PaymentWebhookService) SetAlertService(service RecoveryAlertService) {
 // SetAuditService sets the audit service for audit logging.
 // This is called during dependency injection to enable audit events.
 func (s *PaymentWebhookService) SetAuditService(auditService interface { // Minimal interface to avoid circular import
-	PaymentSettled(ctx context.Context, tx db.Tx, paymentID uuid.UUID, amount int64)
-	PaymentFailed(ctx context.Context, tx db.Tx, paymentID uuid.UUID, reason string)
-	PaymentCreated(ctx context.Context, tx db.Tx, paymentID, userID uuid.UUID, amount int64)
+	PaymentSettled(ctx context.Context, tx db.Tx, paymentID uuid.UUID, amount int64) error
+	PaymentFailed(ctx context.Context, tx db.Tx, paymentID uuid.UUID, reason string) error
+	PaymentCreated(ctx context.Context, tx db.Tx, paymentID, userID uuid.UUID, amount int64) error
 }) {
 	s.settlementService.SetAuditService(auditService)
 	s.paymentRepo.SetAuditService(auditService)

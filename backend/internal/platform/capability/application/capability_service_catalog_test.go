@@ -35,7 +35,7 @@ func newActiveGrant(userID uuid.UUID, capabilityStr string) *capabilityEntity.Us
 // Set equality, deliberately not a count comparison: a count check would pass
 // with one capability missing and one extra.
 func TestListAllCapabilities_ExactSetEquality(t *testing.T) {
-	svc := NewCapabilityService(newCapabilityServiceRepoMock(), capabilityServiceAuditLogger{})
+	svc := NewCapabilityService(capabilityServiceTransactor{}, newCapabilityServiceRepoMock(), &capabilityServiceAuditLogger{})
 
 	defs := svc.ListAllCapabilities(context.Background())
 
@@ -75,7 +75,7 @@ func TestIsCriticalCapability_MatchesCanonicalAuthority(t *testing.T) {
 // from role + active capability coverage, and that a role-only change flips it.
 func TestGetUserAuthoritySummary_DerivesFullAccess(t *testing.T) {
 	repo := newCapabilityServiceRepoMock()
-	svc := NewCapabilityService(repo, capabilityServiceAuditLogger{})
+	svc := NewCapabilityService(capabilityServiceTransactor{}, repo, &capabilityServiceAuditLogger{})
 
 	id := mustUUID(t, "11111111-1111-1111-1111-111111111111")
 	for _, c := range capability.AllCapabilityStrings() {

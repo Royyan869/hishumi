@@ -2,6 +2,7 @@ package slaescalationpanictest
 
 import (
 	"context"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"sync"
 	"testing"
 	"time"
@@ -87,7 +88,9 @@ type fakeOutbox struct {
 	events []recordedEvent
 }
 
-func (o *fakeOutbox) InsertTx(_ context.Context, _ db.Tx, eventType string, _ any, idempotencyKey string) error {
+func (o *fakeOutbox) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
+	eventType := env.EventType
+	idempotencyKey := env.IdempotencyKey
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.events = append(o.events, recordedEvent{eventType, idempotencyKey})

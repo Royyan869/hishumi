@@ -5,6 +5,7 @@ package auth
 import (
 	"context"
 	"fmt"
+	"github.com/hishumi/backend/internal/audit"
 	"testing"
 	"time"
 
@@ -21,14 +22,9 @@ import (
 
 type noopAdminAuditLogger struct{}
 
-func (noopAdminAuditLogger) Log(context.Context, uuid.UUID, string, string, uuid.UUID, map[string]interface{}) error {
-	return nil
-}
+func (noopAdminAuditLogger) Record(ctx context.Context, entry audit.Entry) error { return nil }
 
-func (noopAdminAuditLogger) LogSafe(context.Context, uuid.UUID, string, string, uuid.UUID, map[string]interface{}) {
-}
-
-func (noopAdminAuditLogger) LogTx(context.Context, db.Tx, uuid.UUID, string, string, uuid.UUID, map[string]interface{}) error {
+func (noopAdminAuditLogger) RecordTx(ctx context.Context, tx db.Tx, entry audit.Entry) error {
 	return nil
 }
 
@@ -292,10 +288,14 @@ func insertFullAccessAdmin(t *testing.T, ctx context.Context, tdb *testdb.TestDB
 	require.NoError(t, err, "insert full-access admin user")
 
 	repo := capabilityRepoImpl.NewCapabilityRepository(database)
-	for _, c := range capability.AllCapabilityStrings() {
-		require.NoError(t, repo.CreateGrant(ctx, capabilityEntity.NewCapabilityGrant(id, c, nil)),
-			"grant %s", c)
-	}
+	require.NoError(t, database.WithTx(ctx, func(tx db.Tx) error {
+		for _, c := range capability.AllCapabilityStrings() {
+			if err := repo.Create(ctx, tx, capabilityEntity.NewCapabilityGrant(id, c, nil)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
 	return id
 }
 

@@ -21,12 +21,14 @@ import (
 
 // helpers
 
+const bootstrapAdminProcessRef = "bootstrap-admin"
+
 func newTestService(t *testing.T, tdb *testdb.TestDB) *bootstrap.Service {
 	t.Helper()
 	pgxDB := db.NewFromPool(tdb.Pool())
 	capRepo := capInfra.NewCapabilityRepository(pgxDB)
-	auditLogger := audit.NewAdminAuditLoggerDB(tdb.Pool())
-	return bootstrap.NewService(pgxDB, capRepo, auditLogger)
+	auditLogger := audit.NewSQLPort(tdb.Pool())
+	return bootstrap.NewService(pgxDB, capRepo, auditLogger, bootstrapAdminProcessRef)
 }
 
 func insertUser(t *testing.T, tdb *testdb.TestDB, email string, verified bool, status string, role string) uuid.UUID {

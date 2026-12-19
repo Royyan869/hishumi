@@ -4,6 +4,7 @@ package tests
 
 import (
 	"context"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"testing"
 	"time"
 
@@ -63,7 +64,7 @@ func (a sqRoomGetterAdapter) GetRoomByIDForUpdate(ctx context.Context, tx db.Tx,
 
 type sqNoopOutbox struct{}
 
-func (sqNoopOutbox) InsertTx(context.Context, db.Tx, string, any, string) error { return nil }
+func (sqNoopOutbox) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error { return nil }
 
 func sqSeedAuctionProduct(t *testing.T, ctx context.Context, tdb *testdb.TestDB, sellerID uuid.UUID, title string) uuid.UUID {
 	t.Helper()

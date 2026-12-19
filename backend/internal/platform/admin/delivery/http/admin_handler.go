@@ -50,7 +50,7 @@ type PushFailureManager interface {
 // All endpoints require admin role authentication.
 type AdminHandler struct {
 	service           *application.AdminService
-	adminAuditLogger  audit.AdminAuditLogger
+	adminAuditLogger  audit.Port
 	capabilityService *capabilityApp.CapabilityService
 	slaService        *application.SLAService
 	deliveryQuerier   FailedDeliveryQuerier   // O4: notification delivery failure monitoring
@@ -61,7 +61,7 @@ type AdminHandler struct {
 // NewAdminHandler creates a new AdminHandler.
 func NewAdminHandler(
 	service *application.AdminService,
-	adminAuditLogger audit.AdminAuditLogger,
+	adminAuditLogger audit.Port,
 	capabilityService *capabilityApp.CapabilityService,
 	slaService *application.SLAService,
 ) *AdminHandler {
@@ -351,14 +351,14 @@ func (h *AdminHandler) ListUsers(c *gin.Context) {
 	}
 
 	// Log admin action
-	h.adminAuditLogger.LogSafe(ctx, actorID,
-		"admin_users_listed", "user_list", uuid.Nil,
-		map[string]interface{}{
-			"page":      page,
-			"page_size": pageSize,
-			"total":     result.Total,
-		},
-	)
+	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(actorID, "admin_users_listed", "user_list", uuid.Nil, map[string]interface{}{
+		"page":      page,
+		"page_size": pageSize,
+		"total":     result.Total,
+	})); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return
+	}
 
 	response.SuccessWithMeta(c, gin.H{
 		"users": users,
@@ -415,10 +415,10 @@ func (h *AdminHandler) GetUserDetails(c *gin.Context) {
 	}
 
 	// Log admin action
-	h.adminAuditLogger.LogSafe(ctx, actorID,
-		"admin_user_viewed", "user", userID,
-		nil,
-	)
+	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(actorID, "admin_user_viewed", "user", userID, nil)); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return
+	}
 
 	response.Success(c, userDetailsFromRepo(*userDetails, capabilities))
 }
@@ -620,10 +620,10 @@ func (h *AdminHandler) GetDashboard(c *gin.Context) {
 	}
 
 	// Log admin action
-	h.adminAuditLogger.LogSafe(ctx, actorID,
-		"admin_dashboard_viewed", "dashboard", uuid.Nil,
-		nil,
-	)
+	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(actorID, "admin_dashboard_viewed", "dashboard", uuid.Nil, nil)); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return
+	}
 
 	response.Success(c, gin.H{
 		"data": DashboardMetrics{
@@ -723,13 +723,13 @@ func (h *AdminHandler) GetAuditLogs(c *gin.Context) {
 	}
 
 	// Log admin action
-	h.adminAuditLogger.LogSafe(ctx, actorID,
-		"admin_audit_logs_viewed", "audit_logs", uuid.Nil,
-		map[string]interface{}{
-			"page":      page,
-			"page_size": pageSize,
-		},
-	)
+	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(actorID, "admin_audit_logs_viewed", "audit_logs", uuid.Nil, map[string]interface{}{
+		"page":      page,
+		"page_size": pageSize,
+	})); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return
+	}
 
 	response.SuccessWithMeta(c, gin.H{
 		"logs": logs,
@@ -793,10 +793,10 @@ func (h *AdminHandler) GetSLAMetrics(c *gin.Context) {
 	}
 
 	// Log admin action
-	h.adminAuditLogger.LogSafe(ctx, actorID,
-		"admin_sla_metrics_viewed", "sla_metrics", uuid.Nil,
-		nil,
-	)
+	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(actorID, "admin_sla_metrics_viewed", "sla_metrics", uuid.Nil, nil)); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return
+	}
 
 	response.Success(c, gin.H{
 		"data": SLAMetricsResponse{
@@ -1012,14 +1012,14 @@ func (h *AdminHandler) GetFailedDeliveries(c *gin.Context) {
 		}
 	}
 
-	h.adminAuditLogger.LogSafe(ctx, actorID,
-		"admin_failed_deliveries_viewed", "notification_delivery", uuid.Nil,
-		map[string]interface{}{
-			"page":      page,
-			"page_size": pageSize,
-			"total":     result.Total,
-		},
-	)
+	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(actorID, "admin_failed_deliveries_viewed", "notification_delivery", uuid.Nil, map[string]interface{}{
+		"page":      page,
+		"page_size": pageSize,
+		"total":     result.Total,
+	})); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return
+	}
 
 	response.SuccessWithMeta(c, gin.H{
 		"deliveries": entries,
@@ -1140,12 +1140,12 @@ func (h *AdminHandler) ReplayPushFailure(c *gin.Context) {
 		return
 	}
 
-	h.adminAuditLogger.LogSafe(ctx, actorID,
-		"admin_push_failure_replayed", "push_retry_queue", id,
-		map[string]interface{}{
-			"result": "replayed",
-		},
-	)
+	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(actorID, "admin_push_failure_replayed", "push_retry_queue", id, map[string]interface{}{
+		"result": "replayed",
+	})); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return
+	}
 
 	response.Success(c, gin.H{
 		"id":       id,

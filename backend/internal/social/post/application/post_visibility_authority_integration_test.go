@@ -151,6 +151,7 @@ func TestCreatePost_PersistsVisibilityAndDefaultsPublic(t *testing.T) {
 					nil,
 					nil,
 					nil,
+					nil,
 					nil)
 				if createErr != nil {
 					return createErr
@@ -208,6 +209,7 @@ func TestUpdateCaptionAndVisibility_TransitionsVisibilityWithoutTouchingIsHidden
 					uuid.NewString(),
 					"update visibility",
 					tc.from,
+					nil,
 					nil,
 					nil,
 					nil,

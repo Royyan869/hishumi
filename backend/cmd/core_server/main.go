@@ -327,21 +327,15 @@ func bootstrapFinanceOrFatal(db *database.DB, log *logger.Logger) {
 }
 
 // schemaVersionGate is the ONE comparison rule between the applied migration
-// version and the chain head. Both the boot guard and /health/ready evaluate
-// schema readiness through this rule.
-func schemaVersionGate(current, expected int) error {
-	if current < expected {
-		return fmt.Errorf(
-			"applied schema version %d is behind the migration chain head %d (%d migration(s) pending)",
-			current, expected, expected-current,
-		)
-	}
-	return nil
+// ledger and the migration chain. Both the boot guard and /health/ready
+// evaluate schema readiness through this rule.
+func schemaVersionGate(migrations []migration.Migration, applied []migration.AppliedMigration) error {
+	return migration.ValidateApplied(migrations, applied)
 }
 
 // schemaStatus is the schema half of readiness. It is derived ONLY from the
-// canonical migration authority: the chain head on disk (pkg/migration) and the
-// ledger version in PostgreSQL. No table probes, no second version store.
+// canonical migration authority: the chain on disk (pkg/migration) and the
+// applied ledger in PostgreSQL. No table probes, no second version store.
 type schemaStatus struct {
 	Applied int    `json:"applied_version"`
 	Head    int    `json:"chain_head"`
@@ -356,14 +350,16 @@ const (
 	schemaReasonProbeUnavailable    = "schema_probe_unavailable"
 	schemaReasonDatabaseUnavailable = "database_unavailable"
 	schemaReasonBehind              = "schema_behind"
+	schemaReasonMismatch            = "schema_mismatch"
 )
 
-// schemaVersionSource is the migration chain head resolved once from
-// pkg/migration at process start. The head is an artifact of the binary, not
-// runtime state; the applied version is re-read on every readiness probe.
+// schemaVersionSource is the migration chain resolved once from pkg/migration
+// at process start. The chain is an artifact of the binary, not runtime state;
+// the applied ledger is re-read on every readiness probe.
 type schemaVersionSource struct {
-	head int
-	err  error
+	migrations []migration.Migration
+	head       int
+	err        error
 }
 
 func loadSchemaVersionSource() schemaVersionSource {
@@ -378,23 +374,36 @@ func loadSchemaVersionSource() schemaVersionSource {
 	if len(migrations) == 0 {
 		return schemaVersionSource{err: fmt.Errorf("migration chain is empty")}
 	}
-	return schemaVersionSource{head: migrations[len(migrations)-1].Version}
+	return schemaVersionSource{
+		migrations: migrations,
+		head:       migrations[len(migrations)-1].Version,
+	}
 }
 
 // evaluate is the SINGLE schema-readiness decision used by both the boot guard
-// (assertSchemaCurrentOrFatal) and /health/ready. A ledger read error means the
-// ledger/table is missing; it is never interpreted as "current".
-func (s schemaVersionSource) evaluate(applied int, ledgerErr error) schemaStatus {
-	status := schemaStatus{Applied: applied, Head: s.head}
+// (assertSchemaCurrentOrFatal) and /health/ready. A missing ledger is never
+// "current"; an exact ledger match is required. A higher, unknown, renamed, or
+// out-of-order ledger entry is rejected as schema_mismatch rather than accepted.
+func (s schemaVersionSource) evaluate(applied []migration.AppliedMigration, ledgerErr error) schemaStatus {
+	status := schemaStatus{Head: s.head}
+	for _, row := range applied {
+		if row.Version > status.Applied {
+			status.Applied = row.Version
+		}
+	}
 	switch {
 	case s.err != nil:
 		status.Reason = schemaReasonChainUnavailable
-	case s.head <= 0:
+	case len(s.migrations) == 0 || s.head <= 0:
 		status.Reason = schemaReasonChainUnavailable
 	case ledgerErr != nil:
 		status.Reason = schemaReasonLedgerUnavailable
-	case schemaVersionGate(applied, s.head) != nil:
-		status.Reason = schemaReasonBehind
+	case schemaVersionGate(s.migrations, applied) != nil:
+		if status.Applied < s.head {
+			status.Reason = schemaReasonBehind
+		} else {
+			status.Reason = schemaReasonMismatch
+		}
 	default:
 		status.Ready = true
 		status.Reason = schemaReasonCurrent
@@ -403,21 +412,21 @@ func (s schemaVersionSource) evaluate(applied int, ledgerErr error) schemaStatus
 }
 
 // schemaProbeFor adapts the canonical source to the readiness endpoint. It is
-// the ONLY production caller that reads the applied version at request time.
+// the ONLY production caller that reads the applied ledger at request time.
 func schemaProbeFor(db *database.DB, source schemaVersionSource) readinessSchemaProbe {
 	return func(ctx context.Context) schemaStatus {
 		if db == nil {
 			return schemaStatus{Ready: false, Reason: schemaReasonDatabaseUnavailable, Head: source.head}
 		}
-		applied, err := migration.CurrentVersion(ctx, db.Pool())
+		applied, err := migration.LoadApplied(ctx, db.Pool())
 		return source.evaluate(applied, err)
 	}
 }
 
-// assertSchemaCurrentOrFatal halts boot when the database schema is behind the
-// canonical migration chain. It returns the same schemaVersionSource that
-// /health/ready uses, so startup and readiness can never disagree about the
-// expected chain head.
+// assertSchemaCurrentOrFatal halts boot unless the applied migration ledger
+// matches the canonical migration chain exactly. It returns the same
+// schemaVersionSource that /health/ready uses, so startup and readiness can
+// never disagree about the expected chain.
 func assertSchemaCurrentOrFatal(db *database.DB, log *logger.Logger) schemaVersionSource {
 	source := loadSchemaVersionSource()
 	if source.err != nil {
@@ -427,10 +436,10 @@ func assertSchemaCurrentOrFatal(db *database.DB, log *logger.Logger) schemaVersi
 		)
 	}
 
-	applied, ledgerErr := migration.CurrentVersion(context.Background(), db.Pool())
+	applied, ledgerErr := migration.LoadApplied(context.Background(), db.Pool())
 	status := source.evaluate(applied, ledgerErr)
 	if !status.Ready {
-		log.Fatal("schema_version_stale: database schema is not current - run `go run ./cmd/migrate` from backend/ before starting the server",
+		log.Fatal("schema_version_mismatch: database schema does not match the migration chain - run `go run ./cmd/migrate` from backend/ before starting the server",
 			zap.String("phase", "schema_version_check"),
 			zap.String("reason", status.Reason),
 			zap.Int("applied_version", status.Applied),

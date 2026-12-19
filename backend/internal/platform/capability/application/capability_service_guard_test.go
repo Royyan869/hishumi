@@ -12,18 +12,62 @@ import (
 	"github.com/hishumi/backend/internal/platform/capability"
 	capabilityEntity "github.com/hishumi/backend/internal/platform/capability/entity"
 	"github.com/hishumi/backend/pkg/db"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
-type capabilityServiceAuditLogger struct{}
+type capabilityServiceAuditLogger struct {
+	recordCalls   int
+	recordTxCalls int
+	entries       []audit.Entry
+	err           error
+}
 
-func (capabilityServiceAuditLogger) Log(context.Context, uuid.UUID, string, string, uuid.UUID, map[string]interface{}) error {
+func (l *capabilityServiceAuditLogger) Record(ctx context.Context, entry audit.Entry) error {
+	l.recordCalls++
+	if l.err != nil {
+		return l.err
+	}
 	return nil
 }
 
-func (capabilityServiceAuditLogger) LogSafe(context.Context, uuid.UUID, string, string, uuid.UUID, map[string]interface{}) {
+func (l *capabilityServiceAuditLogger) RecordTx(ctx context.Context, tx db.Tx, entry audit.Entry) error {
+	l.recordTxCalls++
+	l.entries = append(l.entries, entry)
+	if l.err != nil {
+		return l.err
+	}
+	return nil
 }
 
-func (capabilityServiceAuditLogger) LogTx(context.Context, db.Tx, uuid.UUID, string, string, uuid.UUID, map[string]interface{}) error {
+type capabilityServiceTransactor struct{}
+
+func (capabilityServiceTransactor) WithTx(ctx context.Context, fn func(tx db.Tx) error) error {
+	return fn(capabilityServiceTx{})
+}
+
+type capabilityServiceTx struct{}
+
+func (capabilityServiceTx) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.NewCommandTag("SELECT 1"), nil
+}
+func (capabilityServiceTx) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return nil, nil
+}
+func (capabilityServiceTx) QueryRow(context.Context, string, ...any) pgx.Row {
+	return capabilityServiceRow{}
+}
+func (capabilityServiceTx) Commit(context.Context) error   { return nil }
+func (capabilityServiceTx) Rollback(context.Context) error { return nil }
+
+type capabilityServiceRow struct{}
+
+func (capabilityServiceRow) Scan(dest ...any) error {
+	if len(dest) == 1 {
+		if count, ok := dest[0].(*int); ok {
+			*count = 1
+		}
+	}
 	return nil
 }
 
@@ -41,18 +85,6 @@ func newCapabilityServiceRepoMock() *capabilityServiceRepoMock {
 		activeCaps: make(map[string]*capabilityEntity.UserCapability),
 		roles:      make(map[uuid.UUID]string),
 	}
-}
-
-// CreateGrant mirrors the canonical write path (own transaction) on the mock.
-func (m *capabilityServiceRepoMock) CreateGrant(_ context.Context, cap *capabilityEntity.UserCapability) error {
-	return m.Create(context.Background(), nil, cap)
-}
-
-// RevokeGuarded mirrors the canonical guarded write path on the mock. The
-// full-access invariant itself is a database concern and is proven against a
-// real database, not here.
-func (m *capabilityServiceRepoMock) RevokeGuarded(_ context.Context, id uuid.UUID) error {
-	return m.Revoke(context.Background(), nil, id, nil)
 }
 
 func (m *capabilityServiceRepoMock) GetUserRole(_ context.Context, userID uuid.UUID) (string, error) {
@@ -138,7 +170,7 @@ func (m *capabilityServiceRepoMock) ListUsersByCapability(_ context.Context, _ i
 	return ids, nil
 }
 
-var _ audit.AdminAuditLogger = (*capabilityServiceAuditLogger)(nil)
+var _ audit.Port = (*capabilityServiceAuditLogger)(nil)
 
 var _ capabilityRepository = (*capabilityServiceRepoMock)(nil)
 
@@ -154,14 +186,12 @@ type capabilityRepository interface {
 	HasAnyCapability(ctx context.Context, tx interface{}, userID uuid.UUID, capabilities []string) (bool, error)
 	CountActiveCapabilities(ctx context.Context, tx interface{}, userID uuid.UUID) (int, error)
 	ListUsersByCapability(ctx context.Context, tx interface{}, capability string) ([]uuid.UUID, error)
-	CreateGrant(ctx context.Context, cap *capabilityEntity.UserCapability) error
-	RevokeGuarded(ctx context.Context, id uuid.UUID) error
 	GetUserRole(ctx context.Context, userID uuid.UUID) (string, error)
 }
 
 func TestCapabilityService_RequiresAuthority(t *testing.T) {
 	repo := newCapabilityServiceRepoMock()
-	svc := NewCapabilityService(repo, capabilityServiceAuditLogger{})
+	svc := NewCapabilityService(capabilityServiceTransactor{}, repo, &capabilityServiceAuditLogger{})
 
 	actorID := uuid.New()
 	targetID := uuid.New()
@@ -185,7 +215,7 @@ func TestCapabilityService_AllowsAuthorityGrantToOthers(t *testing.T) {
 	actorCaps[capability.CapGovernanceCapabilityAssign.String()] = true
 	repo.actorCaps[actorID] = actorCaps
 
-	svc := NewCapabilityService(repo, capabilityServiceAuditLogger{})
+	svc := NewCapabilityService(capabilityServiceTransactor{}, repo, &capabilityServiceAuditLogger{})
 
 	if err := svc.AssignCapability(context.Background(), targetID, capability.CapFinanceWithdrawRead.String(), actorID); err != nil {
 		t.Fatalf("assign with authority failed: %v", err)
@@ -213,7 +243,7 @@ func TestCapabilityService_RejectsSelfGrant(t *testing.T) {
 	actorCaps[capability.CapGovernanceCapabilityAssign.String()] = true
 	repo.actorCaps[actorID] = actorCaps
 
-	svc := NewCapabilityService(repo, capabilityServiceAuditLogger{})
+	svc := NewCapabilityService(capabilityServiceTransactor{}, repo, &capabilityServiceAuditLogger{})
 
 	err := svc.AssignCapability(context.Background(), actorID, capability.CapFinanceWithdrawReview.String(), actorID)
 	if err == nil {
@@ -238,7 +268,7 @@ func TestCapabilityService_AuthorizedOperatorCanGrantToAnotherAdmin(t *testing.T
 	operatorCaps[capability.CapGovernanceCapabilityAssign.String()] = true
 	repo.actorCaps[operatorID] = operatorCaps
 
-	svc := NewCapabilityService(repo, capabilityServiceAuditLogger{})
+	svc := NewCapabilityService(capabilityServiceTransactor{}, repo, &capabilityServiceAuditLogger{})
 
 	if err := svc.AssignCapability(context.Background(), otherAdminID, capability.CapGovernanceCapabilityAssign.String(), operatorID); err != nil {
 		t.Fatalf("authorized operator granting to another admin should succeed: %v", err)
@@ -250,7 +280,7 @@ func TestCapabilityService_AuthorizedOperatorCanGrantToAnotherAdmin(t *testing.T
 
 func TestCapabilityService_ListAllCapabilities_IncludesExternalProductReview(t *testing.T) {
 	repo := newCapabilityServiceRepoMock()
-	svc := NewCapabilityService(repo, capabilityServiceAuditLogger{})
+	svc := NewCapabilityService(capabilityServiceTransactor{}, repo, &capabilityServiceAuditLogger{})
 
 	definitions := svc.ListAllCapabilities(context.Background())
 	var found bool
@@ -272,5 +302,93 @@ func TestCapabilityService_ListAllCapabilities_IncludesExternalProductReview(t *
 
 	if !found {
 		t.Fatal("expected promotion.contract.review in capability catalog")
+	}
+}
+
+func TestCapabilityService_AssignAuditsOnceInsideTransaction(t *testing.T) {
+	repo := newCapabilityServiceRepoMock()
+	actorID := uuid.New()
+	targetID := uuid.New()
+	repo.actorCaps[actorID] = map[string]bool{
+		capability.CapGovernanceCapabilityAssign.String(): true,
+	}
+	auditLogger := &capabilityServiceAuditLogger{}
+	svc := NewCapabilityService(capabilityServiceTransactor{}, repo, auditLogger)
+
+	err := svc.AssignCapability(
+		context.Background(),
+		targetID,
+		capability.CapFinanceWithdrawRead.String(),
+		actorID,
+	)
+	if err != nil {
+		t.Fatalf("assign failed: %v", err)
+	}
+	if auditLogger.recordCalls != 0 {
+		t.Fatalf("post-commit Record calls=%d want 0", auditLogger.recordCalls)
+	}
+	if auditLogger.recordTxCalls != 1 || len(auditLogger.entries) != 1 {
+		t.Fatalf("RecordTx calls=%d entries=%d want 1", auditLogger.recordTxCalls, len(auditLogger.entries))
+	}
+	if auditLogger.entries[0].Action != "capability_assigned" ||
+		auditLogger.entries[0].TargetID != targetID {
+		t.Fatalf("unexpected audit entry: %+v", auditLogger.entries[0])
+	}
+}
+
+func TestCapabilityService_RevokeAuditsOnceInsideTransaction(t *testing.T) {
+	repo := newCapabilityServiceRepoMock()
+	actorID := uuid.New()
+	targetID := uuid.New()
+	repo.actorCaps[actorID] = map[string]bool{
+		capability.CapGovernanceCapabilityAssign.String(): true,
+	}
+	capStr := capability.CapFinanceWithdrawRead.String()
+	repo.activeCaps[repo.capKey(targetID, capStr)] = capabilityEntity.NewCapabilityGrant(targetID, capStr, &actorID)
+	auditLogger := &capabilityServiceAuditLogger{}
+	svc := NewCapabilityService(capabilityServiceTransactor{}, repo, auditLogger)
+
+	err := svc.RevokeCapability(context.Background(), targetID, capStr, actorID)
+	if err != nil {
+		t.Fatalf("revoke failed: %v", err)
+	}
+	if auditLogger.recordCalls != 0 {
+		t.Fatalf("post-commit Record calls=%d want 0", auditLogger.recordCalls)
+	}
+	if auditLogger.recordTxCalls != 1 || len(auditLogger.entries) != 1 {
+		t.Fatalf("RecordTx calls=%d entries=%d want 1", auditLogger.recordTxCalls, len(auditLogger.entries))
+	}
+	if auditLogger.entries[0].Action != "capability_revoked" ||
+		auditLogger.entries[0].TargetID != targetID {
+		t.Fatalf("unexpected audit entry: %+v", auditLogger.entries[0])
+	}
+}
+
+func TestCapabilityService_AuditFailureFailsAssignAndRevoke(t *testing.T) {
+	repo := newCapabilityServiceRepoMock()
+	actorID := uuid.New()
+	targetID := uuid.New()
+	repo.actorCaps[actorID] = map[string]bool{
+		capability.CapGovernanceCapabilityAssign.String(): true,
+	}
+	capStr := capability.CapFinanceWithdrawRead.String()
+	repo.activeCaps[repo.capKey(targetID, capStr)] = capabilityEntity.NewCapabilityGrant(targetID, capStr, &actorID)
+
+	auditLogger := &capabilityServiceAuditLogger{err: errors.New("audit unavailable")}
+	svc := NewCapabilityService(capabilityServiceTransactor{}, repo, auditLogger)
+
+	assignErr := svc.AssignCapability(context.Background(), uuid.New(), capStr, actorID)
+	if assignErr == nil {
+		t.Fatal("expected assign to fail when audit fails")
+	}
+	revokeErr := svc.RevokeCapability(context.Background(), targetID, capStr, actorID)
+	if revokeErr == nil {
+		t.Fatal("expected revoke to fail when audit fails")
+	}
+	if auditLogger.recordCalls != 0 {
+		t.Fatalf("post-commit Record calls=%d want 0", auditLogger.recordCalls)
+	}
+	if auditLogger.recordTxCalls != 2 {
+		t.Fatalf("RecordTx calls=%d want 2", auditLogger.recordTxCalls)
 	}
 }

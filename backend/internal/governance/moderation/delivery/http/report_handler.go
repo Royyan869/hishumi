@@ -42,13 +42,9 @@ type ReportHandler struct {
 	log           *zap.Logger
 }
 
-// AdminAuditLogger defines the interface for logging admin actions.
+// audit.Port defines the interface for logging admin actions.
 // Kept in this package for the out-of-scope Appeal/Warning handlers that still
 // reference it (defined here after the legacy moderation_handler.go removal).
-type AdminAuditLogger interface {
-	LogSafe(ctx context.Context, actorID uuid.UUID, actionType string, targetType string, targetID uuid.UUID, metadata map[string]interface{})
-	LogTx(ctx context.Context, tx db.Tx, actorID uuid.UUID, actionType string, targetType string, targetID uuid.UUID, metadata map[string]interface{}) error
-}
 
 // NewReportHandler creates a canonical Report handler.
 // Accepts variadic args to preserve backward-compatibility for existing test callsites

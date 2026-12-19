@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"sort"
 	"strings"
 	"time"
@@ -25,7 +26,7 @@ import (
 
 // PostOutboxInserter inserts outbox events for content lifecycle (mention etc.) within the same Tx.
 type PostOutboxInserter interface {
-	InsertTx(ctx context.Context, tx db.Tx, eventType string, payload any, idempotencyKey string) error
+	Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error
 }
 
 // MentionOccurrenceInput is the canonical Mention payload for Post creation.
@@ -247,7 +248,7 @@ func (s *PostService) persistMentions(
 			"created_at":        post.CreatedAt.UTC().Format(time.RFC3339Nano),
 		}
 		key := fmt.Sprintf("post.mentioned.%s.%s", post.ID.String(), targetUserID.String())
-		if err := s.outboxRepo.InsertTx(ctx, tx, events.EventPostMentioned, payload, key); err != nil {
+		if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey(events.EventPostMentioned, uuid.Nil, payload, key)); err != nil {
 			return fmt.Errorf("insert mention outbox event failed: %w", err)
 		}
 	}
@@ -329,7 +330,7 @@ func (s *PostService) persistTaggedUsers(
 			"created_at":     post.CreatedAt.UTC().Format(time.RFC3339Nano),
 		}
 		key := fmt.Sprintf("post.tagged.%s.%s", post.ID.String(), userID.String())
-		if err := s.outboxRepo.InsertTx(ctx, tx, events.EventPostTagged, payload, key); err != nil {
+		if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey(events.EventPostTagged, uuid.Nil, payload, key)); err != nil {
 			return fmt.Errorf("insert tagged outbox event failed: %w", err)
 		}
 	}

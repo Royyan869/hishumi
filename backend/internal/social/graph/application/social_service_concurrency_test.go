@@ -2,6 +2,7 @@ package application_test
 
 import (
 	"context"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"testing"
 
 	"github.com/google/uuid"
@@ -211,6 +212,6 @@ func TestSocialService_RaceConditionSimulation(t *testing.T) {
 // mockOutboxInserter is a mock implementation for testing.
 type mockOutboxInserter struct{}
 
-func (m *mockOutboxInserter) InsertTx(ctx context.Context, tx db.Tx, eventType string, payload any, idempotencyKey string) error {
+func (m *mockOutboxInserter) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
 	return nil
 }

@@ -4,6 +4,7 @@ package application
 import (
 	"context"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"time"
 
 	"github.com/google/uuid"
@@ -24,7 +25,7 @@ import (
 type AdminService struct {
 	db               Transactor
 	repo             repository.AdminRepository
-	adminAuditLogger audit.AdminAuditLogger
+	adminAuditLogger audit.Port
 	outboxRepo       *outboxRepo.OutboxRepository
 }
 
@@ -37,7 +38,7 @@ type Transactor interface {
 func NewAdminService(
 	db Transactor,
 	repo repository.AdminRepository,
-	adminAuditLogger audit.AdminAuditLogger,
+	adminAuditLogger audit.Port,
 	outboxRepo *outboxRepo.OutboxRepository,
 ) *AdminService {
 	return &AdminService{
@@ -145,12 +146,7 @@ func (s *AdminService) SuspendUser(
 		}
 
 		// Log admin action (ATOMIC - within transaction)
-		if err := s.adminAuditLogger.LogTx(ctx, tx, actorID,
-			"user_suspended",
-			"user",
-			targetUserID,
-			metadata,
-		); err != nil {
+		if err := s.adminAuditLogger.RecordTx(ctx, tx, audit.AdminEntry(actorID, "user_suspended", "user", targetUserID, metadata)); err != nil {
 			return err
 		}
 
@@ -190,15 +186,10 @@ func (s *AdminService) ActivateUser(
 		}
 
 		// Log admin action (ATOMIC - within transaction)
-		if err := s.adminAuditLogger.LogTx(ctx, tx, actorID,
-			"user_activated",
-			"user",
-			targetUserID,
-			map[string]interface{}{
-				"previous_status": currentStatus,
-				"capability_used": capability.CapGovernanceUserActivate.String(),
-			},
-		); err != nil {
+		if err := s.adminAuditLogger.RecordTx(ctx, tx, audit.AdminEntry(actorID, "user_activated", "user", targetUserID, map[string]interface{}{
+			"previous_status": currentStatus,
+			"capability_used": capability.CapGovernanceUserActivate.String(),
+		})); err != nil {
 			return err
 		}
 
@@ -258,16 +249,11 @@ func (s *AdminService) BanUser(
 		}
 
 		// Log admin action (ATOMIC - within transaction)
-		if err := s.adminAuditLogger.LogTx(ctx, tx, actorID,
-			"user_banned",
-			"user",
-			targetUserID,
-			map[string]interface{}{
-				"reason":          req.Reason,
-				"previous_status": currentStatus,
-				"capability_used": capability.CapGovernanceUserBan.String(),
-			},
-		); err != nil {
+		if err := s.adminAuditLogger.RecordTx(ctx, tx, audit.AdminEntry(actorID, "user_banned", "user", targetUserID, map[string]interface{}{
+			"reason":          req.Reason,
+			"previous_status": currentStatus,
+			"capability_used": capability.CapGovernanceUserBan.String(),
+		})); err != nil {
 			return err
 		}
 
@@ -284,12 +270,7 @@ func (s *AdminService) BanUser(
 				"ban_event_id":    banTransitionID.String(),
 			}
 			idempotencyKey := userBannedTransitionIdempotencyKey(targetUserID, banTransitionID)
-			if err := s.outboxRepo.InsertTx(
-				ctx, tx,
-				"user.banned",
-				payload,
-				idempotencyKey,
-			); err != nil {
+			if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey("user.banned", uuid.Nil, payload, idempotencyKey)); err != nil {
 				return fmt.Errorf("failed to insert user.banned event: %w", err)
 			}
 		}
@@ -372,16 +353,11 @@ func (s *AdminService) UnbanUser(
 		}
 
 		// Log admin action (ATOMIC - within transaction)
-		if err := s.adminAuditLogger.LogTx(ctx, tx, actorID,
-			"user_unbanned",
-			"user",
-			targetUserID,
-			map[string]interface{}{
-				"reason":          req.Reason,
-				"previous_status": currentStatus,
-				"capability_used": capability.CapGovernanceUserUnban.String(),
-			},
-		); err != nil {
+		if err := s.adminAuditLogger.RecordTx(ctx, tx, audit.AdminEntry(actorID, "user_unbanned", "user", targetUserID, map[string]interface{}{
+			"reason":          req.Reason,
+			"previous_status": currentStatus,
+			"capability_used": capability.CapGovernanceUserUnban.String(),
+		})); err != nil {
 			return err
 		}
 

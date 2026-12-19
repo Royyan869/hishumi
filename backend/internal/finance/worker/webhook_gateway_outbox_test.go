@@ -18,6 +18,7 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"strings"
 	"testing"
 	"time"
@@ -46,13 +47,10 @@ type spyOutboxEmitter struct {
 	Events []capturedOutboxEvent
 }
 
-func (s *spyOutboxEmitter) InsertEvent(
-	_ context.Context,
-	_ db.Tx,
-	eventType string,
-	entityID uuid.UUID,
-	payload []byte,
-) error {
+func (s *spyOutboxEmitter) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
+	eventType := env.EventType
+	entityID := env.AggregateID
+	payload := outboxpkg.PayloadBytes(env)
 	var decoded map[string]interface{}
 	_ = json.Unmarshal(payload, &decoded)
 	s.Events = append(s.Events, capturedOutboxEvent{

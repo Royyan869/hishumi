@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"testing"
 
 	"github.com/google/uuid"
@@ -34,11 +35,11 @@ type recordingResolutionOutbox struct {
 	failTypes map[string]bool
 }
 
-func (o *recordingResolutionOutbox) InsertEvent(_ context.Context, _ db.Tx, eventType string, entityID uuid.UUID, payload []byte) error {
-	return o.record(eventType, entityID, "", payload)
-}
-
-func (o *recordingResolutionOutbox) InsertEventWithSuffix(_ context.Context, _ db.Tx, eventType string, entityID uuid.UUID, payload []byte, suffix string) error {
+func (o *recordingResolutionOutbox) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
+	eventType := env.EventType
+	entityID := env.AggregateID
+	payload := outboxpkg.PayloadBytes(env)
+	suffix := outboxpkg.SuffixFromEnvelope(env)
 	return o.record(eventType, entityID, suffix, payload)
 }
 

@@ -82,7 +82,7 @@ func (f *resolutionNotifFixture) outboxState(t *testing.T, eventID uuid.UUID) (s
 // 3. replay inserts no duplicate notification and creates the missing alert
 // 4. a further replay keeps exactly one notification and one active alert.
 func TestResolutionAlertIntegration_NotificationFirstThenAlertRetry(t *testing.T) {
-	f := newResolutionNotifFixture(t)
+	f := newResolutionNotifFixture(t, uuid.New())
 
 	realAlerts := alertapp.NewAlertService(
 		f.appDB,
@@ -125,7 +125,7 @@ func TestResolutionAlertIntegration_NotificationFirstThenAlertRetry(t *testing.T
 }
 
 func TestResolutionAlertIntegration_ReplayAfterSuccessDoesNotDuplicate(t *testing.T) {
-	f := newResolutionNotifFixture(t)
+	f := newResolutionNotifFixture(t, uuid.New())
 
 	realAlerts := alertapp.NewAlertService(
 		f.appDB,

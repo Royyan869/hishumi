@@ -928,7 +928,7 @@ func TestN8D_Deterministic_NegotiationWins(t *testing.T) {
 			payload := []byte(`{}`)
 			id := sess.ID
 			// mirror OutboxRepository.InsertEvent columns
-			_, err2 := tx.Exec(ctx, `INSERT INTO outbox (id, aggregate_type, aggregate_id, event_type, payload, status, retry_count, next_attempt_at, created_at, updated_at, idempotency_key) VALUES (gen_random_uuid(),'negotiation',$1,'negotiation.started',$2,'pending',0,NOW(),NOW(),NOW(),$3)`, sess.ID, payload, "negotiation.started."+id.String())
+			_, err2 := tx.Exec(ctx, `INSERT INTO outbox (id, aggregate_type, aggregate_id, event_type, event_version, producer, payload, status, retry_count, next_attempt_at, created_at, updated_at, idempotency_key) VALUES (gen_random_uuid(),'negotiation',$1,'negotiation.started',1,'negotiation',$2,'pending',0,NOW(),NOW(),NOW(),$3)`, sess.ID, payload, "negotiation.started."+id.String())
 			if err2 != nil {
 				_ = tx.Rollback(ctx)
 				negErrCh <- err2

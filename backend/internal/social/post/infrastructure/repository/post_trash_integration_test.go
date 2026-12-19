@@ -213,7 +213,7 @@ func TestIntegration_HardDelete_CleansRelatedDataAndPreservesEvidence(t *testing
 		`, uuid.New(), actorID, targetID)
 		require.NoError(t, err)
 		_, err = tx.Exec(ctx, `
-			INSERT INTO audit_events (id, event_type, entity_type, entity_id, actor_type, actor_id, created_at)
+			INSERT INTO audit_records (id, action, target_type, target_id, actor_type, actor_id, occurred_at)
 			VALUES ($1, 'test.post.deleted', 'post', $2, 'user', $3, NOW())
 		`, uuid.New(), targetID, actorID)
 		require.NoError(t, err)
@@ -265,7 +265,7 @@ func TestIntegration_HardDelete_CleansRelatedDataAndPreservesEvidence(t *testing
 		var reportCount, auditCount int
 		require.NoError(t, tx.QueryRow(ctx, `SELECT count(*) FROM reports WHERE subject_id = $1`, targetID).Scan(&reportCount))
 		require.Equal(t, 1, reportCount)
-		require.NoError(t, tx.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE entity_id = $1`, targetID).Scan(&auditCount))
+		require.NoError(t, tx.QueryRow(ctx, `SELECT count(*) FROM audit_records WHERE target_id = $1`, targetID).Scan(&auditCount))
 		require.Equal(t, 1, auditCount)
 		return nil
 	}))

@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
+	"github.com/hishumi/backend/internal/platform/outbox"
 	outboxRepoPkg "github.com/hishumi/backend/internal/platform/outbox/infrastructure/repository"
 	dbpkg "github.com/hishumi/backend/pkg/db"
 	"github.com/hishumi/backend/pkg/testdb"
@@ -65,7 +66,7 @@ func (f *promotionNotifFixture) emit(t *testing.T, eventType string, contractID 
 	require.NoError(t, err)
 	var eventID uuid.UUID
 	require.NoError(t, f.appDB.WithTx(context.Background(), func(tx dbpkg.Tx) error {
-		if err := f.outbox.InsertEvent(context.Background(), tx, eventType, contractID, payload); err != nil {
+		if err := f.outbox.Append(context.Background(), tx, outbox.NewEnvelope(eventType, contractID, payload)); err != nil {
 			return err
 		}
 		return tx.QueryRow(context.Background(),

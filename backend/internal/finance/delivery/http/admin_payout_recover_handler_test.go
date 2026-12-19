@@ -21,18 +21,13 @@ import (
 // recoverTestAuditLogger is a no-op audit logger for handler validation tests.
 type recoverTestAuditLogger struct{}
 
-func (recoverTestAuditLogger) Log(context.Context, uuid.UUID, string, string, uuid.UUID, map[string]interface{}) error {
+func (recoverTestAuditLogger) Record(ctx context.Context, entry audit.Entry) error { return nil }
+
+func (recoverTestAuditLogger) RecordTx(ctx context.Context, tx db.Tx, entry audit.Entry) error {
 	return nil
 }
 
-func (recoverTestAuditLogger) LogSafe(context.Context, uuid.UUID, string, string, uuid.UUID, map[string]interface{}) {
-}
-
-func (recoverTestAuditLogger) LogTx(context.Context, db.Tx, uuid.UUID, string, string, uuid.UUID, map[string]interface{}) error {
-	return nil
-}
-
-var _ audit.AdminAuditLogger = recoverTestAuditLogger{}
+var _ audit.Port = recoverTestAuditLogger{}
 
 // newRecoverTestHandler builds a handler with no service wired. Only the paths
 // that return before delegating to the service are exercised here.

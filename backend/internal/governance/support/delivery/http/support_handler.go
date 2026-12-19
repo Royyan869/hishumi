@@ -3,6 +3,7 @@ package http
 import (
 	"context"
 	"errors"
+	"github.com/hishumi/backend/internal/audit"
 	"strconv"
 	"strings"
 	"time"
@@ -60,7 +61,7 @@ type Handler struct {
 	db                 interface{}
 	log                *zap.Logger
 	// W14-B3: Audit logger for tracking admin support actions
-	adminAuditLogger AdminAuditLogger
+	adminAuditLogger audit.Port
 }
 
 // SetTemplateService wires the backend-owned response-template authority.
@@ -70,11 +71,7 @@ func (h *Handler) SetTemplateService(service *supportApp.TemplateService) {
 	h.templateService = service
 }
 
-// AdminAuditLogger defines interface for logging admin actions.
-// W14-B3: Extracted from audit package to avoid circular dependency.
-type AdminAuditLogger interface {
-	LogSafe(ctx context.Context, actorID uuid.UUID, actionType string, targetType string, targetID uuid.UUID, metadata map[string]interface{})
-}
+// AuditPort is the canonical AuditPort used for mandatory admin audit.
 
 // NewHandler creates a new support handler.
 // W14-B3: Added adminAuditLogger parameter for audit logging.
@@ -83,7 +80,7 @@ func NewHandler(
 	chatMessageService ChatMessageService,
 	db interface{},
 	log *zap.Logger,
-	adminAuditLogger AdminAuditLogger,
+	adminAuditLogger audit.Port,
 ) *Handler {
 	if log == nil {
 		log = zap.NewNop()
@@ -523,12 +520,12 @@ func (h *Handler) AdminReopenTicket(c *gin.Context) {
 	}
 
 	// W14-B3: Log the agent-initiated reopen to the audit trail.
-	h.adminAuditLogger.LogSafe(ctx, adminID,
-		"support_ticket_reopened", "support_ticket", ticketID,
-		map[string]interface{}{
-			"new_status": string(ticket.Status),
-		},
-	)
+	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(adminID, "support_ticket_reopened", "support_ticket", ticketID, map[string]interface{}{
+		"new_status": string(ticket.Status),
+	})); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return
+	}
 
 	response.Success(c, ticketToResponse(ticket, nil, nil, singleTicketAvatar(ticket)))
 }
@@ -732,13 +729,13 @@ func (h *Handler) ClaimTicket(c *gin.Context) {
 	}
 
 	// W14-B3: Log ticket claim to audit trail
-	h.adminAuditLogger.LogSafe(ctx, adminID,
-		"support_ticket_claimed", "support_ticket", ticketID,
-		map[string]interface{}{
-			"previous_assigned_admin": nil, // Was unassigned
-			"new_assigned_admin":      adminID.String(),
-		},
-	)
+	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(adminID, "support_ticket_claimed", "support_ticket", ticketID, map[string]interface{}{
+		"previous_assigned_admin": nil, // Was unassigned
+		"new_assigned_admin":      adminID.String(),
+	})); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return
+	}
 
 	response.Success(c, ticketToResponse(ticket, nil, nil, singleTicketAvatar(ticket)))
 }
@@ -809,12 +806,12 @@ func (h *Handler) ResolveTicket(c *gin.Context) {
 	}
 
 	// W14-B3: Log ticket resolution to audit trail
-	h.adminAuditLogger.LogSafe(ctx, adminID,
-		"support_ticket_resolved", "support_ticket", ticketID,
-		map[string]interface{}{
-			"resolution_notes": req.Notes,
-		},
-	)
+	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(adminID, "support_ticket_resolved", "support_ticket", ticketID, map[string]interface{}{
+		"resolution_notes": req.Notes,
+	})); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return
+	}
 
 	response.SuccessWithMessage(c, "Ticket resolved successfully", gin.H{
 		"ticket_id": ticketID,
@@ -888,12 +885,12 @@ func (h *Handler) CloseTicket(c *gin.Context) {
 	}
 
 	// W14-B3: Log ticket closure to audit trail
-	h.adminAuditLogger.LogSafe(ctx, adminID,
-		"support_ticket_closed", "support_ticket", ticketID,
-		map[string]interface{}{
-			"close_reason": req.Reason,
-		},
-	)
+	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(adminID, "support_ticket_closed", "support_ticket", ticketID, map[string]interface{}{
+		"close_reason": req.Reason,
+	})); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return
+	}
 
 	response.SuccessWithMessage(c, "Ticket closed successfully", gin.H{
 		"ticket_id": ticketID,
@@ -944,12 +941,12 @@ func (h *Handler) UpdateTicketPriority(c *gin.Context) {
 	}
 
 	// W14-B3: Log priority update to audit trail
-	h.adminAuditLogger.LogSafe(ctx, actorID,
-		"support_ticket_priority_updated", "support_ticket", ticketID,
-		map[string]interface{}{
-			"new_priority": req.Priority,
-		},
-	)
+	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(actorID, "support_ticket_priority_updated", "support_ticket", ticketID, map[string]interface{}{
+		"new_priority": req.Priority,
+	})); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return
+	}
 
 	response.SuccessWithMessage(c, "Priority updated successfully", gin.H{
 		"ticket_id": ticketID,
@@ -1001,12 +998,12 @@ func (h *Handler) UpdateTicketCategory(c *gin.Context) {
 	}
 
 	// W14-B3: Log category update to audit trail
-	h.adminAuditLogger.LogSafe(ctx, actorID,
-		"support_ticket_category_updated", "support_ticket", ticketID,
-		map[string]interface{}{
-			"new_category": req.Category,
-		},
-	)
+	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(actorID, "support_ticket_category_updated", "support_ticket", ticketID, map[string]interface{}{
+		"new_category": req.Category,
+	})); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return
+	}
 
 	response.SuccessWithMessage(c, "Category updated successfully", gin.H{
 		"ticket_id": ticketID,
@@ -1315,12 +1312,12 @@ func (h *Handler) SendMessage(c *gin.Context) {
 	}
 
 	// W14-B3: Log support message sent to audit trail
-	h.adminAuditLogger.LogSafe(ctx, adminID,
-		"support_message_sent", "support_ticket", ticketID,
-		map[string]interface{}{
-			"chat_room_id": ticket.ChatRoomID.String(),
-		},
-	)
+	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(adminID, "support_message_sent", "support_ticket", ticketID, map[string]interface{}{
+		"chat_room_id": ticket.ChatRoomID.String(),
+	})); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return
+	}
 
 	response.SuccessWithMessage(c, "Message sent", gin.H{
 		"ticket_id":    ticketID,
@@ -1810,26 +1807,26 @@ func (h *Handler) requireTemplateService(c *gin.Context) bool {
 	return true
 }
 
-func (h *Handler) auditTemplate(c *gin.Context, action string, templateID uuid.UUID, metadata map[string]interface{}) {
+func (h *Handler) auditTemplate(c *gin.Context, action string, templateID uuid.UUID, metadata map[string]interface{}) bool {
 	if h.adminAuditLogger == nil {
-		return
+		response.InternalServerError(c, "Audit port not configured")
+		return false
 	}
 	actorVal, ok := c.Get("user_id")
 	if !ok {
-		return
+		response.Unauthorized(c, "Authentication required")
+		return false
 	}
 	actorID, ok := actorVal.(uuid.UUID)
 	if !ok {
-		return
+		response.Unauthorized(c, "Authentication required")
+		return false
 	}
-	h.adminAuditLogger.LogSafe(
-		c.Request.Context(),
-		actorID,
-		action,
-		"support_template",
-		templateID,
-		metadata,
-	)
+	if err := h.adminAuditLogger.Record(c.Request.Context(), audit.AdminEntry(actorID, action, "support_template", templateID, metadata)); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return false
+	}
+	return true
 }
 
 // ListTemplates handles GET /api/v1/admin/support/templates.
@@ -1920,10 +1917,12 @@ func (h *Handler) CreateGreetingTemplate(c *gin.Context) {
 		return
 	}
 
-	h.auditTemplate(c, "support_greeting_template_created", template.ID, map[string]interface{}{
+	if !h.auditTemplate(c, "support_greeting_template_created", template.ID, map[string]interface{}{
 		"tone":   template.Tone,
 		"locale": template.Locale,
-	})
+	}) {
+		return
+	}
 	response.Created(c, gin.H{"greeting": greetingTemplateToResponse(template)})
 }
 
@@ -1974,10 +1973,12 @@ func (h *Handler) UpdateGreetingTemplate(c *gin.Context) {
 		return
 	}
 
-	h.auditTemplate(c, "support_greeting_template_updated", template.ID, map[string]interface{}{
+	if !h.auditTemplate(c, "support_greeting_template_updated", template.ID, map[string]interface{}{
 		"tone":   template.Tone,
 		"locale": template.Locale,
-	})
+	}) {
+		return
+	}
 	response.Success(c, gin.H{"greeting": greetingTemplateToResponse(template)})
 }
 
@@ -2009,7 +2010,9 @@ func (h *Handler) DeleteGreetingTemplate(c *gin.Context) {
 		return
 	}
 
-	h.auditTemplate(c, "support_greeting_template_deleted", templateID, nil)
+	if !h.auditTemplate(c, "support_greeting_template_deleted", templateID, nil) {
+		return
+	}
 	response.SuccessWithMessage(c, "Greeting template deleted", gin.H{
 		"id": templateID,
 	})
@@ -2055,10 +2058,12 @@ func (h *Handler) CreateQuickReply(c *gin.Context) {
 		return
 	}
 
-	h.auditTemplate(c, "support_quick_reply_created", reply.ID, map[string]interface{}{
+	if !h.auditTemplate(c, "support_quick_reply_created", reply.ID, map[string]interface{}{
 		"category": reply.Category,
 		"locale":   reply.Locale,
-	})
+	}) {
+		return
+	}
 	response.Created(c, gin.H{"quick_reply": quickReplyToResponse(reply)})
 }
 
@@ -2109,10 +2114,12 @@ func (h *Handler) UpdateQuickReply(c *gin.Context) {
 		return
 	}
 
-	h.auditTemplate(c, "support_quick_reply_updated", reply.ID, map[string]interface{}{
+	if !h.auditTemplate(c, "support_quick_reply_updated", reply.ID, map[string]interface{}{
 		"category": reply.Category,
 		"locale":   reply.Locale,
-	})
+	}) {
+		return
+	}
 	response.Success(c, gin.H{"quick_reply": quickReplyToResponse(reply)})
 }
 
@@ -2144,7 +2151,9 @@ func (h *Handler) DeleteQuickReply(c *gin.Context) {
 		return
 	}
 
-	h.auditTemplate(c, "support_quick_reply_deleted", replyID, nil)
+	if !h.auditTemplate(c, "support_quick_reply_deleted", replyID, nil) {
+		return
+	}
 	response.SuccessWithMessage(c, "Quick reply deleted", gin.H{
 		"id": replyID,
 	})

@@ -48,6 +48,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"strings"
 	"time"
 
@@ -412,5 +413,5 @@ func (s *RefundService) emitRec6DispatchOutbox(
 	if err != nil {
 		return fmt.Errorf("rec6 dispatch outbox marshal: %w", err)
 	}
-	return s.outboxRepo.InsertEvent(ctx, tx, eventType, claim.RefundID, bytes)
+	return s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope(eventType, claim.RefundID, bytes))
 }

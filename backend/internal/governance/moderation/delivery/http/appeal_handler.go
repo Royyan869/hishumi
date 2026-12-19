@@ -3,6 +3,8 @@ package http
 import (
 	"context"
 	"encoding/json"
+	"github.com/hishumi/backend/internal/audit"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
@@ -19,13 +21,7 @@ import (
 // OutboxInserter is the minimal interface for emitting outbox events.
 // Satisfied by *outboxRepo.OutboxRepository (same contract as DecisionService).
 type OutboxInserter interface {
-	InsertEvent(
-		ctx context.Context,
-		tx db.Tx,
-		eventType string,
-		aggregateID uuid.UUID,
-		payload []byte,
-	) error
+	Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error
 }
 
 // Canonical outbox event emitted when an Appeal is durably stored.
@@ -48,7 +44,7 @@ type AppealHandler struct {
 	appealService    *appealApp.AppealService
 	db               db.Transactor
 	log              *zap.Logger
-	adminAuditLogger AdminAuditLogger
+	adminAuditLogger audit.Port
 	outbox           OutboxInserter
 }
 
@@ -57,7 +53,7 @@ func NewAppealHandler(
 	appealService *appealApp.AppealService,
 	db db.Transactor,
 	log *zap.Logger,
-	adminAuditLogger AdminAuditLogger,
+	adminAuditLogger audit.Port,
 	outbox OutboxInserter,
 ) *AppealHandler {
 	if log == nil {
@@ -146,7 +142,7 @@ func (h *AppealHandler) CreateAppeal(c *gin.Context) {
 			if err != nil {
 				return err
 			}
-			if err := h.outbox.InsertEvent(ctx, tx, EventAppealSubmitted, appeal.ID, outPayload); err != nil {
+			if err := h.outbox.Append(ctx, tx, outboxpkg.NewEnvelope(EventAppealSubmitted, appeal.ID, outPayload)); err != nil {
 				return err
 			}
 		}
@@ -486,17 +482,17 @@ func (h *AppealHandler) AdminReviewAppeal(c *gin.Context) {
 	}
 
 	// Log appeal review to audit trail
-	h.adminAuditLogger.LogSafe(ctx, adminID,
-		"appeal_reviewed", "appeal", appealID,
-		map[string]interface{}{
-			"decision":        req.Decision,
-			"approved":        approved,
-			"previous_status": string(previousStatus),
-			"new_status":      string(appeal.Status),
-			"decision_id":     appeal.DecisionID.String(),
-			"admin_response":  req.AdminResponse,
-		},
-	)
+	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(adminID, "appeal_reviewed", "appeal", appealID, map[string]interface{}{
+		"decision":        req.Decision,
+		"approved":        approved,
+		"previous_status": string(previousStatus),
+		"new_status":      string(appeal.Status),
+		"decision_id":     appeal.DecisionID.String(),
+		"admin_response":  req.AdminResponse,
+	})); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return
+	}
 
 	response.Success(c, gin.H{
 		"id":          appeal.ID,

@@ -303,8 +303,10 @@ func (w *ProjectionWorker) fetchUnprocessedEvents(
 	err := w.db.WithTx(ctx, func(tx db.Tx) error {
 		// Fetch succeeded events that are not in projection_tracker
 		query := `
-			SELECT o.id, o.aggregate_type, o.aggregate_id, o.event_type, o.payload,
-			       o.status, o.retry_count, o.next_attempt_at, o.created_at, o.updated_at
+			SELECT o.id, o.event_type, o.event_version, o.producer, o.aggregate_type, o.aggregate_id,
+			       o.occurred_at, o.payload, o.idempotency_key, COALESCE(o.correlation_id, ''),
+			       COALESCE(o.causation_id, ''), o.status, o.retry_count,
+			       COALESCE(o.next_attempt_at, o.created_at), o.created_at, o.updated_at
 			FROM outbox o
 			WHERE o.status = $1
 			  AND NOT EXISTS (
@@ -325,8 +327,10 @@ func (w *ProjectionWorker) fetchUnprocessedEvents(
 		events, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (outboxRepo.Event, error) {
 			var e outboxRepo.Event
 			err := row.Scan(
-				&e.ID, &e.AggregateType, &e.AggregateID, &e.EventType, &e.Payload,
-				&e.Status, &e.RetryCount, &e.NextAttemptAt, &e.CreatedAt, &e.UpdatedAt,
+				&e.ID, &e.EventType, &e.EventVersion, &e.Producer, &e.AggregateType, &e.AggregateID,
+				&e.OccurredAt, &e.Payload, &e.IdempotencyKey, &e.CorrelationID,
+				&e.CausationID, &e.Status, &e.RetryCount,
+				&e.NextAttemptAt, &e.CreatedAt, &e.UpdatedAt,
 			)
 			return e, err
 		})
@@ -503,14 +507,18 @@ func (w *ProjectionWorker) ReprocessEvent(
 		// Fetch the event
 		var event outboxRepo.Event
 		query := `
-			SELECT id, aggregate_type, aggregate_id, event_type, payload,
-			       status, retry_count, next_attempt_at, created_at, updated_at
+			SELECT id, event_type, event_version, producer, aggregate_type, aggregate_id,
+			       occurred_at, payload, idempotency_key, COALESCE(correlation_id, ''),
+			       COALESCE(causation_id, ''), status, retry_count,
+			       COALESCE(next_attempt_at, created_at), created_at, updated_at
 			FROM outbox WHERE id = $1
 		`
 
 		err := tx.QueryRow(ctx, query, eventID).Scan(
-			&event.ID, &event.AggregateType, &event.AggregateID, &event.EventType, &event.Payload,
-			&event.Status, &event.RetryCount, &event.NextAttemptAt, &event.CreatedAt, &event.UpdatedAt,
+			&event.ID, &event.EventType, &event.EventVersion, &event.Producer, &event.AggregateType, &event.AggregateID,
+			&event.OccurredAt, &event.Payload, &event.IdempotencyKey, &event.CorrelationID,
+			&event.CausationID, &event.Status, &event.RetryCount,
+			&event.NextAttemptAt, &event.CreatedAt, &event.UpdatedAt,
 		)
 		if err != nil {
 			if err == pgx.ErrNoRows {

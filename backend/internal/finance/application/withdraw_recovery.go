@@ -229,21 +229,16 @@ func (s *WithdrawService) RecoverWithdrawal(
 			result.ToStatus = repository.WithdrawalStatusSubmissionUncertain
 		}
 
-		if err := s.adminAuditLogger.LogTx(ctx, tx, callerID,
-			audit.ActionWithdrawRecovered,
-			audit.TargetTypeWithdrawal,
-			input.WithdrawalID,
-			map[string]interface{}{
-				"action":                string(input.Action),
-				"reason":                reason,
-				"from_status":           string(result.FromStatus),
-				"to_status":             string(result.ToStatus),
-				"ledger_posted":         result.LedgerPosted,
-				"provider_reference_no": refNo,
-				"seller_id":             w.SellerID.String(),
-				"amount":                w.Amount,
-			},
-		); err != nil {
+		if err := s.adminAuditLogger.RecordTx(ctx, tx, audit.AdminEntry(callerID, audit.ActionWithdrawRecovered, audit.TargetTypeWithdrawal, input.WithdrawalID, map[string]interface{}{
+			"action":                string(input.Action),
+			"reason":                reason,
+			"from_status":           string(result.FromStatus),
+			"to_status":             string(result.ToStatus),
+			"ledger_posted":         result.LedgerPosted,
+			"provider_reference_no": refNo,
+			"seller_id":             w.SellerID.String(),
+			"amount":                w.Amount,
+		})); err != nil {
 			return fmt.Errorf("audit log failed: %w", err)
 		}
 

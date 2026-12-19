@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -48,13 +49,10 @@ type recordingUnreadOutbox struct {
 	inserts []unreadOutboxInsert
 }
 
-func (r *recordingUnreadOutbox) InsertTx(
-	_ context.Context,
-	_ db.Tx,
-	eventType string,
-	payload any,
-	idempotencyKey string,
-) error {
+func (r *recordingUnreadOutbox) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
+	eventType := env.EventType
+	payload := env.Payload
+	idempotencyKey := env.IdempotencyKey
 	data, ok := payload.(map[string]any)
 	if !ok {
 		return fmt.Errorf("payload type %T, want map[string]any", payload)

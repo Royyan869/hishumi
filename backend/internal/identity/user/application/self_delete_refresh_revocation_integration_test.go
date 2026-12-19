@@ -363,7 +363,7 @@ func TestConcurrency_DeleteBeforeRefresh_Serializes(t *testing.T) {
 		close(deleteLocked)
 		<-deleteCanCommit
 		tx.Exec(ctx, `UPDATE auth_refresh_sessions SET status='revoked', revoked_at=NOW(), updated_at=NOW() WHERE user_id=$1 AND status='active'`, userID)
-		tx.Exec(ctx, `INSERT INTO outbox (id, aggregate_type, aggregate_id, event_type, payload, status, retry_count, next_attempt_at, created_at, updated_at, idempotency_key) VALUES ($1,'user',$2,'user.deleted','{}','pending',0,NOW(),NOW(),NOW(),'user.deleted.`+userID.String()+`') ON CONFLICT (idempotency_key) DO NOTHING`, uuid.New(), userID)
+		tx.Exec(ctx, `INSERT INTO outbox (id, aggregate_type, aggregate_id, event_type, event_version, producer, payload, status, retry_count, next_attempt_at, created_at, updated_at, idempotency_key) VALUES ($1,'user',$2,'user.deleted',1,'user','{}','pending',0,NOW(),NOW(),NOW(),'user.deleted.`+userID.String()+`') ON CONFLICT (idempotency_key) DO NOTHING`, uuid.New(), userID)
 		tx.Commit(ctx)
 	}()
 	<-deleteLocked

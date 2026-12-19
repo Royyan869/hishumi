@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -288,8 +289,13 @@ func (s *VerificationDocumentService) driveUserLifecycleSubmitTx(
 			"seller_id": userID.String(),
 			"status":    string(v.Status),
 		}
-		payloadBytes, _ := json.Marshal(payload)
-		_ = s.outboxRepo.InsertEvent(ctx, tx, EventUserVerificationSubmitted, userID, payloadBytes)
+		payloadBytes, err := json.Marshal(payload)
+		if err != nil {
+			return fmt.Errorf("verification: marshal submitted event payload: %w", err)
+		}
+		if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope(EventUserVerificationSubmitted, userID, payloadBytes)); err != nil {
+			return fmt.Errorf("verification: append submitted event: %w", err)
+		}
 	}
 
 	return nil

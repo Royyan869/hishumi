@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"errors"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"testing"
 	"time"
 
@@ -56,13 +57,10 @@ type roomUpdatedMockOutbox struct {
 	inserts []roomUpdatedOutboxInsert
 }
 
-func (m *roomUpdatedMockOutbox) InsertTx(
-	_ context.Context,
-	_ db.Tx,
-	eventType string,
-	payload any,
-	idempotencyKey string,
-) error {
+func (m *roomUpdatedMockOutbox) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
+	eventType := env.EventType
+	payload := env.Payload
+	idempotencyKey := env.IdempotencyKey
 	data, ok := payload.(map[string]any)
 	if !ok {
 		return errors.New("payload must be map[string]any")
@@ -1546,4 +1544,15 @@ func requireMapString(t *testing.T, payload map[string]any, key, want string) {
 	if gotStr != want {
 		t.Fatalf("%s=%q want %q", key, gotStr, want)
 	}
+}
+
+func (m *roomUpdatedMockSocialRepo) DeleteBlockEpisode(context.Context, interface{}, uuid.UUID, uuid.UUID) error {
+	return nil
+}
+
+func (m *roomUpdatedMockSocialRepo) EnsureBlockEpisode(context.Context, interface{}, uuid.UUID, uuid.UUID) error {
+	return nil
+}
+func (m *roomUpdatedMockSocialRepo) GetBlockEpisode(context.Context, interface{}, uuid.UUID, uuid.UUID) (*time.Time, bool, error) {
+	return nil, false, nil
 }

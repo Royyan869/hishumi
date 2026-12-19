@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"sync"
 	"testing"
 	"time"
@@ -38,7 +39,10 @@ type recordingLastSeenOutbox struct {
 	err    error
 }
 
-func (r *recordingLastSeenOutbox) InsertTx(_ context.Context, _ db.Tx, eventType string, payload any, idempotencyKey string) error {
+func (r *recordingLastSeenOutbox) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
+	eventType := env.EventType
+	payload := env.Payload
+	idempotencyKey := env.IdempotencyKey
 	typed, ok := payload.(LastSeenRecordPayload)
 	if !ok {
 		return fmt.Errorf("unexpected payload type %T", payload)

@@ -6,12 +6,35 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-
+	"github.com/hishumi/backend/internal/audit"
 	"github.com/hishumi/backend/internal/platform/capability"
 	"github.com/hishumi/backend/internal/platform/capability/entity"
+	"github.com/hishumi/backend/pkg/db"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+type bootstrapNoopAuditLogger struct{}
+
+func (bootstrapNoopAuditLogger) Record(context.Context, audit.Entry) error { return nil }
+
+func (bootstrapNoopAuditLogger) RecordTx(context.Context, db.Tx, audit.Entry) error { return nil }
+
+type bootstrapTestTx struct{}
+
+func (bootstrapTestTx) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.NewCommandTag("SELECT 1"), nil
+}
+func (bootstrapTestTx) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return nil, nil
+}
+func (bootstrapTestTx) QueryRow(context.Context, string, ...any) pgx.Row {
+	return nil
+}
+func (bootstrapTestTx) Commit(context.Context) error   { return nil }
+func (bootstrapTestTx) Rollback(context.Context) error { return nil }
 
 // mockCapabilityRepository is a mock for testing.
 type mockCapabilityRepository struct {
@@ -95,17 +118,7 @@ func (m *mockCapabilityRepository) CountActiveCapabilities(ctx context.Context, 
 	return 0, errors.New("not implemented")
 }
 
-// CreateGrant / RevokeGuarded / GetUserRole complete the canonical repository
-// contract. The full-access invariant is a database concern proven against a
-// real database; this mock only mirrors the call shapes.
-func (m *mockCapabilityRepository) CreateGrant(ctx context.Context, cap *entity.UserCapability) error {
-	return m.Create(ctx, nil, cap)
-}
-
-func (m *mockCapabilityRepository) RevokeGuarded(ctx context.Context, id uuid.UUID) error {
-	return m.Revoke(ctx, nil, id, nil)
-}
-
+// GetUserRole completes the canonical repository contract.
 func (m *mockCapabilityRepository) GetUserRole(_ context.Context, _ uuid.UUID) (string, error) {
 	return "", nil
 }
@@ -135,7 +148,7 @@ func (m *mockCapabilityRepository) setActiveCapability(userID uuid.UUID, cap str
 func TestBootstrapService_AssignInitialCapabilities_CreateNew(t *testing.T) {
 	// SETUP
 	repo := newMockCapabilityRepository()
-	service := capability.NewBootstrapService(repo)
+	service := capability.NewBootstrapService(repo, bootstrapNoopAuditLogger{}, "bootstrap-admin")
 	userID := uuid.New()
 	grantedBy := uuid.New()
 
@@ -145,7 +158,7 @@ func TestBootstrapService_AssignInitialCapabilities_CreateNew(t *testing.T) {
 	}
 
 	// EXECUTE
-	result, err := service.AssignInitialCapabilities(context.Background(), nil, userID, caps, &grantedBy)
+	result, err := service.AssignInitialCapabilities(context.Background(), bootstrapTestTx{}, userID, caps, &grantedBy)
 
 	// ASSERT
 	require.NoError(t, err)
@@ -166,7 +179,7 @@ func TestBootstrapService_AssignInitialCapabilities_CreateNew(t *testing.T) {
 func TestBootstrapService_AssignInitialCapabilities_SkipDuplicate(t *testing.T) {
 	// SETUP
 	repo := newMockCapabilityRepository()
-	service := capability.NewBootstrapService(repo)
+	service := capability.NewBootstrapService(repo, bootstrapNoopAuditLogger{}, "bootstrap-admin")
 	userID := uuid.New()
 
 	// Pre-set one capability as active
@@ -179,7 +192,7 @@ func TestBootstrapService_AssignInitialCapabilities_SkipDuplicate(t *testing.T) 
 	}
 
 	// EXECUTE
-	result, err := service.AssignInitialCapabilities(context.Background(), nil, userID, caps, nil)
+	result, err := service.AssignInitialCapabilities(context.Background(), bootstrapTestTx{}, userID, caps, nil)
 
 	// ASSERT
 	require.NoError(t, err)
@@ -192,7 +205,7 @@ func TestBootstrapService_AssignInitialCapabilities_SkipDuplicate(t *testing.T) 
 func TestBootstrapService_AssignInitialCapabilities_RejectInvalid(t *testing.T) {
 	// SETUP
 	repo := newMockCapabilityRepository()
-	service := capability.NewBootstrapService(repo)
+	service := capability.NewBootstrapService(repo, bootstrapNoopAuditLogger{}, "bootstrap-admin")
 	userID := uuid.New()
 
 	caps := []string{
@@ -203,7 +216,7 @@ func TestBootstrapService_AssignInitialCapabilities_RejectInvalid(t *testing.T) 
 	}
 
 	// EXECUTE
-	result, err := service.AssignInitialCapabilities(context.Background(), nil, userID, caps, nil)
+	result, err := service.AssignInitialCapabilities(context.Background(), bootstrapTestTx{}, userID, caps, nil)
 
 	// ASSERT
 	require.NoError(t, err)
@@ -221,7 +234,7 @@ func TestBootstrapService_AssignInitialCapabilities_RejectInvalid(t *testing.T) 
 func TestBootstrapService_AssignInitialCapabilities_MixedValidInvalidDuplicate(t *testing.T) {
 	// SETUP
 	repo := newMockCapabilityRepository()
-	service := capability.NewBootstrapService(repo)
+	service := capability.NewBootstrapService(repo, bootstrapNoopAuditLogger{}, "bootstrap-admin")
 	userID := uuid.New()
 
 	// Pre-set one capability as active
@@ -236,7 +249,7 @@ func TestBootstrapService_AssignInitialCapabilities_MixedValidInvalidDuplicate(t
 	}
 
 	// EXECUTE
-	result, err := service.AssignInitialCapabilities(context.Background(), nil, userID, caps, nil)
+	result, err := service.AssignInitialCapabilities(context.Background(), bootstrapTestTx{}, userID, caps, nil)
 
 	// ASSERT
 	require.NoError(t, err)
@@ -249,7 +262,7 @@ func TestBootstrapService_AssignInitialCapabilities_MixedValidInvalidDuplicate(t
 func TestBootstrapService_AssignInitialCapabilities_IdempotentRerun(t *testing.T) {
 	// SETUP
 	repo := newMockCapabilityRepository()
-	service := capability.NewBootstrapService(repo)
+	service := capability.NewBootstrapService(repo, bootstrapNoopAuditLogger{}, "bootstrap-admin")
 	userID := uuid.New()
 
 	caps := []string{
@@ -258,13 +271,13 @@ func TestBootstrapService_AssignInitialCapabilities_IdempotentRerun(t *testing.T
 	}
 
 	// EXECUTE FIRST RUN
-	result1, err := service.AssignInitialCapabilities(context.Background(), nil, userID, caps, nil)
+	result1, err := service.AssignInitialCapabilities(context.Background(), bootstrapTestTx{}, userID, caps, nil)
 	require.NoError(t, err)
 	assert.Equal(t, 2, result1.Created)
 	assert.Equal(t, 0, result1.SkippedExisting)
 
 	// EXECUTE SECOND RUN (should skip all)
-	result2, err := service.AssignInitialCapabilities(context.Background(), nil, userID, caps, nil)
+	result2, err := service.AssignInitialCapabilities(context.Background(), bootstrapTestTx{}, userID, caps, nil)
 	require.NoError(t, err)
 	assert.Equal(t, 0, result2.Created)
 	assert.Equal(t, 2, result2.SkippedExisting)
@@ -277,7 +290,7 @@ func TestBootstrapService_AssignInitialCapabilities_IdempotentRerun(t *testing.T
 func TestBootstrapService_AssignInitialCapabilities_CreateErrors(t *testing.T) {
 	// SETUP
 	repo := newMockCapabilityRepository()
-	service := capability.NewBootstrapService(repo)
+	service := capability.NewBootstrapService(repo, bootstrapNoopAuditLogger{}, "bootstrap-admin")
 	userID := uuid.New()
 
 	// Force Create to fail
@@ -288,7 +301,7 @@ func TestBootstrapService_AssignInitialCapabilities_CreateErrors(t *testing.T) {
 	}
 
 	// EXECUTE
-	result, err := service.AssignInitialCapabilities(context.Background(), nil, userID, caps, nil)
+	result, err := service.AssignInitialCapabilities(context.Background(), bootstrapTestTx{}, userID, caps, nil)
 
 	// ASSERT
 	require.NoError(t, err) // Service doesn't fail, returns errors in result
@@ -302,7 +315,7 @@ func TestBootstrapService_AssignInitialCapabilities_CreateErrors(t *testing.T) {
 func TestBootstrapService_AssignInitialCapabilities_HasCapabilityError(t *testing.T) {
 	// SETUP
 	repo := newMockCapabilityRepository()
-	service := capability.NewBootstrapService(repo)
+	service := capability.NewBootstrapService(repo, bootstrapNoopAuditLogger{}, "bootstrap-admin")
 	userID := uuid.New()
 
 	// Force HasCapability to fail
@@ -313,7 +326,7 @@ func TestBootstrapService_AssignInitialCapabilities_HasCapabilityError(t *testin
 	}
 
 	// EXECUTE
-	result, err := service.AssignInitialCapabilities(context.Background(), nil, userID, caps, nil)
+	result, err := service.AssignInitialCapabilities(context.Background(), bootstrapTestTx{}, userID, caps, nil)
 
 	// ASSERT
 	require.NoError(t, err)
@@ -385,12 +398,12 @@ func TestValidateCapabilities_KnownPromotionExternalProductReview(t *testing.T) 
 
 func TestBootstrapService_AssignInitialCapabilities_AllowsPromotionExternalProductReview(t *testing.T) {
 	repo := newMockCapabilityRepository()
-	service := capability.NewBootstrapService(repo)
+	service := capability.NewBootstrapService(repo, bootstrapNoopAuditLogger{}, "bootstrap-admin")
 	userID := uuid.New()
 
 	result, err := service.AssignInitialCapabilities(
 		context.Background(),
-		nil,
+		bootstrapTestTx{},
 		userID,
 		[]string{capability.CapPromotionContractReview.String()},
 		nil,
@@ -413,7 +426,7 @@ func TestBootstrapService_Safety_NeverRevokesExisting(t *testing.T) {
 	// This test ensures that running bootstrap NEVER revokes existing capabilities
 	// SETUP
 	repo := newMockCapabilityRepository()
-	service := capability.NewBootstrapService(repo)
+	service := capability.NewBootstrapService(repo, bootstrapNoopAuditLogger{}, "bootstrap-admin")
 	userID := uuid.New()
 
 	// Pre-set a capability that is NOT in the list we're about to assign
@@ -426,7 +439,7 @@ func TestBootstrapService_Safety_NeverRevokesExisting(t *testing.T) {
 	}
 
 	// EXECUTE
-	result, err := service.AssignInitialCapabilities(context.Background(), nil, userID, caps, nil)
+	result, err := service.AssignInitialCapabilities(context.Background(), bootstrapTestTx{}, userID, caps, nil)
 
 	// ASSERT
 	require.NoError(t, err)
@@ -441,7 +454,7 @@ func TestBootstrapService_Safety_NoDuplicateActiveGrants(t *testing.T) {
 	// This test ensures that the unique constraint is respected
 	// SETUP
 	repo := newMockCapabilityRepository()
-	service := capability.NewBootstrapService(repo)
+	service := capability.NewBootstrapService(repo, bootstrapNoopAuditLogger{}, "bootstrap-admin")
 	userID := uuid.New()
 
 	caps := []string{
@@ -449,12 +462,12 @@ func TestBootstrapService_Safety_NoDuplicateActiveGrants(t *testing.T) {
 	}
 
 	// EXECUTE FIRST TIME
-	result1, err := service.AssignInitialCapabilities(context.Background(), nil, userID, caps, nil)
+	result1, err := service.AssignInitialCapabilities(context.Background(), bootstrapTestTx{}, userID, caps, nil)
 	require.NoError(t, err)
 	assert.Equal(t, 1, result1.Created)
 
 	// EXECUTE SECOND TIME - should detect duplicate
-	result2, err := service.AssignInitialCapabilities(context.Background(), nil, userID, caps, nil)
+	result2, err := service.AssignInitialCapabilities(context.Background(), bootstrapTestTx{}, userID, caps, nil)
 	require.NoError(t, err)
 	assert.Equal(t, 0, result2.Created)
 	assert.Equal(t, 1, result2.SkippedExisting)

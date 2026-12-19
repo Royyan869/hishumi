@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"time"
 
 	"github.com/google/uuid"
@@ -47,7 +48,7 @@ type SocialService struct {
 
 // OutboxInserter defines the interface for inserting outbox events.
 type OutboxInserter interface {
-	InsertTx(ctx context.Context, tx db.Tx, eventType string, payload any, idempotencyKey string) error
+	Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error
 }
 
 // Transactor represents the ability to execute functions within transactions.
@@ -130,7 +131,7 @@ func (s *SocialService) Follow(
 		}
 		// Idempotency key format: user.followed.{recipientID}.{actorID}
 		idempotencyKey := fmt.Sprintf("user.followed.%s.%s", followingID, followerID)
-		if err := s.outboxRepo.InsertTx(ctx, tx, events.EventUserFollowed, payload, idempotencyKey); err != nil {
+		if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey(events.EventUserFollowed, uuid.Nil, payload, idempotencyKey)); err != nil {
 			return fmt.Errorf("insert outbox event failed: %w", err)
 		}
 
@@ -141,14 +142,14 @@ func (s *SocialService) Follow(
 // Unfollow removes a follow relationship.
 //
 // Transaction flow:
-// 1. BEGIN
-// 2. Acquire advisory lock on the relationship (A,B)
-// 3. Cancel the snapshot row for follower -> following (no-op outside a block
-//    episode), so a later Unblock does not resurrect an explicitly
-//    cancelled relationship
-// 4. Delete follow
-// 5. Insert outbox event for notification
-// 6. COMMIT
+//  1. BEGIN
+//  2. Acquire advisory lock on the relationship (A,B)
+//  3. Cancel the snapshot row for follower -> following (no-op outside a block
+//     episode), so a later Unblock does not resurrect an explicitly
+//     cancelled relationship
+//  4. Delete follow
+//  5. Insert outbox event for notification
+//  6. COMMIT
 //
 // Business rules:
 // - Idempotent (no error if follow doesn't exist)
@@ -185,7 +186,7 @@ func (s *SocialService) Unfollow(
 		}
 		// Idempotency key format: user.unfollowed.{recipientID}.{actorID}
 		idempotencyKey := fmt.Sprintf("user.unfollowed.%s.%s", followingID, followerID)
-		if err := s.outboxRepo.InsertTx(ctx, tx, events.EventUserUnfollowed, payload, idempotencyKey); err != nil {
+		if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey(events.EventUserUnfollowed, uuid.Nil, payload, idempotencyKey)); err != nil {
 			return fmt.Errorf("insert outbox event failed: %w", err)
 		}
 
@@ -261,7 +262,7 @@ func (s *SocialService) Block(
 		}
 		// Idempotency key format: user.blocked.{recipientID}.{actorID}
 		idempotencyKey := fmt.Sprintf("user.blocked.%s.%s", blockedID, blockerID)
-		if err := s.outboxRepo.InsertTx(ctx, tx, events.EventUserBlocked, payload, idempotencyKey); err != nil {
+		if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey(events.EventUserBlocked, uuid.Nil, payload, idempotencyKey)); err != nil {
 			return fmt.Errorf("insert outbox event failed: %w", err)
 		}
 

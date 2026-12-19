@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"strings"
 
 	"github.com/google/uuid"
@@ -85,7 +86,7 @@ type WithdrawService struct {
 	roleChecker          auth.RoleChecker
 	accountStatusChecker auth.AccountStatusChecker
 	ownership            *auth.OwnershipValidator
-	adminAuditLogger     audit.AdminAuditLogger
+	adminAuditLogger     audit.Port
 	verificationService  WithdrawVerificationChecker
 	outboxRepo           *outboxrepo.OutboxRepository
 
@@ -124,7 +125,7 @@ func NewWithdrawService(
 	bankAccountRepo *bankaccountrepo.BankAccountRepository,
 	roleChecker auth.RoleChecker,
 	accountStatusChecker auth.AccountStatusChecker,
-	adminAuditLogger audit.AdminAuditLogger,
+	adminAuditLogger audit.Port,
 	verificationService WithdrawVerificationChecker,
 	outboxRepo *outboxrepo.OutboxRepository,
 ) *WithdrawService {
@@ -454,8 +455,13 @@ func (s *WithdrawService) RequestWithdrawal(
 				"net_payout":    netPayout,
 				"total_debit":   input.Amount,
 			}
-			payloadBytes, _ := json.Marshal(payload)
-			_ = s.outboxRepo.InsertEvent(ctx, tx, "withdrawal.requested", withdrawalID, payloadBytes)
+			payloadBytes, err := json.Marshal(payload)
+			if err != nil {
+				return fmt.Errorf("marshal withdrawal.requested payload: %w", err)
+			}
+			if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope("withdrawal.requested", withdrawalID, payloadBytes)); err != nil {
+				return fmt.Errorf("append withdrawal.requested event: %w", err)
+			}
 		}
 
 		// TotalDebitAmount == Amount: the full requested amount is what is
@@ -621,16 +627,11 @@ func (s *WithdrawService) ApproveWithdraw(
 
 		// Log admin action (ATOMIC - within transaction)
 		// If audit logging fails, the entire transaction rolls back
-		if err := s.adminAuditLogger.LogTx(ctx, tx, callerID,
-			audit.ActionWithdrawApproved,
-			audit.TargetTypeWithdrawal,
-			withdrawID,
-			map[string]interface{}{
-				"seller_id":  w.SellerID,
-				"amount":     w.Amount,
-				"fee_amount": w.FeeAmount,
-			},
-		); err != nil {
+		if err := s.adminAuditLogger.RecordTx(ctx, tx, audit.AdminEntry(callerID, audit.ActionWithdrawApproved, audit.TargetTypeWithdrawal, withdrawID, map[string]interface{}{
+			"seller_id":  w.SellerID,
+			"amount":     w.Amount,
+			"fee_amount": w.FeeAmount,
+		})); err != nil {
 			return fmt.Errorf("audit log failed: %w", err)
 		}
 
@@ -644,8 +645,13 @@ func (s *WithdrawService) ApproveWithdraw(
 				"fee_amount":    w.FeeAmount,
 				"approved_by":   callerID.String(),
 			}
-			payloadBytes, _ := json.Marshal(payload)
-			_ = s.outboxRepo.InsertEvent(ctx, tx, "withdrawal.approved", withdrawID, payloadBytes)
+			payloadBytes, err := json.Marshal(payload)
+			if err != nil {
+				return fmt.Errorf("marshal withdrawal.approved payload: %w", err)
+			}
+			if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope("withdrawal.approved", withdrawID, payloadBytes)); err != nil {
+				return fmt.Errorf("append withdrawal.approved event: %w", err)
+			}
 		}
 
 		return nil
@@ -736,17 +742,12 @@ func (s *WithdrawService) RejectWithdraw(
 
 		// Log admin action (ATOMIC - within transaction)
 		// If audit logging fails, the entire transaction rolls back
-		if err := s.adminAuditLogger.LogTx(ctx, tx, callerID,
-			audit.ActionWithdrawRejected,
-			audit.TargetTypeWithdrawal,
-			withdrawID,
-			map[string]interface{}{
-				"seller_id":   w.SellerID,
-				"amount":      w.Amount,
-				"fee_amount":  w.FeeAmount,
-				"from_status": string(w.Status),
-			},
-		); err != nil {
+		if err := s.adminAuditLogger.RecordTx(ctx, tx, audit.AdminEntry(callerID, audit.ActionWithdrawRejected, audit.TargetTypeWithdrawal, withdrawID, map[string]interface{}{
+			"seller_id":   w.SellerID,
+			"amount":      w.Amount,
+			"fee_amount":  w.FeeAmount,
+			"from_status": string(w.Status),
+		})); err != nil {
 			return fmt.Errorf("audit log failed: %w", err)
 		}
 
@@ -761,8 +762,13 @@ func (s *WithdrawService) RejectWithdraw(
 				"rejected_by":   callerID.String(),
 				"from_status":   string(w.Status),
 			}
-			payloadBytes, _ := json.Marshal(payload)
-			_ = s.outboxRepo.InsertEvent(ctx, tx, "withdrawal.rejected", withdrawID, payloadBytes)
+			payloadBytes, err := json.Marshal(payload)
+			if err != nil {
+				return fmt.Errorf("marshal withdrawal.rejected payload: %w", err)
+			}
+			if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope("withdrawal.rejected", withdrawID, payloadBytes)); err != nil {
+				return fmt.Errorf("append withdrawal.rejected event: %w", err)
+			}
 		}
 
 		return nil
@@ -857,17 +863,12 @@ func (s *WithdrawService) MarkProcessed(
 
 		// Log admin action (ATOMIC - within transaction)
 		// If audit logging fails, the entire transaction rolls back
-		if err := s.adminAuditLogger.LogTx(ctx, tx, callerID,
-			audit.ActionWithdrawProcessed,
-			audit.TargetTypeWithdrawal,
-			withdrawID,
-			map[string]interface{}{
-				"seller_id":         w.SellerID,
-				"amount":            w.Amount,
-				"fee_amount":        w.FeeAmount,
-				"completion_method": "manual",
-			},
-		); err != nil {
+		if err := s.adminAuditLogger.RecordTx(ctx, tx, audit.AdminEntry(callerID, audit.ActionWithdrawProcessed, audit.TargetTypeWithdrawal, withdrawID, map[string]interface{}{
+			"seller_id":         w.SellerID,
+			"amount":            w.Amount,
+			"fee_amount":        w.FeeAmount,
+			"completion_method": "manual",
+		})); err != nil {
 			return fmt.Errorf("audit log failed: %w", err)
 		}
 
@@ -885,7 +886,7 @@ func (s *WithdrawService) MarkProcessed(
 			if err != nil {
 				return fmt.Errorf("marshal withdrawal.completed payload: %w", err)
 			}
-			if err := s.outboxRepo.InsertEvent(ctx, tx, "withdrawal.completed", withdrawID, payloadBytes); err != nil {
+			if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope("withdrawal.completed", withdrawID, payloadBytes)); err != nil {
 				return fmt.Errorf("outbox withdrawal.completed: %w", err)
 			}
 		}

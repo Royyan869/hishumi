@@ -10,7 +10,6 @@ package worker
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math"
 	"sync"
@@ -95,6 +94,7 @@ const (
 type OutboxWorker struct {
 	db                      *dbpkg.DB
 	outboxRepo              *repository.OutboxRepository
+	inboxRepo               *repository.ConsumerInbox
 	dispatcher              *OutboxDispatcher
 	log                     *zap.Logger
 	pollInterval            time.Duration
@@ -187,10 +187,15 @@ func NewOutboxWorker(
 
 	workerID := fmt.Sprintf("worker-%s", uuid.New().String()[:8])
 
+	inboxRepo := repository.NewConsumerInbox(db)
+	dispatcher := NewOutboxDispatcher(log)
+	dispatcher.SetInbox(inboxRepo)
+
 	return &OutboxWorker{
 		db:                      db,
 		outboxRepo:              repository.NewOutboxRepository(db),
-		dispatcher:              NewOutboxDispatcher(log),
+		inboxRepo:               inboxRepo,
+		dispatcher:              dispatcher,
 		log:                     log,
 		pollInterval:            cfg.PollInterval,
 		batchSize:               cfg.BatchSize,
@@ -203,6 +208,11 @@ func NewOutboxWorker(
 		stopCh:                  make(chan struct{}),
 		workerID:                workerID,
 	}
+}
+
+// RegisterHandler registers a domain consumer handler for an event type.
+func (w *OutboxWorker) RegisterHandler(eventType string, handler EventHandler) {
+	w.dispatcher.Register(eventType, handler)
 }
 
 // SetMetricsRecorder attaches an optional metrics sink. Safe to call before
@@ -371,8 +381,8 @@ func (w *OutboxWorker) processLane(
 	var events []repository.Event
 	err := w.db.WithTx(ctx, func(tx dbpkg.Tx) error {
 		var err error
-		// NO SQL in worker - use repository method
-		events, err = w.outboxRepo.FetchPendingBatch(ctx, tx, limit, scope)
+		// Atomic claim: status=processing is committed before handlers run.
+		events, err = w.outboxRepo.ClaimBatch(ctx, tx, limit, scope)
 		return err
 	})
 	if err != nil {
@@ -426,19 +436,40 @@ func (w *OutboxWorker) processSingleEvent(
 	var disposition string
 	var attemptsAtTerminal int
 
+	// The claim transaction has already committed status=processing. Handler
+	// execution deliberately happens OUTSIDE any database transaction so
+	// external effects are never performed while holding a DB transaction/lock.
+	dispatchResult, dispatchErr := w.dispatcher.DispatchWithResult(ctx, event)
+
 	err := w.db.WithTx(ctx, func(tx dbpkg.Tx) error {
-		d, a, err := w.processEventInTx(ctx, tx, event)
-		disposition = d
-		attemptsAtTerminal = a
-		return err
+		if dispatchErr != nil {
+			d, a, err := w.handleFailureInTx(ctx, tx, event, dispatchErr)
+			disposition = d
+			attemptsAtTerminal = a
+			return err
+		}
+		if err := w.outboxRepo.MarkSucceeded(ctx, tx, event.ID); err != nil {
+			return fmt.Errorf("mark succeeded failed: %w", err)
+		}
+		attemptsAtTerminal = event.RetryCount
+		if dispatchResult == DispatchResultNoHandler {
+			disposition = OutboxResultNoHandler
+		} else {
+			disposition = OutboxResultSucceeded
+		}
+		w.log.Debug("Event processed successfully",
+			zap.String("event_id", event.ID.String()),
+			zap.String("event_type", event.EventType),
+			zap.String("dispatch_result", string(dispatchResult)),
+		)
+		return nil
 	})
 
 	duration := time.Since(start)
 
 	if err != nil {
-		// Transaction itself failed (e.g. DB infra). The canonical row state has
-		// been rolled back, so the event remains in its prior status. We DO NOT
-		// emit a terminal-result metric here — that would over-count.
+		// Ack transaction itself failed (e.g. DB infra). The row remains
+		// processing and is recovered by the stuck-event recovery path.
 		w.log.Error("Transaction failed for event",
 			zap.String("event_id", event.ID.String()),
 			zap.String("event_type", event.EventType),
@@ -478,64 +509,6 @@ func (w *OutboxWorker) processSingleEvent(
 	}
 }
 
-// processEventInTx processes an event within a single transaction.
-//
-// All operations are atomic within this transaction:
-// - MarkProcessing
-// - Dispatch
-// - MarkSucceeded OR MarkFailedWithRetry OR MoveToDeadLetter
-//
-// Returns:
-//   - disposition: the terminal label assigned to this event in this transaction.
-//     "" means skipped (e.g. lost the race to another worker).
-//     OutboxResultSucceeded / OutboxResultFailedRetry / OutboxResultDeadLetter /
-//     OutboxResultNoHandler for the four committed outcomes.
-//   - attemptsAtTerminal: retry_count snapshot at the moment of disposition. For
-//     succeeded/no_handler this is the row's prior retry_count; for failed/DLQ
-//     it is the new retry_count (prior + 1).
-//   - error: only non-nil for infra failures that should roll the tx back.
-//     Handler failures are absorbed into the failed_retry/dead_letter paths.
-func (w *OutboxWorker) processEventInTx(
-	ctx context.Context,
-	tx dbpkg.Tx,
-	event repository.Event,
-) (string, int, error) {
-	// Step 1: Mark as processing
-	if err := w.outboxRepo.MarkProcessing(ctx, tx, event.ID); err != nil {
-		if errors.Is(err, repository.ErrInvalidStatusTransition) {
-			// Event already being processed by another worker - skip
-			return "", 0, nil
-		}
-		return "", 0, fmt.Errorf("mark processing failed: %w", err)
-	}
-
-	// Step 2: Dispatch to handler
-	dispatchResult, dispatchErr := w.dispatcher.DispatchWithResult(ctx, event)
-	if dispatchErr != nil {
-		// Handler failed - handle with retry logic. handleFailureInTx returns the
-		// disposition (failed_retry or dead_letter) and the new attempt count.
-		return w.handleFailureInTx(ctx, tx, event, dispatchErr)
-	}
-
-	// Step 3: Success - mark as succeeded (covers both handler-success and
-	// no-handler-registered cases; both are canonical "delivered" outcomes per
-	// the dispatcher's existing semantics).
-	if err := w.outboxRepo.MarkSucceeded(ctx, tx, event.ID); err != nil {
-		return "", 0, fmt.Errorf("mark succeeded failed: %w", err)
-	}
-
-	w.log.Debug("Event processed successfully",
-		zap.String("event_id", event.ID.String()),
-		zap.String("event_type", event.EventType),
-		zap.String("dispatch_result", string(dispatchResult)),
-	)
-
-	if dispatchResult == DispatchResultNoHandler {
-		return OutboxResultNoHandler, event.RetryCount, nil
-	}
-	return OutboxResultSucceeded, event.RetryCount, nil
-}
-
 // handleFailureInTx handles event processing failure within transaction.
 //
 // Decides between retry and dead letter based on attempt count.
@@ -549,10 +522,11 @@ func (w *OutboxWorker) handleFailureInTx(
 	processErr error,
 ) (string, int, error) {
 	newRetryCount := event.RetryCount + 1
+	safeError := sanitizeOutboxError(processErr)
 
 	// Check if should move to dead letter
 	if newRetryCount >= w.maxAttempts {
-		if err := w.outboxRepo.MoveToDeadLetter(ctx, tx, event.ID, processErr.Error()); err != nil {
+		if err := w.outboxRepo.MoveToDeadLetter(ctx, tx, event.ID, newRetryCount, safeError); err != nil {
 			return "", 0, fmt.Errorf("move to dead letter failed: %w", err)
 		}
 
@@ -576,7 +550,7 @@ func (w *OutboxWorker) handleFailureInTx(
 	nextAttemptAt := time.Now().Add(backoff)
 
 	// Mark as failed with retry info
-	if err := w.outboxRepo.MarkFailedWithRetry(ctx, tx, event.ID, newRetryCount, nextAttemptAt); err != nil {
+	if err := w.outboxRepo.MarkFailedWithRetry(ctx, tx, event.ID, newRetryCount, nextAttemptAt, safeError); err != nil {
 		return "", 0, fmt.Errorf("mark failed failed: %w", err)
 	}
 
@@ -635,7 +609,7 @@ func (w *OutboxWorker) ManualProcess(ctx context.Context) error {
 func (w *OutboxWorker) recoverStuckEvents() {
 	ctx := context.Background()
 
-	count, err := w.outboxRepo.ResetStuckEvents(ctx, w.processingTimeout)
+	res, err := w.outboxRepo.RecoverStuckEvents(ctx, w.processingTimeout, w.maxAttempts)
 	if err != nil {
 		w.log.Error("Failed to recover stuck events",
 			zap.Error(err),
@@ -644,15 +618,16 @@ func (w *OutboxWorker) recoverStuckEvents() {
 		return
 	}
 
+	count := res.Requeued + res.DeadLetter
 	if count > 0 {
 		w.log.Info("Recovered stuck events",
 			zap.Int("recovered_count", count),
+			zap.Int("requeued", res.Requeued),
+			zap.Int("dead_letter", res.DeadLetter),
 			zap.Duration("processing_timeout", w.processingTimeout),
 			zap.String("worker_id", w.workerID),
 		)
 		if w.metrics != nil {
-			// Replay-storm visibility: cumulative count of resets, alertable on
-			// rate.
 			w.metrics.RecordOutboxStuckEventsRecovered(count)
 		}
 	}
@@ -679,6 +654,7 @@ type EventHandler interface {
 // NO SWITCH-CASE - uses handler registry for extensibility.
 type OutboxDispatcher struct {
 	handlers map[string]EventHandler
+	inbox    *repository.ConsumerInbox
 	log      *zap.Logger
 }
 
@@ -691,6 +667,22 @@ func NewOutboxDispatcher(log *zap.Logger) *OutboxDispatcher {
 		handlers: make(map[string]EventHandler),
 		log:      log,
 	}
+}
+
+// SetInbox attaches the durable consumer-idempotency inbox.
+func (d *OutboxDispatcher) SetInbox(inbox *repository.ConsumerInbox) {
+	d.inbox = inbox
+}
+
+func flattenHandlers(h EventHandler) []EventHandler {
+	if f, ok := h.(*fanoutHandler); ok {
+		var out []EventHandler
+		for _, child := range f.handlers {
+			out = append(out, flattenHandlers(child)...)
+		}
+		return out
+	}
+	return []EventHandler{h}
 }
 
 // Register registers a handler for a specific event type.
@@ -833,18 +825,48 @@ func (d *OutboxDispatcher) DispatchWithResult(ctx context.Context, event reposit
 		)
 	}
 
-	// Convert repository.Event to OutboxEvent
+	// Convert repository.Event to the canonical consumer envelope.
 	outboxEvent := platformevent.OutboxEvent{
-		ID:            event.ID,
-		AggregateType: event.AggregateType,
-		AggregateID:   event.AggregateID,
-		EventType:     event.EventType,
-		Payload:       event.Payload,
+		ID:             event.ID,
+		AggregateType:  event.AggregateType,
+		AggregateID:    event.AggregateID,
+		EventType:      event.EventType,
+		EventVersion:   event.EventVersion,
+		Producer:       event.Producer,
+		OccurredAt:     event.OccurredAt,
+		RecordedAt:     event.CreatedAt,
+		Payload:        event.Payload,
+		CorrelationID:  event.CorrelationID,
+		CausationID:    event.CausationID,
+		IdempotencyKey: event.IdempotencyKey,
 	}
 
-	// Delegate to handler
-	if err := handler.Handle(ctx, outboxEvent); err != nil {
-		return DispatchResultHandled, fmt.Errorf("handler failed for event type %s: %w", event.EventType, err)
+	// Each handler in a fanout has its own durable consumer-inbox identity. If
+	// an earlier handler succeeded before a later one failed, retries skip the
+	// completed consumer and only rerun the unfinished one.
+	for i, consumerHandler := range flattenHandlers(handler) {
+		consumerName := fmt.Sprintf("%s#%d", event.EventType, i)
+		if d.inbox != nil {
+			processed, err := d.inbox.IsProcessed(ctx, consumerName, event.ID)
+			if err != nil {
+				return DispatchResultHandled, fmt.Errorf("consumer inbox check failed for %s: %w", consumerName, err)
+			}
+			if processed {
+				d.log.Debug("Consumer inbox skipped duplicate delivery",
+					zap.String("consumer", consumerName),
+					zap.String("event_id", event.ID.String()),
+				)
+				continue
+			}
+		}
+		if err := consumerHandler.Handle(ctx, outboxEvent); err != nil {
+			return DispatchResultHandled, fmt.Errorf("handler failed for event type %s: %w", event.EventType, err)
+		}
+		if d.inbox != nil {
+			if err := d.inbox.MarkProcessed(ctx, consumerName, event.ID, event.EventType); err != nil {
+				return DispatchResultHandled, fmt.Errorf("consumer inbox mark failed for %s: %w", consumerName, err)
+			}
+		}
 	}
 
 	return DispatchResultHandled, nil

@@ -4,14 +4,15 @@ package application
 
 import (
 	"context"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"sync"
 	"testing"
 
 	"github.com/google/uuid"
-	chatApp "github.com/hishumi/backend/internal/interaction/chat/application"
-	chatInfraRepo "github.com/hishumi/backend/internal/interaction/chat/infrastructure/repository"
 	supportEntity "github.com/hishumi/backend/internal/governance/support/entity"
 	supportRepo "github.com/hishumi/backend/internal/governance/support/repository"
+	chatApp "github.com/hishumi/backend/internal/interaction/chat/application"
+	chatInfraRepo "github.com/hishumi/backend/internal/interaction/chat/infrastructure/repository"
 	socialApp "github.com/hishumi/backend/internal/social/graph/application"
 	socialInfraRepo "github.com/hishumi/backend/internal/social/graph/infrastructure/repository"
 	"github.com/hishumi/backend/pkg/db"
@@ -54,7 +55,7 @@ func newBlockAbsoluteSupportStack(t *testing.T) (*blockAbsoluteSupportStack, fun
 
 type blockAbsoluteOutbox struct{}
 
-func (blockAbsoluteOutbox) InsertTx(context.Context, db.Tx, string, any, string) error {
+func (blockAbsoluteOutbox) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
 	return nil
 }
 
@@ -233,7 +234,11 @@ func TestSupportBlockAbsoluteConcurrency(t *testing.T) {
 		wg.Add(2)
 		start := make(chan struct{})
 		var claimErr, unblockErr error
-		go func() { defer wg.Done(); <-start; _, claimErr = st.svc.ClaimTicket(ctx, &ClaimTicketRequest{TicketID: ticketID, AdminID: adminBlocked}) }()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, claimErr = st.svc.ClaimTicket(ctx, &ClaimTicketRequest{TicketID: ticketID, AdminID: adminBlocked})
+		}()
 		go func() {
 			defer wg.Done()
 			<-start
@@ -262,7 +267,11 @@ func TestSupportBlockAbsoluteConcurrency(t *testing.T) {
 		wg.Add(2)
 		start := make(chan struct{})
 		var claimErr, blockErr error
-		go func() { defer wg.Done(); <-start; _, claimErr = st.svc.ClaimTicket(ctx, &ClaimTicketRequest{TicketID: ticketID, AdminID: adminBlocked}) }()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, claimErr = st.svc.ClaimTicket(ctx, &ClaimTicketRequest{TicketID: ticketID, AdminID: adminBlocked})
+		}()
 		go func() {
 			defer wg.Done()
 			<-start

@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/hishumi/backend/internal/audit"
 	"github.com/hishumi/backend/internal/identity/auth"
 	"github.com/hishumi/backend/internal/platform/capability"
+	capabilityApp "github.com/hishumi/backend/internal/platform/capability/application"
 	capabilityEntity "github.com/hishumi/backend/internal/platform/capability/entity"
 	capabilityRepoImpl "github.com/hishumi/backend/internal/platform/capability/infrastructure/repository"
 	"github.com/hishumi/backend/internal/platform/capability/invariant"
@@ -22,19 +24,32 @@ import (
 
 type noopAuditLogger struct{}
 
-func (noopAuditLogger) Log(context.Context, uuid.UUID, string, string, uuid.UUID, map[string]interface{}) error {
-	return nil
-}
-func (noopAuditLogger) LogSafe(context.Context, uuid.UUID, string, string, uuid.UUID, map[string]interface{}) {
-}
-func (noopAuditLogger) LogTx(context.Context, db.Tx, uuid.UUID, string, string, uuid.UUID, map[string]interface{}) error {
-	return nil
+func (noopAuditLogger) Record(ctx context.Context, entry audit.Entry) error { return nil }
+
+func (noopAuditLogger) RecordTx(ctx context.Context, tx db.Tx, entry audit.Entry) error { return nil }
+
+func grantCapabilities(
+	t *testing.T,
+	ctx context.Context,
+	database *db.DB,
+	userID uuid.UUID,
+	capabilities []string,
+) {
+	t.Helper()
+	repo := capabilityRepoImpl.NewCapabilityRepository(database)
+	require.NoError(t, database.WithTx(ctx, func(tx db.Tx) error {
+		for _, c := range capabilities {
+			if err := repo.Create(ctx, tx, capabilityEntity.NewCapabilityGrant(userID, c, nil)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
 }
 
 // insertAdmin creates an active, email-verified admin with the entire canonical
-// capability universe — a canonical full-access admin — via the canonical grant
-// write path, which also proves that path is actually functional.
-func insertAdmin(t *testing.T, ctx context.Context, tdb *testdb.TestDB, repo capabilityRepo.CapabilityRepository) uuid.UUID {
+// capability universe — a canonical full-access admin.
+func insertAdmin(t *testing.T, ctx context.Context, tdb *testdb.TestDB, database *db.DB) uuid.UUID {
 	t.Helper()
 
 	id := uuid.New()
@@ -44,10 +59,7 @@ func insertAdmin(t *testing.T, ctx context.Context, tdb *testdb.TestDB, repo cap
 	`, id, id.String(), id.String()+"@test.local")
 	require.NoError(t, err, "insert admin user")
 
-	for _, c := range capability.AllCapabilityStrings() {
-		grant := capabilityEntity.NewCapabilityGrant(id, c, nil)
-		require.NoError(t, repo.CreateGrant(ctx, grant), "grant %s", c)
-	}
+	grantCapabilities(t, ctx, database, id, capability.AllCapabilityStrings())
 	return id
 }
 
@@ -68,16 +80,27 @@ func insertPlainAdmin(t *testing.T, ctx context.Context, tdb *testdb.TestDB) uui
 	return id
 }
 
-func firstActiveGrant(t *testing.T, ctx context.Context, tdb *testdb.TestDB, userID uuid.UUID) uuid.UUID {
+// insertCapabilityOperator inserts an admin that can manage capabilities but is
+// not a full-access admin, so it can act as the operator without satisfying the
+// full-access invariant itself.
+func insertCapabilityOperator(t *testing.T, ctx context.Context, tdb *testdb.TestDB, database *db.DB) uuid.UUID {
+	t.Helper()
+	id := insertPlainAdmin(t, ctx, tdb)
+	grantCapabilities(t, ctx, database, id, []string{capability.CapGovernanceCapabilityAssign.String()})
+	return id
+}
+
+func firstActiveGrant(t *testing.T, ctx context.Context, tdb *testdb.TestDB, userID uuid.UUID) (uuid.UUID, string) {
 	t.Helper()
 	var grantID uuid.UUID
+	var capabilityStr string
 	require.NoError(t, tdb.Pool().QueryRow(ctx, `
-		SELECT id FROM user_capabilities
+		SELECT id, capability FROM user_capabilities
 		WHERE user_id = $1 AND revoked_at IS NULL
 		ORDER BY capability
 		LIMIT 1
-	`, userID).Scan(&grantID))
-	return grantID
+	`, userID).Scan(&grantID, &capabilityStr))
+	return grantID, capabilityStr
 }
 
 // TestInvariant_RemovingOneOfTwo_Succeeds proves a reduction is allowed while
@@ -87,9 +110,9 @@ func TestInvariant_RemovingOneOfTwo_Succeeds(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	repo, database := newRepo(t, tdb)
-	a := insertAdmin(t, ctx, tdb, repo)
-	_ = insertAdmin(t, ctx, tdb, repo)
+	_, database := newRepo(t, tdb)
+	a := insertAdmin(t, ctx, tdb, database)
+	_ = insertAdmin(t, ctx, tdb, database)
 
 	rc := auth.NewRoleCheckerDB(database, noopAuditLogger{})
 	require.NoError(t, rc.SetRole(ctx, adminCaller(), a, "user"),
@@ -107,8 +130,8 @@ func TestInvariant_LastFullAccessAdminDemotion_IsRejected(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	repo, database := newRepo(t, tdb)
-	a := insertAdmin(t, ctx, tdb, repo)
+	_, database := newRepo(t, tdb)
+	a := insertAdmin(t, ctx, tdb, database)
 
 	rc := auth.NewRoleCheckerDB(database, noopAuditLogger{})
 	err := rc.SetRole(ctx, adminCaller(), a, "user")
@@ -128,14 +151,16 @@ func TestInvariant_LastFullAccessAdminCapabilityRevocation_IsRejected(t *testing
 	defer cleanup()
 	ctx := context.Background()
 
-	repo, _ := newRepo(t, tdb)
-	a := insertAdmin(t, ctx, tdb, repo)
-	grantID := firstActiveGrant(t, ctx, tdb, a)
+	repo, database := newRepo(t, tdb)
+	a := insertAdmin(t, ctx, tdb, database)
+	operator := insertCapabilityOperator(t, ctx, tdb, database)
+	grantID, capabilityStr := firstActiveGrant(t, ctx, tdb, a)
 
-	err := repo.RevokeGuarded(ctx, grantID)
+	svc := capabilityApp.NewCapabilityService(database, repo, noopAuditLogger{})
+	err := svc.RevokeCapability(ctx, a, capabilityStr, operator)
 	require.Error(t, err, "revoking from the last full-access admin must be rejected")
-	require.True(t, errors.Is(err, invariant.ErrLastFullAccessAdmin),
-		"expected ErrLastFullAccessAdmin, got %v", err)
+	var lastAdminErr *capabilityApp.ErrLastFullAccessAdminCapability
+	require.ErrorAs(t, err, &lastAdminErr)
 
 	var revokedAt *time.Time
 	require.NoError(t, tdb.Pool().QueryRow(ctx,
@@ -150,12 +175,20 @@ func TestInvariant_RevocationAllowedWhenAnotherFullAccessAdminRemains(t *testing
 	defer cleanup()
 	ctx := context.Background()
 
-	repo, _ := newRepo(t, tdb)
-	a := insertAdmin(t, ctx, tdb, repo)
-	_ = insertAdmin(t, ctx, tdb, repo)
+	repo, database := newRepo(t, tdb)
+	a := insertAdmin(t, ctx, tdb, database)
+	_ = insertAdmin(t, ctx, tdb, database)
+	operator := insertCapabilityOperator(t, ctx, tdb, database)
+	grantID, capabilityStr := firstActiveGrant(t, ctx, tdb, a)
 
-	require.NoError(t, repo.RevokeGuarded(ctx, firstActiveGrant(t, ctx, tdb, a)),
+	svc := capabilityApp.NewCapabilityService(database, repo, noopAuditLogger{})
+	require.NoError(t, svc.RevokeCapability(ctx, a, capabilityStr, operator),
 		"reduction is allowed while another full-access admin remains")
+
+	var revokedAt *time.Time
+	require.NoError(t, tdb.Pool().QueryRow(ctx,
+		`SELECT revoked_at FROM user_capabilities WHERE id = $1`, grantID).Scan(&revokedAt))
+	require.NotNil(t, revokedAt, "revocation must be committed")
 }
 
 // TestInvariant_CountRequiresCoverageNotJustAdminship proves the invariant is
@@ -165,11 +198,12 @@ func TestInvariant_CountRequiresCoverageNotJustAdminship(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	repo, _ := newRepo(t, tdb)
-	full := insertAdmin(t, ctx, tdb, repo)
-	_ = insertPlainAdmin(t, ctx, tdb)
+	repo, database := newRepo(t, tdb)
+	full := insertAdmin(t, ctx, tdb, database)
+	operator := insertPlainAdmin(t, ctx, tdb)
+	grantCapabilities(t, ctx, database, operator, []string{capability.CapGovernanceCapabilityAssign.String()})
 
-	// User set is one full-coverage admin.
+	// User set is two admin rows, but only one has full coverage.
 	var count int
 	require.NoError(t, tdb.Pool().QueryRow(ctx, `SELECT count(*) FROM users WHERE role='admin'`).Scan(&count))
 	require.Equal(t, 2, count, "two admin rows exist")
@@ -189,7 +223,9 @@ func TestInvariant_CountRequiresCoverageNotJustAdminship(t *testing.T) {
 	require.Equal(t, 1, fullCount, "only the coverage-complete admin is full access")
 
 	// Removing the only full-access admin's coverage is still refused.
-	require.Error(t, repo.RevokeGuarded(ctx, firstActiveGrant(t, ctx, tdb, full)),
+	_, capabilityStr := firstActiveGrant(t, ctx, tdb, full)
+	svc := capabilityApp.NewCapabilityService(database, repo, noopAuditLogger{})
+	require.Error(t, svc.RevokeCapability(ctx, full, capabilityStr, operator),
 		"a bare admin row must not satisfy the invariant")
 }
 

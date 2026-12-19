@@ -15,6 +15,7 @@ import (
 	alertapp "github.com/hishumi/backend/internal/platform/alert/application"
 	alertentity "github.com/hishumi/backend/internal/platform/alert/entity"
 	alertrepoimpl "github.com/hishumi/backend/internal/platform/alert/infrastructure/repository"
+	"github.com/hishumi/backend/internal/platform/outbox"
 	outboxrepo "github.com/hishumi/backend/internal/platform/outbox/infrastructure/repository"
 	dbpkg "github.com/hishumi/backend/pkg/db"
 	"github.com/hishumi/backend/pkg/testdb"
@@ -61,9 +62,9 @@ func (f *resolutionAlertIntegration) emit(t *testing.T, eventType string, caseID
 	require.NoError(t, err)
 	require.NoError(t, f.appDB.WithTx(context.Background(), func(tx dbpkg.Tx) error {
 		if suffix == "" {
-			return f.outbox.InsertEvent(context.Background(), tx, eventType, caseID, payload)
+			return f.outbox.Append(context.Background(), tx, outbox.NewEnvelope(eventType, caseID, payload))
 		}
-		return f.outbox.InsertEventWithSuffix(context.Background(), tx, eventType, caseID, payload, suffix)
+		return f.outbox.Append(context.Background(), tx, outbox.NewEnvelopeWithSuffix(eventType, caseID, payload, suffix))
 	}))
 }
 

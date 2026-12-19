@@ -37,18 +37,13 @@ import (
 
 type nopAdminAuditLogger struct{}
 
-func (nopAdminAuditLogger) Log(ctx context.Context, actorID uuid.UUID, actionType string, targetType string, targetID uuid.UUID, metadata map[string]interface{}) error {
+func (nopAdminAuditLogger) Record(ctx context.Context, entry audit.Entry) error { return nil }
+
+func (nopAdminAuditLogger) RecordTx(ctx context.Context, tx db.Tx, entry audit.Entry) error {
 	return nil
 }
 
-func (nopAdminAuditLogger) LogSafe(ctx context.Context, actorID uuid.UUID, actionType string, targetType string, targetID uuid.UUID, metadata map[string]interface{}) {
-}
-
-func (nopAdminAuditLogger) LogTx(ctx context.Context, tx db.Tx, actorID uuid.UUID, actionType string, targetType string, targetID uuid.UUID, metadata map[string]interface{}) error {
-	return nil
-}
-
-var _ audit.AdminAuditLogger = nopAdminAuditLogger{}
+var _ audit.Port = nopAdminAuditLogger{}
 
 // testUserIDHeader injects the auth context value the production v1 middleware
 // would set (HiShumiAuthMiddleware → c.Set("user_id", ...)).

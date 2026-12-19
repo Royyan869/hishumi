@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"strings"
 	"time"
 
@@ -379,12 +380,7 @@ func (s *NegotiationService) StartNegotiation(
 			req.Note,
 		)
 
-		if err := s.outboxRepo.InsertEvent(
-			ctx, tx,
-			"negotiation.started",
-			newSession.ID,
-			[]byte(payload),
-		); err != nil {
+		if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope("negotiation.started", newSession.ID, []byte(payload))); err != nil {
 			return fmt.Errorf("failed to insert outbox event: %w", err)
 		}
 
@@ -591,8 +587,7 @@ func (s *NegotiationService) SendCounterOffer(
 			session.ProposalSequence,
 		)
 
-		if err := s.outboxRepo.InsertEventWithSuffix(
-			ctx, tx,
+		if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithSuffix(
 			"negotiation.message_sent",
 			req.SessionID,
 			[]byte(payload),
@@ -601,7 +596,7 @@ func (s *NegotiationService) SendCounterOffer(
 			// DO NOTHING drop every counter after the first — history advanced,
 			// chat never saw the proposal.
 			fmt.Sprintf("%d", session.ProposalSequence),
-		); err != nil {
+		)); err != nil {
 			return fmt.Errorf("failed to insert outbox event: %w", err)
 		}
 
@@ -925,12 +920,7 @@ func (s *NegotiationService) AcceptNegotiation(
 			session.ProposalSequence,
 		)
 
-		if err := s.outboxRepo.InsertEvent(
-			ctx, tx,
-			"negotiation.accepted",
-			session.ID,
-			[]byte(payload),
-		); err != nil {
+		if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope("negotiation.accepted", session.ID, []byte(payload))); err != nil {
 			return fmt.Errorf("failed to insert outbox event: %w", err)
 		}
 
@@ -1054,12 +1044,7 @@ func (s *NegotiationService) CancelNegotiation(
 			req.ActorID,
 		)
 
-		if err := s.outboxRepo.InsertEvent(
-			ctx, tx,
-			"negotiation.cancelled",
-			session.ID,
-			[]byte(payload),
-		); err != nil {
+		if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope("negotiation.cancelled", session.ID, []byte(payload))); err != nil {
 			return fmt.Errorf("failed to insert outbox event: %w", err)
 		}
 
@@ -1133,12 +1118,7 @@ func (s *NegotiationService) ExpireSession(
 			session.BuyerID,
 		)
 
-		if err := s.outboxRepo.InsertEvent(
-			ctx, tx,
-			"negotiation.expired",
-			session.ID,
-			[]byte(payload),
-		); err != nil {
+		if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope("negotiation.expired", session.ID, []byte(payload))); err != nil {
 			return fmt.Errorf("failed to insert outbox event: %w", err)
 		}
 

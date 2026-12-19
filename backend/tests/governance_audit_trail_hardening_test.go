@@ -9,7 +9,7 @@
 // 2. AUDIT EVENT CONTENT: Verify every field for both violation and no_violation.
 // 3. ACTOR CORRECTNESS: Verify admin actor_type and actor_id.
 // 4. IMMUTABILITY: INSERT succeeds, UPDATE rejected, DELETE rejected (DB trigger).
-// 5. MIGRATION REPLAY: Verify audit_events table and trigger exist after clean replay.
+// 5. MIGRATION REPLAY: Verify audit_records table and trigger exist after clean replay.
 //
 // No mocking — real PostgreSQL, real fault injection via dependency injection.
 
@@ -24,16 +24,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	canonicalaudit "github.com/hishumi/backend/internal/audit"
 	auditApp "github.com/hishumi/backend/internal/governance/audit/application"
-	auditentity "github.com/hishumi/backend/internal/governance/audit/entity"
-	auditRepo "github.com/hishumi/backend/internal/governance/audit/repository"
 	"github.com/hishumi/backend/internal/governance/moderation/application"
 	"github.com/hishumi/backend/internal/governance/moderation/entity"
 	"github.com/hishumi/backend/internal/governance/moderation/infrastructure/repository"
 	outboxRepo "github.com/hishumi/backend/internal/platform/outbox/infrastructure/repository"
 	"github.com/hishumi/backend/pkg/db"
 	"github.com/hishumi/backend/pkg/testdb"
-	"go.uber.org/zap"
 )
 
 // ============================================================================
@@ -69,7 +67,6 @@ func TestGovernanceAuditTrailHardening(t *testing.T) {
 	decRepo := repository.NewDecisionRepository()
 	enfRepo := repository.NewEnforcementRepository()
 	obRepo := outboxRepo.NewOutboxRepository(appDB)
-	auditEventRepo := auditRepo.NewAuditEventRepository()
 
 	// Helpers
 	insertUser := func(t *testing.T) uuid.UUID {
@@ -180,7 +177,7 @@ func TestGovernanceAuditTrailHardening(t *testing.T) {
 		// 5. Zero mandatory audit events
 		var auditCount int
 		err = pool.QueryRow(ctx,
-			`SELECT COUNT(*) FROM audit_events WHERE entity_type = 'governance.decision'`,
+			`SELECT COUNT(*) FROM audit_records WHERE target_type = 'governance.decision'`,
 		).Scan(&auditCount)
 		require.NoError(t, err)
 		assert.Equal(t, 0, auditCount, "MUST have 0 governance audit events after rollback")
@@ -218,17 +215,17 @@ func TestGovernanceAuditTrailHardening(t *testing.T) {
 		var createdAt interface{}
 
 		err = pool.QueryRow(ctx,
-			`SELECT event_type, entity_type, entity_id, actor_type, actor_id, payload_json, created_at
-			 FROM audit_events
-			 WHERE entity_type = 'governance.decision' AND entity_id = $1`,
+			`SELECT action, target_type, target_id, actor_type, actor_id, metadata, occurred_at
+			 FROM audit_records
+			 WHERE target_type = 'governance.decision' AND target_id = $1`,
 			decision.ID,
 		).Scan(&eventType, &entityType, &entityID, &actorType, &actorID, &payload, &createdAt)
 		require.NoError(t, err, "audit event must exist for violation Decision")
 
 		// Verify all fields
-		assert.Equal(t, "governance.decision.created", eventType, "event_type")
-		assert.Equal(t, "governance.decision", entityType, "entity_type")
-		assert.Equal(t, decision.ID, entityID, "entity_id must equal Decision.ID")
+		assert.Equal(t, "governance.decision.created", eventType, "action")
+		assert.Equal(t, "governance.decision", entityType, "target_type")
+		assert.Equal(t, decision.ID, entityID, "target_id must equal Decision.ID")
 		assert.Equal(t, "admin", actorType, "actor_type must be admin")
 		assert.Equal(t, adminID, actorID, "actor_id must be decided_by")
 
@@ -264,7 +261,7 @@ func TestGovernanceAuditTrailHardening(t *testing.T) {
 
 		var payload map[string]interface{}
 		err = pool.QueryRow(ctx,
-			`SELECT payload_json FROM audit_events WHERE entity_id = $1 AND entity_type = 'governance.decision'`,
+			`SELECT metadata FROM audit_records WHERE target_id = $1 AND target_type = 'governance.decision'`,
 			decision.ID,
 		).Scan(&payload)
 		require.NoError(t, err)
@@ -281,61 +278,61 @@ func TestGovernanceAuditTrailHardening(t *testing.T) {
 
 	// ── H4: IMMUTABILITY — DB trigger proof ──────────────────────
 
-	t.Run("H4: audit_events immutability — INSERT allowed, UPDATE rejected, DELETE rejected", func(t *testing.T) {
+	t.Run("H4: audit_records immutability — INSERT allowed, UPDATE rejected, DELETE rejected", func(t *testing.T) {
 		// Verify the trigger exists
 		var triggerExists bool
 		err := pool.QueryRow(ctx,
 			`SELECT EXISTS(
 				SELECT 1 FROM pg_trigger
-				WHERE tgname = 'trg_audit_events_immutable'
+				WHERE tgname = 'trg_audit_records_immutable'
 				AND NOT tgisinternal
 			)`,
 		).Scan(&triggerExists)
 		require.NoError(t, err)
-		require.True(t, triggerExists, "trg_audit_events_immutable trigger must exist")
+		require.True(t, triggerExists, "trg_audit_records_immutable trigger must exist")
 
-		// Insert a real audit event via the repository
-		testEvent := &auditentity.AuditEvent{
+		// Insert a real audit record via the canonical AuditPort.
+		testEvent := canonicalaudit.Entry{
 			ID:         uuid.New(),
-			EventType:  "test.immutable_check",
-			EntityType: "test",
-			EntityID:   uuid.New(),
-			ActorType:  "system",
-			ActorID:    nil,
-			PayloadJSON: map[string]interface{}{
+			Action:     "test.immutable_check",
+			TargetType: "test",
+			TargetID:   uuid.New(),
+			ActorType:  canonicalaudit.ActorTypeSystem,
+			ActorRef:   "test",
+			Metadata: map[string]interface{}{
 				"test": "immutable_check",
 			},
 		}
 
-		err = auditEventRepo.Emit(ctx, nil, testEvent)
+		err = canonicalaudit.NewSQLPortFromDB(appDB).Record(ctx, testEvent)
 		require.NoError(t, err, "INSERT must succeed")
 
 		// Verify INSERT succeeded
 		var exists bool
 		err = pool.QueryRow(ctx,
-			`SELECT EXISTS(SELECT 1 FROM audit_events WHERE id = $1)`, testEvent.ID,
+			`SELECT EXISTS(SELECT 1 FROM audit_records WHERE id = $1)`, testEvent.ID,
 		).Scan(&exists)
 		require.NoError(t, err)
 		assert.True(t, exists, "INSERTed event must exist")
 
 		// UPDATE must be REJECTED by trigger
 		_, err = pool.Exec(ctx,
-			`UPDATE audit_events SET event_type = 'tampered' WHERE id = $1`, testEvent.ID,
+			`UPDATE audit_records SET action = 'tampered' WHERE id = $1`, testEvent.ID,
 		)
-		require.Error(t, err, "UPDATE must be rejected by trg_audit_events_immutable")
+		require.Error(t, err, "UPDATE must be rejected by trg_audit_records_immutable")
 		assert.Contains(t, err.Error(), "immutable", "error must mention immutability")
 
 		// DELETE must be REJECTED by trigger
 		_, err = pool.Exec(ctx,
-			`DELETE FROM audit_events WHERE id = $1`, testEvent.ID,
+			`DELETE FROM audit_records WHERE id = $1`, testEvent.ID,
 		)
-		require.Error(t, err, "DELETE must be rejected by trg_audit_events_immutable")
+		require.Error(t, err, "DELETE must be rejected by trg_audit_records_immutable")
 		assert.Contains(t, err.Error(), "immutable", "error must mention immutability")
 
 		// Verify original event is unchanged
 		var eventType string
 		err = pool.QueryRow(ctx,
-			`SELECT event_type FROM audit_events WHERE id = $1`, testEvent.ID,
+			`SELECT action FROM audit_records WHERE id = $1`, testEvent.ID,
 		).Scan(&eventType)
 		require.NoError(t, err)
 		assert.Equal(t, "test.immutable_check", eventType, "original event must be unchanged")
@@ -343,25 +340,25 @@ func TestGovernanceAuditTrailHardening(t *testing.T) {
 
 	// ── H5: DUPLICATE AUTHORITY CHECK ───────────────────────────
 
-	t.Run("H5: canonical Decision audit uses only audit_events, not admin_audit_logs", func(t *testing.T) {
+	t.Run("H5: canonical Decision audit uses only audit_records (legacy tables retired)", func(t *testing.T) {
 		auditSvc := _newAuditServiceForTest(appDB)
 		svc := application.NewDecisionService(
 			appDB, realCaseRepo, decRepo, enfRepo, obRepo, auditSvc,
 		)
+
+		var legacyTables int
+		err := pool.QueryRow(ctx, `
+			SELECT COUNT(*) FROM information_schema.tables
+			WHERE table_schema = 'public' AND table_name IN ('admin_audit_logs', 'audit_events', 'payout_whitelist_audit_logs')
+		`).Scan(&legacyTables)
+		require.NoError(t, err)
+		assert.Zero(t, legacyTables, "legacy audit tables must be removed")
 
 		adminID := insertUser(t)
 		contentOwner := insertUser(t)
 		postID := insertPost(t, contentOwner)
 		caseID := createCaseAndReport(t, adminID, "post", postID)
 
-		// Count admin_audit_logs before
-		var beforeCount int
-		err := pool.QueryRow(ctx,
-			`SELECT COUNT(*) FROM admin_audit_logs WHERE actor_id = $1`, adminID,
-		).Scan(&beforeCount)
-		require.NoError(t, err)
-
-		// Create Decision
 		_, err = svc.CreateDecision(ctx, application.CreateDecisionInput{
 			CaseID:     caseID,
 			DecidedBy:  adminID,
@@ -371,23 +368,12 @@ func TestGovernanceAuditTrailHardening(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		// Count admin_audit_logs after — must NOT have increased
-		var afterCount int
-		err = pool.QueryRow(ctx,
-			`SELECT COUNT(*) FROM admin_audit_logs WHERE actor_id = $1`, adminID,
-		).Scan(&afterCount)
-		require.NoError(t, err)
-		assert.Equal(t, beforeCount, afterCount,
-			"canonical Decision creation must NOT write to admin_audit_logs")
-
-		// Count audit_events — must have exactly 1
 		var auditCount int
 		err = pool.QueryRow(ctx,
-			`SELECT COUNT(*) FROM audit_events WHERE entity_type = 'governance.decision'`,
+			`SELECT COUNT(*) FROM audit_records WHERE target_type = 'governance.decision'`,
 		).Scan(&auditCount)
 		require.NoError(t, err)
-		assert.GreaterOrEqual(t, auditCount, 1,
-			"must have at least 1 governance.decision audit event")
+		assert.GreaterOrEqual(t, auditCount, 1, "must have at least 1 governance.decision audit record")
 	})
 
 	// ── H6: NO AUDIT FOR NON-GOVERNANCE ACTIONS ─────────────────
@@ -401,7 +387,7 @@ func TestGovernanceAuditTrailHardening(t *testing.T) {
 		// Verify no governance audit events for Case
 		var caseAudit int
 		err := pool.QueryRow(ctx,
-			`SELECT COUNT(*) FROM audit_events WHERE entity_type = 'governance.case' AND entity_id = $1`,
+			`SELECT COUNT(*) FROM audit_records WHERE target_type = 'governance.case' AND target_id = $1`,
 			caseID,
 		).Scan(&caseAudit)
 		require.NoError(t, err)
@@ -446,7 +432,7 @@ func TestGovernanceAuditTrailHardening(t *testing.T) {
 		// Exactly 1 governance audit event (Decision only)
 		var count int
 		err = pool.QueryRow(ctx,
-			`SELECT COUNT(*) FROM audit_events WHERE entity_type = 'governance.decision' AND entity_id = $1`,
+			`SELECT COUNT(*) FROM audit_records WHERE target_type = 'governance.decision' AND target_id = $1`,
 			decision.ID,
 		).Scan(&count)
 		require.NoError(t, err)
@@ -456,6 +442,5 @@ func TestGovernanceAuditTrailHardening(t *testing.T) {
 
 // _newAuditServiceForTest creates a real AuditService for integration tests.
 func _newAuditServiceForTest(appDB *db.DB) *auditApp.AuditService {
-	repo := auditRepo.NewAuditEventRepository()
-	return auditApp.NewAuditService(repo, appDB, zap.NewNop())
+	return auditApp.NewAuditService(canonicalaudit.NewSQLPortFromDB(appDB))
 }

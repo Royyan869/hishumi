@@ -34,7 +34,7 @@ type AdminPaymentMethodHandler struct {
 	repo             *repository.PaymentMethodRepository
 	db               *db.DB
 	log              *zap.Logger
-	adminAuditLogger audit.AdminAuditLogger
+	adminAuditLogger audit.Port
 }
 
 // NewAdminPaymentMethodHandler constructs the handler.
@@ -50,7 +50,7 @@ func NewAdminPaymentMethodHandler(
 		repo:             repo,
 		db:               database,
 		log:              log,
-		adminAuditLogger: audit.NewAdminAuditLoggerDB(database.Pool()),
+		adminAuditLogger: audit.NewSQLPort(database.Pool()),
 	}
 }
 
@@ -354,14 +354,14 @@ func (h *AdminPaymentMethodHandler) UpdateMethod(c *gin.Context) {
 		return
 	}
 
-	h.adminAuditLogger.LogSafe(ctx, actor.ID,
-		"payment_method_updated", "payment_method", actor.ID,
-		map[string]interface{}{
-			"method_code": code,
-			"before":      toMethodResponse(*before),
-			"after":       toMethodResponse(*after),
-		},
-	)
+	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(actor.ID, "payment_method_updated", "payment_method", actor.ID, map[string]interface{}{
+		"method_code": code,
+		"before":      toMethodResponse(*before),
+		"after":       toMethodResponse(*after),
+	})); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return
+	}
 
 	response.Success(c, gin.H{
 		"method":  toMethodResponse(*after),

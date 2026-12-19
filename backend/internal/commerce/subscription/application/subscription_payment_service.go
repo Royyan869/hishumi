@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,13 +26,7 @@ var (
 
 // OutboxRepository defines the interface for outbox event operations.
 type OutboxRepository interface {
-	InsertEvent(
-		ctx context.Context,
-		tx db.Tx,
-		eventType string,
-		entityID uuid.UUID,
-		payload []byte,
-	) error
+	Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error
 }
 
 // PaymentRepository defines the payment lookups required by the subscription
@@ -49,7 +44,8 @@ type PaymentRepository interface {
 // 4. Settled payment validation and activation timestamp lookup
 // 5. Chain-end lookup and interval stacking
 // 6. Ledger entry creation via FinanceService (DR PLATFORM_REVENUE, CR BANK_SETTLEMENT)
-//    + separate payment-method fee revenue entry
+//   - separate payment-method fee revenue entry
+//
 // 7. Subscription row insertion
 // 8. Outbox event emission
 //
@@ -294,5 +290,5 @@ func (s *SellerSubscriptionPaymentService) emitActivationEvent(
 
 	// Static event type — subscription_id is in the payload.
 	// Idempotency: InsertEvent builds key as "seller.subscription.activated.<subscription.ID>"
-	return s.outboxRepo.InsertEvent(ctx, tx, "seller.subscription.activated", subscription.ID, payloadBytes)
+	return s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope("seller.subscription.activated", subscription.ID, payloadBytes))
 }

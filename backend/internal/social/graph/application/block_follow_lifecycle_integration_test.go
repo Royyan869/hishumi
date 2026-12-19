@@ -4,6 +4,7 @@ package application_test
 
 import (
 	"context"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"sync"
 	"testing"
 	"time"
@@ -26,7 +27,8 @@ type bfOutbox struct {
 	events []string
 }
 
-func (o *bfOutbox) InsertTx(ctx context.Context, tx db.Tx, eventType string, payload any, idempotencyKey string) error {
+func (o *bfOutbox) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
+	eventType := env.EventType
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.events = append(o.events, eventType)

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -457,7 +458,7 @@ func TestBlockAbsoluteConcurrency(t *testing.T) {
 
 type blockAbsoluteNoopOutbox struct{}
 
-func (*blockAbsoluteNoopOutbox) InsertTx(context.Context, db.Tx, string, any, string) error {
+func (*blockAbsoluteNoopOutbox) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
 	return nil
 }
 

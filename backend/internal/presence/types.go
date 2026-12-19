@@ -2,6 +2,7 @@ package presence
 
 import (
 	"context"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"time"
 
 	"github.com/google/uuid"
@@ -65,7 +66,7 @@ type LastSeenWriter interface {
 
 // OutboxInserter is the minimal outbox surface needed for durable retries.
 type OutboxInserter interface {
-	InsertTx(ctx context.Context, tx db.Tx, eventType string, payload any, idempotencyKey string) error
+	Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error
 }
 
 type LastSeenRecordPayload struct {

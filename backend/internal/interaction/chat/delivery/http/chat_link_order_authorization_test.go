@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -211,7 +212,7 @@ var _ socialRepo.SocialRepository = (*linkOrderFakeSocialRepo)(nil)
 
 type linkOrderFakeOutbox struct{}
 
-func (f *linkOrderFakeOutbox) InsertTx(context.Context, db.Tx, string, any, string) error {
+func (f *linkOrderFakeOutbox) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
 	return nil
 }
 
@@ -363,4 +364,15 @@ func TestMarkAsReadHTTP_RemainsParticipantScopedAfterFix(t *testing.T) {
 	if w.Code != 403 {
 		t.Fatalf("non-participant mark-as-read: status=%d want 403, body=%s", w.Code, w.Body.String())
 	}
+}
+
+func (m *linkOrderFakeSocialRepo) DeleteBlockEpisode(context.Context, interface{}, uuid.UUID, uuid.UUID) error {
+	return nil
+}
+
+func (m *linkOrderFakeSocialRepo) EnsureBlockEpisode(context.Context, interface{}, uuid.UUID, uuid.UUID) error {
+	return nil
+}
+func (m *linkOrderFakeSocialRepo) GetBlockEpisode(context.Context, interface{}, uuid.UUID, uuid.UUID) (*time.Time, bool, error) {
+	return nil, false, nil
 }

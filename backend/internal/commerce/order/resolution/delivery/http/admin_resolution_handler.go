@@ -21,10 +21,10 @@ import (
 // AdminHandler exposes the canonical admin review surface.
 type AdminHandler struct {
 	service *resolutionApp.Service
-	audit   audit.AdminAuditLogger
+	audit   audit.Port
 }
 
-func NewAdminHandler(service *resolutionApp.Service, auditLogger audit.AdminAuditLogger) *AdminHandler {
+func NewAdminHandler(service *resolutionApp.Service, auditLogger audit.Port) *AdminHandler {
 	return &AdminHandler{service: service, audit: auditLogger}
 }
 
@@ -148,12 +148,14 @@ func (h *AdminHandler) Decide(c *gin.Context) {
 		return
 	}
 	if h.audit != nil {
-		h.audit.LogSafe(c.Request.Context(), adminID, audit.ActionResolutionDecided,
-			audit.TargetTypeResolutionCase, id, map[string]interface{}{
-				"decision":          string(decision),
-				"amount":            cs.AdminDecisionAmount,
-				"settlement_status": cs.SettlementStatus,
-			})
+		if err := h.audit.Record(c.Request.Context(), audit.AdminEntry(adminID, audit.ActionResolutionDecided, audit.TargetTypeResolutionCase, id, map[string]interface{}{
+			"decision":          string(decision),
+			"amount":            cs.AdminDecisionAmount,
+			"settlement_status": cs.SettlementStatus,
+		})); err != nil {
+			response.InternalServerError(c, "Failed to record audit")
+			return
+		}
 	}
 	response.Success(c, cs)
 }
@@ -182,10 +184,12 @@ func (h *AdminHandler) RetrySettlement(c *gin.Context) {
 		return
 	}
 	if h.audit != nil {
-		h.audit.LogSafe(c.Request.Context(), adminID, audit.ActionResolutionSettlementRetried,
-			audit.TargetTypeResolutionCase, id, map[string]interface{}{
-				"settlement_status": cs.SettlementStatus,
-			})
+		if err := h.audit.Record(c.Request.Context(), audit.AdminEntry(adminID, audit.ActionResolutionSettlementRetried, audit.TargetTypeResolutionCase, id, map[string]interface{}{
+			"settlement_status": cs.SettlementStatus,
+		})); err != nil {
+			response.InternalServerError(c, "Failed to record audit")
+			return
+		}
 	}
 	response.Success(c, cs)
 }

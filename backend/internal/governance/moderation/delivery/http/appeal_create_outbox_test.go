@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -66,7 +67,10 @@ type outboxCallForCreate struct {
 	payload   []byte
 }
 
-func (m *recordingOutboxForCreate) InsertEvent(_ context.Context, tx db.Tx, eventType string, aggregateID uuid.UUID, payload []byte) error {
+func (m *recordingOutboxForCreate) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
+	eventType := env.EventType
+	aggregateID := env.AggregateID
+	payload := outboxpkg.PayloadBytes(env)
 	if m.err != nil {
 		return m.err
 	}

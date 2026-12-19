@@ -5,6 +5,7 @@ package worker
 import (
 	"context"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"sync"
 	"time"
 
@@ -348,7 +349,7 @@ func (w *OrderOverdueReminderWorker) processTier1One(
 		"ready_to_ship_by": order.ReadyToShipBy,
 	}
 
-	if err := w.outbox.InsertTx(ctx, tx, "order.overdue_reminder.seller", payload, idempotencyKey); err != nil {
+	if err := w.outbox.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey("order.overdue_reminder.seller", uuid.Nil, payload, idempotencyKey)); err != nil {
 		return fmt.Errorf("insert outbox event failed: %w", err)
 	}
 
@@ -402,7 +403,7 @@ func (w *OrderOverdueReminderWorker) processTier2One(
 		"ready_to_ship_by": order.ReadyToShipBy,
 	}
 
-	if err := w.outbox.InsertTx(ctx, tx, "order.overdue_reminder.seller", sellerPayload, sellerIdempotencyKey); err != nil {
+	if err := w.outbox.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey("order.overdue_reminder.seller", uuid.Nil, sellerPayload, sellerIdempotencyKey)); err != nil {
 		return fmt.Errorf("insert seller outbox event failed: %w", err)
 	}
 
@@ -417,7 +418,7 @@ func (w *OrderOverdueReminderWorker) processTier2One(
 		"ready_to_ship_by": order.ReadyToShipBy,
 	}
 
-	if err := w.outbox.InsertTx(ctx, tx, "order.overdue_reminder.buyer", buyerPayload, buyerIdempotencyKey); err != nil {
+	if err := w.outbox.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey("order.overdue_reminder.buyer", uuid.Nil, buyerPayload, buyerIdempotencyKey)); err != nil {
 		return fmt.Errorf("insert buyer outbox event failed: %w", err)
 	}
 
@@ -472,7 +473,7 @@ func (w *OrderOverdueReminderWorker) processTier3One(
 		"ready_to_ship_by": order.ReadyToShipBy,
 	}
 
-	if err := w.outbox.InsertTx(ctx, tx, "order.overdue_reminder.seller", sellerPayload, sellerIdempotencyKey); err != nil {
+	if err := w.outbox.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey("order.overdue_reminder.seller", uuid.Nil, sellerPayload, sellerIdempotencyKey)); err != nil {
 		return fmt.Errorf("insert seller outbox event failed: %w", err)
 	}
 
@@ -488,7 +489,7 @@ func (w *OrderOverdueReminderWorker) processTier3One(
 		"support_cta":      true, // Include support contact CTA
 	}
 
-	if err := w.outbox.InsertTx(ctx, tx, "order.overdue_reminder.buyer", buyerPayload, buyerIdempotencyKey); err != nil {
+	if err := w.outbox.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey("order.overdue_reminder.buyer", uuid.Nil, buyerPayload, buyerIdempotencyKey)); err != nil {
 		return fmt.Errorf("insert buyer outbox event failed: %w", err)
 	}
 

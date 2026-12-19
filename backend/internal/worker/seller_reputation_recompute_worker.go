@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"sync"
 	"time"
 
@@ -99,7 +100,7 @@ type reputationSellerStore interface {
 
 // reputationOutboxStore is the minimal outbox surface used by the worker.
 type reputationOutboxStore interface {
-	InsertTx(ctx context.Context, tx db.Tx, eventType string, payload any, idempotencyKey string) error
+	Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error
 }
 
 // SellerReputationRecomputeWorker is the CANONICAL REPUTATION AUTHORITY worker.
@@ -365,7 +366,7 @@ func (w *SellerReputationRecomputeWorker) processOneSeller(
 			"window_days":   w.windowDays,
 		}
 
-		if err := w.outbox.InsertTx(ctx, tx, eventType, payload, idempotencyKey); err != nil {
+		if err := w.outbox.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey(eventType, uuid.Nil, payload, idempotencyKey)); err != nil {
 			return fmt.Errorf("insert tier change outbox event: %w", err)
 		}
 
@@ -444,12 +445,13 @@ func (w *SellerReputationRecomputeWorker) fetchAllSellers(ctx context.Context) (
 //   - Pro → Basic when no longer qualifies for pro
 //
 // Legend tier: intentionally deferred. To add Legend in the future:
-//   1. Add TierLegend constant to seller entity
-//   2. Add reputationLegendMin* constants here
-//   3. Add qualifiesForLegend() check
-//   4. Insert Legend check before Elite check in this function (must be Pro or Elite → Legend)
-//   5. Update isTierDowngrade order map
-//   6. Update GatedSellerTier (publiccard) gate to include "legend"
+//  1. Add TierLegend constant to seller entity
+//  2. Add reputationLegendMin* constants here
+//  3. Add qualifiesForLegend() check
+//  4. Insert Legend check before Elite check in this function (must be Pro or Elite → Legend)
+//  5. Update isTierDowngrade order map
+//  6. Update GatedSellerTier (publiccard) gate to include "legend"
+//
 // This is a small scoped change — no architecture rewrite required.
 func evaluateTierFromAggregates(currentTier sellerEntity.Tier, agg *reputationAggregates) sellerEntity.Tier {
 	if agg == nil {

@@ -14,6 +14,8 @@ package http
 import (
 	"context"
 	"encoding/json"
+	"github.com/hishumi/backend/internal/audit"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -79,14 +81,18 @@ type recordingOutboxInserterSupport struct {
 	events []string
 }
 
-func (m *recordingOutboxInserterSupport) InsertTx(ctx context.Context, tx db.Tx, eventType string, payload any, idempotencyKey string) error {
+func (m *recordingOutboxInserterSupport) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
+	eventType := env.EventType
 	m.events = append(m.events, eventType)
 	return nil
 }
 
 type noopAdminAuditLogger struct{}
 
-func (noopAdminAuditLogger) LogSafe(ctx context.Context, actorID uuid.UUID, actionType, targetType string, targetID uuid.UUID, metadata map[string]interface{}) {
+func (noopAdminAuditLogger) Record(ctx context.Context, entry audit.Entry) error { return nil }
+
+func (noopAdminAuditLogger) RecordTx(ctx context.Context, tx db.Tx, entry audit.Entry) error {
+	return nil
 }
 
 // ---------------------------------------------------------------------------

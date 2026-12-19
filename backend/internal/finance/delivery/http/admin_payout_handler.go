@@ -51,7 +51,7 @@ type AdminPayoutHandler struct {
 	withdrawRepo       *withdrawrepo.WithdrawRepository
 	whitelistAuditRepo withdrawrepo.WhitelistAuditRepository // nil when not wired
 	db                 *db.DB
-	adminAuditLogger   audit.AdminAuditLogger
+	adminAuditLogger   audit.Port
 	log                *zap.Logger
 	// payoutApprover optionally implements the provider approval step (Iris).
 	// nil means provider approval is unavailable for the active gateway.
@@ -88,7 +88,7 @@ func (h *AdminPayoutHandler) SetSubmissionResolver(resolver SubmissionResolver) 
 func NewAdminPayoutHandler(
 	withdrawService *application.WithdrawService,
 	database *db.DB,
-	adminAuditLogger audit.AdminAuditLogger,
+	adminAuditLogger audit.Port,
 	log *zap.Logger,
 	whitelistAuditRepo withdrawrepo.WhitelistAuditRepository,
 ) *AdminPayoutHandler {
@@ -305,15 +305,15 @@ func (h *AdminPayoutHandler) ListWithdrawals(c *gin.Context) {
 	}
 
 	// Log admin action
-	h.adminAuditLogger.LogSafe(ctx, actorID,
-		"admin_withdrawals_listed", "withdrawal_list", uuid.Nil,
-		map[string]interface{}{
-			"page":      page,
-			"page_size": pageSize,
-			"total":     total,
-			"status":    status,
-		},
-	)
+	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(actorID, "admin_withdrawals_listed", "withdrawal_list", uuid.Nil, map[string]interface{}{
+		"page":      page,
+		"page_size": pageSize,
+		"total":     total,
+		"status":    status,
+	})); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return
+	}
 
 	response.SuccessWithMeta(c, gin.H{
 		"withdrawals": items,
@@ -351,13 +351,13 @@ func (h *AdminPayoutHandler) listStuckWithdrawals(c *gin.Context, actorID uuid.U
 		items[i] = h.withdrawalToDetail(w)
 	}
 
-	h.adminAuditLogger.LogSafe(reqCtx, actorID,
-		"admin_stuck_withdrawals_listed", "withdrawal_list", uuid.Nil,
-		map[string]interface{}{
-			"stuck_threshold_minutes": int(stuckThreshold.Minutes()),
-			"count":                   len(stuck),
-		},
-	)
+	if err := h.adminAuditLogger.Record(reqCtx, audit.AdminEntry(actorID, "admin_stuck_withdrawals_listed", "withdrawal_list", uuid.Nil, map[string]interface{}{
+		"stuck_threshold_minutes": int(stuckThreshold.Minutes()),
+		"count":                   len(stuck),
+	})); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return
+	}
 
 	response.Success(c, gin.H{
 		"withdrawals":             items,
@@ -409,14 +409,14 @@ func (h *AdminPayoutHandler) GetWithdrawalDetails(c *gin.Context) {
 	}
 
 	// Log admin action
-	h.adminAuditLogger.LogSafe(ctx, actorID,
-		"admin_withdrawal_viewed", "withdrawal", withdrawalID,
-		map[string]interface{}{
-			"status":    withdrawal.Status,
-			"amount":    withdrawal.Amount,
-			"seller_id": withdrawal.SellerID,
-		},
-	)
+	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(actorID, "admin_withdrawal_viewed", "withdrawal", withdrawalID, map[string]interface{}{
+		"status":    withdrawal.Status,
+		"amount":    withdrawal.Amount,
+		"seller_id": withdrawal.SellerID,
+	})); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return
+	}
 
 	detail := h.withdrawalToDetail(withdrawal)
 
@@ -499,16 +499,16 @@ func (h *AdminPayoutHandler) ApproveWithdrawal(c *gin.Context) {
 	}
 
 	// Log admin action (non-transactional; service logs atomically within tx)
-	h.adminAuditLogger.LogSafe(ctx, actorID,
-		"admin_withdrawal_approved", "withdrawal", withdrawalID,
-		map[string]interface{}{
-			"amount":        withdrawal.Amount,
-			"seller_id":     withdrawal.SellerID.String(),
-			"admin_notes":   req.Notes,
-			"status_before": statusBefore,
-			"status_after":  withdrawrepo.WithdrawalStatusProcessing,
-		},
-	)
+	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(actorID, "admin_withdrawal_approved", "withdrawal", withdrawalID, map[string]interface{}{
+		"amount":        withdrawal.Amount,
+		"seller_id":     withdrawal.SellerID.String(),
+		"admin_notes":   req.Notes,
+		"status_before": statusBefore,
+		"status_after":  withdrawrepo.WithdrawalStatusProcessing,
+	})); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return
+	}
 
 	response.Success(c, gin.H{
 		"message":       "Withdrawal approved and payout committed for manual execution",
@@ -610,16 +610,11 @@ func (h *AdminPayoutHandler) ApproveIrisPayout(c *gin.Context) {
 		if rows == 0 {
 			return nil
 		}
-		return h.adminAuditLogger.LogTx(ctx, tx, actorID,
-			audit.ActionWithdrawApproved,
-			audit.TargetTypeWithdrawal,
-			withdrawalID,
-			map[string]interface{}{
-				"provider":     "midtrans_iris",
-				"reference_no": w.GatewayReferenceNo,
-				"source":       "explicit_provider_approval",
-			},
-		)
+		return h.adminAuditLogger.RecordTx(ctx, tx, audit.AdminEntry(actorID, audit.ActionWithdrawApproved, audit.TargetTypeWithdrawal, withdrawalID, map[string]interface{}{
+			"provider":     "midtrans_iris",
+			"reference_no": w.GatewayReferenceNo,
+			"source":       "explicit_provider_approval",
+		}))
 	}); err != nil {
 		h.log.Error("Failed to persist Iris approval state", zap.Error(err))
 		response.InternalServerError(c, "Provider approved but local status update failed; verify the payout state")
@@ -717,15 +712,15 @@ func (h *AdminPayoutHandler) RecoverWithdrawal(c *gin.Context) {
 
 	// Non-transactional admin audit mirror (the authoritative audit record is
 	// written atomically inside RecoverWithdrawal).
-	h.adminAuditLogger.LogSafe(ctx, actorID,
-		"admin_withdrawal_recovered", "withdrawal", withdrawalID,
-		map[string]interface{}{
-			"action":        result.Action,
-			"from_status":   result.FromStatus,
-			"to_status":     result.ToStatus,
-			"ledger_posted": result.LedgerPosted,
-		},
-	)
+	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(actorID, "admin_withdrawal_recovered", "withdrawal", withdrawalID, map[string]interface{}{
+		"action":        result.Action,
+		"from_status":   result.FromStatus,
+		"to_status":     result.ToStatus,
+		"ledger_posted": result.LedgerPosted,
+	})); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return
+	}
 
 	response.Success(c, gin.H{
 		"message":       "Withdrawal recovery applied",
@@ -796,15 +791,15 @@ func (h *AdminPayoutHandler) resolveUncertainAtProvider(
 		return
 	}
 
-	h.adminAuditLogger.LogSafe(ctx, actorID,
-		"admin_withdrawal_provider_verified", "withdrawal", withdrawalID,
-		map[string]interface{}{
-			"reason":          reason,
-			"resolution":      result.Resolution,
-			"provider_status": result.ProviderStatus,
-			"local_status":    result.LocalStatus,
-		},
-	)
+	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(actorID, "admin_withdrawal_provider_verified", "withdrawal", withdrawalID, map[string]interface{}{
+		"reason":          reason,
+		"resolution":      result.Resolution,
+		"provider_status": result.ProviderStatus,
+		"local_status":    result.LocalStatus,
+	})); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return
+	}
 
 	if result.Resolution == worker.SubmissionResolutionUnknown {
 		response.Conflict(c, "Provider returned an unrecognized or empty status ("+result.ProviderStatus+"); no transition applied — manual review required")
@@ -889,16 +884,16 @@ func (h *AdminPayoutHandler) RejectWithdrawal(c *gin.Context) {
 	}
 
 	// Log admin action
-	h.adminAuditLogger.LogSafe(ctx, actorID,
-		"admin_withdrawal_rejected", "withdrawal", withdrawalID,
-		map[string]interface{}{
-			"amount":        withdrawal.Amount,
-			"seller_id":     withdrawal.SellerID.String(),
-			"reason":        req.Reason,
-			"status_before": statusBefore,
-			"status_after":  withdrawrepo.WithdrawalStatusFailed,
-		},
-	)
+	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(actorID, "admin_withdrawal_rejected", "withdrawal", withdrawalID, map[string]interface{}{
+		"amount":        withdrawal.Amount,
+		"seller_id":     withdrawal.SellerID.String(),
+		"reason":        req.Reason,
+		"status_before": statusBefore,
+		"status_after":  withdrawrepo.WithdrawalStatusFailed,
+	})); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return
+	}
 
 	response.Success(c, gin.H{
 		"message":       "Withdrawal rejected and funds returned to seller",
@@ -974,14 +969,14 @@ func (h *AdminPayoutHandler) MarkWithdrawalProcessed(c *gin.Context) {
 	}
 
 	// Log admin action
-	h.adminAuditLogger.LogSafe(ctx, actorID,
-		"admin_withdrawal_marked_processed", "withdrawal", withdrawalID,
-		map[string]interface{}{
-			"amount":            withdrawal.Amount,
-			"seller_id":         withdrawal.SellerID.String(),
-			"completion_method": "manual",
-		},
-	)
+	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(actorID, "admin_withdrawal_marked_processed", "withdrawal", withdrawalID, map[string]interface{}{
+		"amount":            withdrawal.Amount,
+		"seller_id":         withdrawal.SellerID.String(),
+		"completion_method": "manual",
+	})); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return
+	}
 
 	response.Success(c, gin.H{
 		"message":       "Withdrawal marked as processed (manually completed)",

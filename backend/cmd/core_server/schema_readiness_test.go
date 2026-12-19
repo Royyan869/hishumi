@@ -9,8 +9,9 @@ import (
 )
 
 // TestSchemaVersionSource_Evaluate pins the ONE schema-readiness rule shared by
-// the boot guard and /health/ready. The database may be at the chain head or
-// ahead of it, never behind; a missing ledger is never "current".
+// the boot guard and /health/ready. The applied ledger must match the canonical
+// migration chain exactly: behind is rejected, and higher/unknown/renamed
+// entries are rejected as schema_mismatch rather than treated as ready.
 func TestSchemaVersionSource_Evaluate(t *testing.T) {
 	source := loadSchemaVersionSource()
 	if source.err != nil {
@@ -18,17 +19,32 @@ func TestSchemaVersionSource_Evaluate(t *testing.T) {
 	}
 	ledgerMissing := errors.New(`relation "schema_migrations" does not exist`)
 
+	exact := appliedLedgerFromSource(source)
+	ahead := append(
+		append([]migration.AppliedMigration(nil), exact...),
+		migration.AppliedMigration{Version: source.head + 1, Name: "future_migration"},
+	)
+	behind := append([]migration.AppliedMigration(nil), exact[:len(exact)-1]...)
+	behindApplied := 0
+	if len(behind) > 0 {
+		behindApplied = behind[len(behind)-1].Version
+	}
+	renamed := append([]migration.AppliedMigration(nil), exact...)
+	renamed[len(renamed)-1].Name = "renamed_migration"
+
 	cases := []struct {
-		name       string
-		applied    int
-		ledgerErr  error
-		wantReady  bool
-		wantReason string
+		name        string
+		applied     []migration.AppliedMigration
+		ledgerErr   error
+		wantReady   bool
+		wantReason  string
+		wantApplied int
 	}{
-		{"at chain head", source.head, nil, true, schemaReasonCurrent},
-		{"ahead of chain head", source.head + 1, nil, true, schemaReasonCurrent},
-		{"behind chain head", source.head - 1, nil, false, schemaReasonBehind},
-		{"ledger missing", 0, ledgerMissing, false, schemaReasonLedgerUnavailable},
+		{"exact chain match", exact, nil, true, schemaReasonCurrent, source.head},
+		{"ahead of chain head", ahead, nil, false, schemaReasonMismatch, source.head + 1},
+		{"behind chain head", behind, nil, false, schemaReasonBehind, behindApplied},
+		{"renamed chain entry", renamed, nil, false, schemaReasonMismatch, source.head},
+		{"ledger missing", nil, ledgerMissing, false, schemaReasonLedgerUnavailable, 0},
 	}
 
 	for _, tc := range cases {
@@ -40,8 +56,8 @@ func TestSchemaVersionSource_Evaluate(t *testing.T) {
 			if got.Reason != tc.wantReason {
 				t.Errorf("Reason = %q, want %q", got.Reason, tc.wantReason)
 			}
-			if got.Applied != tc.applied {
-				t.Errorf("Applied = %d, want %d", got.Applied, tc.applied)
+			if got.Applied != tc.wantApplied {
+				t.Errorf("Applied = %d, want %d", got.Applied, tc.wantApplied)
 			}
 			if got.Head != source.head {
 				t.Errorf("Head = %d, want %d", got.Head, source.head)
@@ -74,7 +90,7 @@ func TestSchemaProbeFor_NilDatabaseFailsClosed(t *testing.T) {
 // fails closed instead of silently reporting current schema.
 func TestSchemaVersionSource_ChainUnavailable(t *testing.T) {
 	source := schemaVersionSource{err: errors.New("migration chain not found")}
-	got := source.evaluate(0, nil)
+	got := source.evaluate(nil, nil)
 
 	if got.Ready {
 		t.Fatalf("expected Ready=false when the chain is unavailable, got %+v", got)
@@ -108,5 +124,8 @@ func TestLoadSchemaVersionSource_UsesCanonicalChainHead(t *testing.T) {
 	want := migrations[len(migrations)-1].Version
 	if source.head != want {
 		t.Fatalf("head = %d, want %d (canonical chain head)", source.head, want)
+	}
+	if len(source.migrations) != len(migrations) {
+		t.Fatalf("source migrations = %d, want %d", len(source.migrations), len(migrations))
 	}
 }

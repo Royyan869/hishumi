@@ -73,7 +73,7 @@ go run ./cmd/migrate
 # Tracks applied versions in schema_migrations table
 ```
 
-Run this before starting `core_server`. The server does not auto-apply migrations, and it refuses to boot while the database is behind the chain head.
+Run this before starting `core_server`. The server does not auto-apply migrations, and it refuses to boot unless the applied migration ledger matches the canonical chain exactly.
 
 The command delegates to `pkg/migration`, the single migration executor: one package resolves, splits, loads, and applies the chain, so the CLI, the server's boot check, and the test bootstrap can never disagree about what the schema should be.
 
@@ -87,7 +87,7 @@ Railway's healthcheck runs during deployment, not as continuous monitoring. If
 the PostgreSQL volume is reset or recreated, the database is empty and a backend
 process that is already running does **not** re-run migrations. In that state
 `/health/ready` now returns **503** because the canonical migration ledger is
-missing or behind the chain head.
+missing or does not match the migration chain.
 
 Recovery is a normal backend **redeploy** (not a rollback/restore), but only if
 migrations are enabled at container start: `docker-entrypoint.sh` runs
@@ -97,7 +97,7 @@ verify the flag is active before recovery. Then verify:
 
 - deployment log: `schema version ... -> <chain_head>` and `schema_version_current`;
 - `GET /health/ready` returns 200 with `schema.ready=true` and
-  `schema.applied_version >= schema.chain_head`;
+  `schema.reason="current"` (the applied ledger matches `schema.chain_head`);
 - backend/PostgreSQL logs contain no `SQLSTATE 42P01` (e.g. `relation "users" does not exist`).
 
 Do not start a second migration executor or apply migrations from a request

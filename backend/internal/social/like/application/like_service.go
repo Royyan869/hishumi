@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"time"
 
 	"github.com/google/uuid"
@@ -31,7 +32,7 @@ type PostRepository interface {
 
 // OutboxInserter defines the interface for inserting outbox events.
 type OutboxInserter interface {
-	InsertTx(ctx context.Context, tx db.Tx, eventType string, payload any, idempotencyKey string) error
+	Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error
 }
 
 // LikeNotificationScrubber removes the post.liked notification a liker
@@ -157,7 +158,7 @@ func (s *Service) Like(ctx context.Context, postID, userID uuid.UUID) error {
 		}
 		// Idempotency key: post.liked.{postID}.{userID}.{likeCreatedAt}
 		idempotencyKey := likeLikedIdempotencyKey(postID, userID, createdAt)
-		if err := s.outboxRepo.InsertTx(ctx, tx, events.EventPostLiked, payload, idempotencyKey); err != nil {
+		if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey(events.EventPostLiked, uuid.Nil, payload, idempotencyKey)); err != nil {
 			return fmt.Errorf("insert outbox event failed: %w", err)
 		}
 
@@ -229,13 +230,7 @@ func (s *Service) emitPostUnlikedEvent(
 		"post_id":       postID,
 		"occurrence_at": createdAt.Format(time.RFC3339Nano),
 	}
-	if err := s.outboxRepo.InsertTx(
-		ctx,
-		tx,
-		events.EventPostUnliked,
-		payload,
-		postUnlikedIdempotencyKey(postID, userID, createdAt),
-	); err != nil {
+	if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey(events.EventPostUnliked, uuid.Nil, payload, postUnlikedIdempotencyKey(postID, userID, createdAt))); err != nil {
 		return fmt.Errorf("insert outbox event failed: %w", err)
 	}
 	return nil
@@ -339,7 +334,7 @@ func (s *Service) TogglePostLike(ctx context.Context, postID, userID uuid.UUID) 
 				"occurrence_at": createdAt.Format(time.RFC3339Nano),
 			}
 			idempotencyKey := likeLikedIdempotencyKey(postID, userID, createdAt)
-			if err := s.outboxRepo.InsertTx(ctx, tx, events.EventPostLiked, payload, idempotencyKey); err != nil {
+			if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey(events.EventPostLiked, uuid.Nil, payload, idempotencyKey)); err != nil {
 				return fmt.Errorf("insert outbox event failed: %w", err)
 			}
 

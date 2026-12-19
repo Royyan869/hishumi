@@ -59,10 +59,14 @@ func insertModerationInvariantUser(
 	}
 
 	repo := capabilityRepoImpl.NewCapabilityRepository(appDB)
-	for _, c := range capability.AllCapabilityStrings() {
-		require.NoError(t, repo.CreateGrant(ctx, capabilityEntity.NewCapabilityGrant(id, c, nil)),
-			"grant %s", c)
-	}
+	require.NoError(t, appDB.WithTx(ctx, func(tx db.Tx) error {
+		for _, c := range capability.AllCapabilityStrings() {
+			if err := repo.Create(ctx, tx, capabilityEntity.NewCapabilityGrant(id, c, nil)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
 	return id
 }
 

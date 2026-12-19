@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"strings"
 
 	"github.com/google/uuid"
@@ -165,7 +166,7 @@ func (s *ReportService) CreateReport(ctx context.Context, input CreateReportInpu
 			if err != nil {
 				return fmt.Errorf("build report submitted payload failed: %w", err)
 			}
-			if err := s.outboxRepo.InsertEvent(ctx, tx, EventReportSubmitted, report.ID, outPayload); err != nil {
+			if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope(EventReportSubmitted, report.ID, outPayload)); err != nil {
 				return fmt.Errorf("insert report submitted outbox event failed: %w", err)
 			}
 		}

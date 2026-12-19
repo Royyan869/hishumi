@@ -69,20 +69,14 @@ func (m *MockDB) WithTx(ctx context.Context, fn func(tx db.Tx) error) error {
 // MockAuditLogger is a mock for audit logging
 type MockAuditLogger struct{}
 
-func (m *MockAuditLogger) Log(ctx context.Context, actorID uuid.UUID, actionType string, targetType string, targetID uuid.UUID, metadata map[string]interface{}) error {
-	return nil
-}
+func (m *MockAuditLogger) Record(ctx context.Context, entry audit.Entry) error { return nil }
 
-func (m *MockAuditLogger) LogSafe(ctx context.Context, actorID uuid.UUID, actionType string, targetType string, targetID uuid.UUID, metadata map[string]interface{}) {
-	// No-op for tests
-}
-
-func (m *MockAuditLogger) LogTx(ctx context.Context, tx db.Tx, actorID uuid.UUID, actionType string, targetType string, targetID uuid.UUID, metadata map[string]interface{}) error {
+func (m *MockAuditLogger) RecordTx(ctx context.Context, tx db.Tx, entry audit.Entry) error {
 	return nil
 }
 
 // Compile-time assertion
-var _ audit.AdminAuditLogger = (*MockAuditLogger)(nil)
+var _ audit.Port = (*MockAuditLogger)(nil)
 
 // ============================================================================
 // TEST HELPERS

@@ -29,16 +29,11 @@ import (
 
 type auctionBidRuntimeAuditLogger struct{}
 
-var _ audit.AdminAuditLogger = auctionBidRuntimeAuditLogger{}
+var _ audit.Port = auctionBidRuntimeAuditLogger{}
 
-func (auctionBidRuntimeAuditLogger) Log(context.Context, uuid.UUID, string, string, uuid.UUID, map[string]interface{}) error {
-	return nil
-}
+func (auctionBidRuntimeAuditLogger) Record(ctx context.Context, entry audit.Entry) error { return nil }
 
-func (auctionBidRuntimeAuditLogger) LogSafe(context.Context, uuid.UUID, string, string, uuid.UUID, map[string]interface{}) {
-}
-
-func (auctionBidRuntimeAuditLogger) LogTx(context.Context, db.Tx, uuid.UUID, string, string, uuid.UUID, map[string]interface{}) error {
+func (auctionBidRuntimeAuditLogger) RecordTx(ctx context.Context, tx db.Tx, entry audit.Entry) error {
 	return nil
 }
 

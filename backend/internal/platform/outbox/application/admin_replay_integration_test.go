@@ -35,10 +35,10 @@ func insertReplayTestEvent(
 
 	_, err := tdb.Pool().Exec(ctx, `
 		INSERT INTO outbox (
-			id, aggregate_type, aggregate_id, event_type, payload,
+			id, aggregate_type, aggregate_id, event_type, event_version, producer, payload,
 			status, retry_count, next_attempt_at, idempotency_key,
 			last_error, dead_letter_at, created_at, updated_at
-		) VALUES ($1, 'test', $2, 'test.outbox.replay', $3, $4, $5, NULL, $6, $7, $8, NOW(), NOW())
+		) VALUES ($1, 'test', $2, 'test.outbox.replay', 1, 'test', $3, $4, $5, NULL, $6, $7, $8, NOW(), NOW())
 	`, id, id, payload, status, retryCount, idempotencyKey, "injected handler failure", deadLetterAt)
 	require.NoError(t, err)
 	return id, idempotencyKey, payload, &deadLetterAt
@@ -51,7 +51,7 @@ func newReplayHarness(t *testing.T) (*testdb.TestDB, *outboxApp.AdminReplayServi
 
 	appDB := db.NewFromPool(tdb.Pool())
 	repo := outboxRepo.NewOutboxRepository(appDB)
-	auditLogger := audit.NewAdminAuditLoggerDB(tdb.Pool())
+	auditLogger := audit.NewSQLPort(tdb.Pool())
 	return tdb, outboxApp.NewAdminReplayService(appDB, repo, auditLogger), repo
 }
 
@@ -101,8 +101,8 @@ func TestAdminReplay_ReplayPreservesIdentityAndWritesAudit(t *testing.T) {
 
 	var actionType, targetType, metadata string
 	require.NoError(t, tdb.Pool().QueryRow(ctx, `
-		SELECT action_type, target_type, metadata::text
-		FROM admin_audit_logs
+		SELECT action, target_type, metadata::text
+		FROM audit_records
 		WHERE actor_id = $1 AND target_id = $2
 	`, actorID, id).Scan(&actionType, &targetType, &metadata))
 	require.Equal(t, "admin_outbox_dead_letter_replayed", actionType)
@@ -135,7 +135,7 @@ func TestAdminReplay_NonDeadLetterAndMissingAreRejected(t *testing.T) {
 
 			var auditCount int
 			require.NoError(t, tdb.Pool().QueryRow(ctx, `
-				SELECT COUNT(*) FROM admin_audit_logs WHERE target_id = $1
+				SELECT COUNT(*) FROM audit_records WHERE target_id = $1
 			`, id).Scan(&auditCount))
 			require.Zero(t, auditCount, "rejected replay must not write an audit record")
 		})
@@ -188,8 +188,8 @@ func TestAdminReplay_ConcurrentRequestsClaimOnlyOnce(t *testing.T) {
 
 	var auditCount int
 	require.NoError(t, tdb.Pool().QueryRow(ctx, `
-		SELECT COUNT(*) FROM admin_audit_logs
-		WHERE target_id = $1 AND action_type = 'admin_outbox_dead_letter_replayed'
+		SELECT COUNT(*) FROM audit_records
+		WHERE target_id = $1 AND action = 'admin_outbox_dead_letter_replayed'
 	`, id).Scan(&auditCount))
 	require.Equal(t, 1, auditCount)
 }
@@ -217,12 +217,11 @@ func TestAdminReplay_ReplayAfterSuccessIsRejected(t *testing.T) {
 
 type failingAuditLogger struct{}
 
-func (failingAuditLogger) Log(context.Context, uuid.UUID, string, string, uuid.UUID, map[string]interface{}) error {
+func (failingAuditLogger) Record(ctx context.Context, entry audit.Entry) error {
 	return errors.New("audit unavailable")
 }
-func (failingAuditLogger) LogSafe(context.Context, uuid.UUID, string, string, uuid.UUID, map[string]interface{}) {
-}
-func (failingAuditLogger) LogTx(context.Context, db.Tx, uuid.UUID, string, string, uuid.UUID, map[string]interface{}) error {
+
+func (failingAuditLogger) RecordTx(ctx context.Context, tx db.Tx, entry audit.Entry) error {
 	return errors.New("audit unavailable")
 }
 

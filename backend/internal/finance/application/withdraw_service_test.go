@@ -68,16 +68,11 @@ func (m *mockAccountStatusChecker) GetStatus(ctx context.Context, userID uuid.UU
 
 type mockAdminAuditLogger struct{}
 
-var _ audit.AdminAuditLogger = (*mockAdminAuditLogger)(nil)
+var _ audit.Port = (*mockAdminAuditLogger)(nil)
 
-func (m *mockAdminAuditLogger) Log(ctx context.Context, actorID uuid.UUID, actionType string, targetType string, targetID uuid.UUID, metadata map[string]interface{}) error {
-	return nil
-}
+func (m *mockAdminAuditLogger) Record(ctx context.Context, entry audit.Entry) error { return nil }
 
-func (m *mockAdminAuditLogger) LogSafe(ctx context.Context, actorID uuid.UUID, actionType string, targetType string, targetID uuid.UUID, metadata map[string]interface{}) {
-}
-
-func (m *mockAdminAuditLogger) LogTx(ctx context.Context, tx db.Tx, actorID uuid.UUID, actionType string, targetType string, targetID uuid.UUID, metadata map[string]interface{}) error {
+func (m *mockAdminAuditLogger) RecordTx(ctx context.Context, tx db.Tx, entry audit.Entry) error {
 	return nil
 }
 

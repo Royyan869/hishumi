@@ -32,7 +32,7 @@ type PlatformConfigHandler struct {
 	configService    *platformconfigApp.ConfigService
 	db               *db.DB
 	log              *zap.Logger
-	adminAuditLogger audit.AdminAuditLogger
+	adminAuditLogger audit.Port
 }
 
 // financialConfigKeys require config.update.financial capability.
@@ -133,7 +133,7 @@ func NewPlatformConfigHandler(
 		configService:    configService,
 		db:               db,
 		log:              log,
-		adminAuditLogger: audit.NewAdminAuditLoggerDB(db.Pool()),
+		adminAuditLogger: audit.NewSQLPort(db.Pool()),
 	}
 }
 
@@ -408,15 +408,15 @@ func (h *PlatformConfigHandler) UpdateConfig(c *gin.Context) {
 	}
 
 	// MANAGEMENT PRE-FIX M1: Audit logging for config mutation
-	h.adminAuditLogger.LogSafe(ctx, actor.ID,
-		"config_updated", "platform_config", uuid.Nil,
-		map[string]interface{}{
-			"key":            key,
-			"previous_value": previousValue,
-			"new_value":      req.Value,
-			"value_type":     valueType,
-		},
-	)
+	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(actor.ID, "config_updated", "platform_config", uuid.Nil, map[string]interface{}{
+		"key":            key,
+		"previous_value": previousValue,
+		"new_value":      req.Value,
+		"value_type":     valueType,
+	})); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return
+	}
 
 	// Get updated config for response
 	var config *platformconfigEntity.Config

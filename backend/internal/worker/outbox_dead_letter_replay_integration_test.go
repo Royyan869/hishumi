@@ -46,7 +46,7 @@ func TestOutboxReplay_ReturnsEventToExistingWorker(t *testing.T) {
 	appDB := db.NewFromPool(tdb.Pool())
 	repo := outboxRepo.NewOutboxRepository(appDB)
 	svc := outboxApp.NewAdminReplayService(
-		appDB, repo, audit.NewAdminAuditLoggerDB(tdb.Pool()),
+		appDB, repo, audit.NewSQLPort(tdb.Pool()),
 	)
 
 	eventID := uuid.New()
@@ -54,10 +54,10 @@ func TestOutboxReplay_ReturnsEventToExistingWorker(t *testing.T) {
 	idempotencyKey := "test.outbox.replay." + eventID.String()
 	_, err := tdb.Pool().Exec(ctx, `
 		INSERT INTO outbox (
-			id, aggregate_type, aggregate_id, event_type, payload,
+			id, aggregate_type, aggregate_id, event_type, event_version, producer, payload,
 			status, retry_count, next_attempt_at, idempotency_key,
 			last_error, dead_letter_at, created_at, updated_at
-		) VALUES ($1, 'test', $1, 'test.outbox.replay', $2, 'dead_letter', 5, NULL, $3,
+		) VALUES ($1, 'test', $1, 'test.outbox.replay', 1, 'test', $2, 'dead_letter', 5, NULL, $3,
 		          'injected handler failure', NOW() - INTERVAL '1 hour', NOW(), NOW())
 	`, eventID, payload, idempotencyKey)
 	require.NoError(t, err)
@@ -95,10 +95,10 @@ func TestOutboxDeadLetter_PersistsLastErrorAndTimestamp(t *testing.T) {
 	eventID := uuid.New()
 	_, err := tdb.Pool().Exec(ctx, `
 		INSERT INTO outbox (
-			id, aggregate_type, aggregate_id, event_type, payload,
+			id, aggregate_type, aggregate_id, event_type, event_version, producer, payload,
 			status, retry_count, next_attempt_at, idempotency_key,
 			created_at, updated_at
-		) VALUES ($1, 'test', $1, 'test.outbox.dead-letter', '{"proof":true}',
+		) VALUES ($1, 'test', $1, 'test.outbox.dead-letter', 1, 'test', '{"proof":true}',
 		          'pending', 0, NOW(), $2, NOW(), NOW())
 	`, eventID, "test.outbox.dead-letter."+eventID.String())
 	require.NoError(t, err)

@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"strings"
 	"time"
 
@@ -276,12 +277,7 @@ func (s *OrderCompletionService) MarkPaid(
 	}
 
 	// Step 5: Emit outbox event
-	if err := s.outboxRepo.InsertEvent(
-		ctx, tx,
-		events.EventOrderPaid,
-		order.ID,
-		buildOrderPayload(order),
-	); err != nil {
+	if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope(events.EventOrderPaid, order.ID, buildOrderPayload(order))); err != nil {
 		return err
 	}
 
@@ -390,12 +386,7 @@ func (s *OrderCompletionService) MarkShipped(
 	}
 
 	// Emit outbox event for order.shipped
-	if err := s.outboxRepo.InsertEvent(
-		ctx, tx,
-		"order.shipped",
-		order.ID,
-		buildOrderPayload(order),
-	); err != nil {
+	if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope("order.shipped", order.ID, buildOrderPayload(order))); err != nil {
 		return err
 	}
 
@@ -662,12 +653,7 @@ func (s *OrderCompletionService) complete(
 	}
 
 	// Emit outbox event for order.completed
-	if err := s.outboxRepo.InsertEvent(
-		ctx, tx,
-		events.EventOrderCompleted,
-		order.ID,
-		buildOrderPayload(order),
-	); err != nil {
+	if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope(events.EventOrderCompleted, order.ID, buildOrderPayload(order))); err != nil {
 		return err
 	}
 
@@ -687,12 +673,7 @@ func (s *OrderCompletionService) complete(
 	if mrErr != nil {
 		return fmt.Errorf("marshal money.released payload: %w", mrErr)
 	}
-	if err := s.outboxRepo.InsertEvent(
-		ctx, tx,
-		events.EventMoneyReleased,
-		order.ID,
-		moneyReleasedPayload,
-	); err != nil {
+	if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope(events.EventMoneyReleased, order.ID, moneyReleasedPayload)); err != nil {
 		return err
 	}
 
@@ -802,12 +783,7 @@ func (s *OrderCompletionService) ExtendConfirmation(
 	// ============================================================
 	// STEP 6: EMIT OUTBOX EVENT
 	// ============================================================
-	if err := s.outboxRepo.InsertEvent(
-		ctx, tx,
-		events.EventOrderConfirmationExtended,
-		order.ID,
-		buildOrderPayload(order),
-	); err != nil {
+	if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope(events.EventOrderConfirmationExtended, order.ID, buildOrderPayload(order))); err != nil {
 		return err
 	}
 
@@ -944,12 +920,7 @@ func (s *OrderCompletionService) Cancel(
 	// ============================================================
 	// STEP 7: EMIT OUTBOX EVENT FOR ORDER.CANCELLED
 	// ============================================================
-	if err := s.outboxRepo.InsertEvent(
-		ctx, tx,
-		events.EventOrderCancelled,
-		order.ID,
-		buildOrderPayload(order),
-	); err != nil {
+	if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope(events.EventOrderCancelled, order.ID, buildOrderPayload(order))); err != nil {
 		return err
 	}
 
@@ -1117,12 +1088,7 @@ func (s *OrderCompletionService) CancelOverdue(
 	// ============================================================
 	// STEP 11: EMIT OUTBOX EVENT FOR ORDER.CANCELLED_TIMEOUT
 	// ============================================================
-	if err := s.outboxRepo.InsertEvent(
-		ctx, tx,
-		events.EventOrderCancelledTimeout,
-		order.ID,
-		buildOrderPayload(order),
-	); err != nil {
+	if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope(events.EventOrderCancelledTimeout, order.ID, buildOrderPayload(order))); err != nil {
 		return err
 	}
 
@@ -1252,12 +1218,7 @@ func (s *OrderCompletionService) Expire(
 	// ============================================================
 	// STEP 6: EMIT OUTBOX EVENT FOR ORDER.EXPIRED
 	// ============================================================
-	if err := s.outboxRepo.InsertEvent(
-		ctx, tx,
-		events.EventOrderExpired,
-		order.ID,
-		buildOrderPayload(order),
-	); err != nil {
+	if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope(events.EventOrderExpired, order.ID, buildOrderPayload(order))); err != nil {
 		return err
 	}
 

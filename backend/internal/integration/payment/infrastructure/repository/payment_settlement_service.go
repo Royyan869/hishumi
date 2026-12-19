@@ -23,8 +23,8 @@ type PaymentSettlementService struct {
 	paymentRepo  *PaymentRepository
 	orderRepo    *orderRepo.OrderRepository // PHASE 5: For order expiry validation
 	auditService interface {                // Minimal interface to avoid circular import
-		PaymentSettled(ctx context.Context, tx db.Tx, paymentID uuid.UUID, amount int64)
-		PaymentFailed(ctx context.Context, tx db.Tx, paymentID uuid.UUID, reason string)
+		PaymentSettled(ctx context.Context, tx db.Tx, paymentID uuid.UUID, amount int64) error
+		PaymentFailed(ctx context.Context, tx db.Tx, paymentID uuid.UUID, reason string) error
 	}
 }
 
@@ -39,8 +39,8 @@ func NewPaymentSettlementService() *PaymentSettlementService {
 // SetAuditService sets the audit service for audit logging.
 // This is called during dependency injection to enable audit events.
 func (s *PaymentSettlementService) SetAuditService(auditService interface { // Minimal interface to avoid circular import
-	PaymentSettled(ctx context.Context, tx db.Tx, paymentID uuid.UUID, amount int64)
-	PaymentFailed(ctx context.Context, tx db.Tx, paymentID uuid.UUID, reason string)
+	PaymentSettled(ctx context.Context, tx db.Tx, paymentID uuid.UUID, amount int64) error
+	PaymentFailed(ctx context.Context, tx db.Tx, paymentID uuid.UUID, reason string) error
 }) {
 	s.auditService = auditService
 }
@@ -144,7 +144,9 @@ func (s *PaymentSettlementService) SettlePayment(
 
 	// AUDIT: Emit payment.settled event AFTER successful settlement
 	if s.auditService != nil {
-		s.auditService.PaymentSettled(ctx, tx, payment.ID, payment.GrossAmount.Int64())
+		if err := s.auditService.PaymentSettled(ctx, tx, payment.ID, payment.GrossAmount.Int64()); err != nil {
+			return fmt.Errorf("audit payment settled: %w", err)
+		}
 	}
 
 	return nil
@@ -241,7 +243,9 @@ func (s *PaymentSettlementService) SettlePaymentByID(
 
 	// AUDIT: Emit payment.settled event AFTER successful settlement
 	if s.auditService != nil {
-		s.auditService.PaymentSettled(ctx, tx, payment.ID, payment.GrossAmount.Int64())
+		if err := s.auditService.PaymentSettled(ctx, tx, payment.ID, payment.GrossAmount.Int64()); err != nil {
+			return fmt.Errorf("audit payment settled: %w", err)
+		}
 	}
 
 	return nil
@@ -328,7 +332,9 @@ func (s *PaymentSettlementService) FailPayment(
 
 	// AUDIT: Emit payment.failed event AFTER failure handling
 	if s.auditService != nil {
-		s.auditService.PaymentFailed(ctx, tx, payment.ID, failedStatus)
+		if err := s.auditService.PaymentFailed(ctx, tx, payment.ID, failedStatus); err != nil {
+			return fmt.Errorf("audit payment failed: %w", err)
+		}
 	}
 
 	return nil

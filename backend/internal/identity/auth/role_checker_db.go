@@ -17,12 +17,12 @@ import (
 // This allows immediate role revocation without waiting for Firebase token refresh.
 type RoleCheckerDB struct {
 	db                   *db.DB
-	adminAuditLogger     audit.AdminAuditLogger
+	adminAuditLogger     audit.Port
 	accountStatusChecker *AccountStatusCheckerDB
 }
 
 // NewRoleCheckerDB creates a new database-backed role checker.
-func NewRoleCheckerDB(database *db.DB, adminAuditLogger audit.AdminAuditLogger) *RoleCheckerDB {
+func NewRoleCheckerDB(database *db.DB, adminAuditLogger audit.Port) *RoleCheckerDB {
 	return &RoleCheckerDB{
 		db:                   database,
 		adminAuditLogger:     adminAuditLogger,
@@ -261,15 +261,10 @@ func (rc *RoleCheckerDB) SetRole(ctx context.Context, callerID uuid.UUID, userID
 
 		// Log admin action (ATOMIC - within transaction)
 		// If audit logging fails, the entire transaction rolls back
-		if err := rc.adminAuditLogger.LogTx(ctx, tx, callerID,
-			audit.ActionRoleChanged,
-			audit.TargetTypeUser,
-			userID,
-			map[string]interface{}{
-				"old_role": oldRole,
-				"new_role": role,
-			},
-		); err != nil {
+		if err := rc.adminAuditLogger.RecordTx(ctx, tx, audit.AdminEntry(callerID, audit.ActionRoleChanged, audit.TargetTypeUser, userID, map[string]interface{}{
+			"old_role": oldRole,
+			"new_role": role,
+		})); err != nil {
 			return fmt.Errorf("audit log failed: %w", err)
 		}
 

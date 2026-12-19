@@ -15,9 +15,8 @@ package http
 //	  → RequireAdminMiddleware (real RoleCheckerDB.IsAdmin)
 //	  → RequireCapability("governance.capability.assign")
 //	  → CapabilityHandler.AssignCapability / RevokeCapability
-//	    → CapabilityService
-//	      → CapabilityRepository.CreateGrant / RevokeGuarded (own transaction)
-//	        → user_capabilities (real PostgreSQL)
+//	    → CapabilityService (one DB transaction: grant/revoke + AuditPort.RecordTx)
+//	      → CapabilityRepository.Create / Revoke + audit_records (real PostgreSQL)
 //
 // Authentication itself (HiShumiAuthMiddleware JWT validation) is stubbed by
 // setting the user_id that UserLookupMiddleware would set — the same technique
@@ -60,7 +59,8 @@ import (
 )
 
 // insertAuthorityUser inserts one active user with the given role and active
-// capability grants. Grants go through the canonical write path (CreateGrant).
+// capability grants. Grants are seeded through the repository inside a real
+// transaction; assignment through the service is proven separately below.
 func insertAuthorityUser(
 	t *testing.T,
 	ctx context.Context,
@@ -80,10 +80,14 @@ func insertAuthorityUser(
 
 	if len(caps) > 0 {
 		repo := capabilityRepoImpl.NewCapabilityRepository(appDB)
-		for _, c := range caps {
-			require.NoError(t, repo.CreateGrant(ctx, capabilityEntity.NewCapabilityGrant(id, c, nil)),
-				"grant %s", c)
-		}
+		require.NoError(t, appDB.WithTx(ctx, func(tx db.Tx) error {
+			for _, c := range caps {
+				if err := repo.Create(ctx, tx, capabilityEntity.NewCapabilityGrant(id, c, nil)); err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
 	}
 	return id
 }
@@ -116,9 +120,9 @@ func buildCapabilityAdminRouter(t *testing.T, tdb *testdb.TestDB, appDB *db.DB, 
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
-	auditLogger := audit.NewAdminAuditLoggerDB(tdb.Pool())
+	auditLogger := audit.NewSQLPort(tdb.Pool())
 	capRepo := capabilityRepoImpl.NewCapabilityRepository(appDB)
-	svc := capabilityApp.NewCapabilityService(capRepo, auditLogger)
+	svc := capabilityApp.NewCapabilityService(appDB, capRepo, auditLogger)
 	h := NewCapabilityHandler(svc)
 
 	roleChecker := auth.NewRoleCheckerDB(appDB, auditLogger)

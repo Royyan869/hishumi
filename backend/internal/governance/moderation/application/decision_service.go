@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 
 	"github.com/google/uuid"
 	"github.com/hishumi/backend/internal/governance/moderation/entity"
@@ -14,13 +15,7 @@ import (
 // OutboxInserter is the minimal interface for emitting outbox events.
 // Satisfied by *outboxRepo.OutboxRepository.
 type OutboxInserter interface {
-	InsertEvent(
-		ctx context.Context,
-		tx db.Tx,
-		eventType string,
-		aggregateID uuid.UUID,
-		payload []byte,
-	) error
+	Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error
 }
 
 // GovernanceAuditEmitter is the minimal interface for emitting governance audit events.
@@ -191,7 +186,7 @@ func (s *DecisionService) CreateDecision(ctx context.Context, input CreateDecisi
 				if err != nil {
 					return fmt.Errorf("build moderation event type failed: %w", err)
 				}
-				if err := s.outboxRepo.InsertEvent(ctx, tx, eventType, input.TargetID, payload); err != nil {
+				if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope(eventType, input.TargetID, payload)); err != nil {
 					return fmt.Errorf("insert outbox event failed: %w", err)
 				}
 			}
@@ -423,7 +418,7 @@ func (s *DecisionService) CreateAppealDecision(ctx context.Context, tx db.Tx, in
 			}
 
 			eventType := buildRestorationEventType(input.TargetType)
-			if err := s.outboxRepo.InsertEvent(ctx, tx, eventType, input.TargetID, payload); err != nil {
+			if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope(eventType, input.TargetID, payload)); err != nil {
 				return nil, fmt.Errorf("insert appeal outbox event failed: %w", err)
 			}
 		}

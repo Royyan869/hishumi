@@ -1,7 +1,7 @@
 // Tests for the admin emergency auction cancel/override handler (PASS_5B).
 //
 // These use fakes for gatewayRefundInitiator-style dependencies
-// (adminAuctionCanceller, db.Transactor, audit.AdminAuditLogger) so no real
+// (adminAuctionCanceller, db.Transactor, audit.Port) so no real
 // database or gateway is touched — mirroring the P5-01 admin refund handler
 // test pattern.
 package http
@@ -63,16 +63,28 @@ type fakeAuctionAuditLogger struct {
 	calls []auctionAuditCall
 }
 
-func (f *fakeAuctionAuditLogger) Log(_ context.Context, actorID uuid.UUID, actionType, targetType string, targetID uuid.UUID, metadata map[string]interface{}) error {
+func (f *fakeAuctionAuditLogger) Record(ctx context.Context, entry audit.Entry) error {
+	actorID := uuid.Nil
+	if entry.ActorID != nil {
+		actorID = *entry.ActorID
+	}
+	actionType := entry.Action
+	targetType := entry.TargetType
+	targetID := entry.TargetID
+	metadata := entry.Metadata
 	f.calls = append(f.calls, auctionAuditCall{actorID, actionType, targetType, targetID, metadata})
 	return nil
 }
 
-func (f *fakeAuctionAuditLogger) LogSafe(_ context.Context, actorID uuid.UUID, actionType, targetType string, targetID uuid.UUID, metadata map[string]interface{}) {
-	f.calls = append(f.calls, auctionAuditCall{actorID, actionType, targetType, targetID, metadata})
-}
-
-func (f *fakeAuctionAuditLogger) LogTx(_ context.Context, _ db.Tx, actorID uuid.UUID, actionType, targetType string, targetID uuid.UUID, metadata map[string]interface{}) error {
+func (f *fakeAuctionAuditLogger) RecordTx(ctx context.Context, tx db.Tx, entry audit.Entry) error {
+	actorID := uuid.Nil
+	if entry.ActorID != nil {
+		actorID = *entry.ActorID
+	}
+	actionType := entry.Action
+	targetType := entry.TargetType
+	targetID := entry.TargetID
+	metadata := entry.Metadata
 	f.calls = append(f.calls, auctionAuditCall{actorID, actionType, targetType, targetID, metadata})
 	return nil
 }

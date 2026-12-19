@@ -5,6 +5,7 @@ package http
 import (
 	"context"
 	"errors"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"testing"
 	"time"
 
@@ -51,7 +52,7 @@ type notifSyncFixture struct {
 
 type notifSyncRecordingOutbox struct{}
 
-func (notifSyncRecordingOutbox) InsertTx(context.Context, db.Tx, string, any, string) error {
+func (notifSyncRecordingOutbox) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
 	return nil
 }
 

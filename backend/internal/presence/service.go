@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"sort"
 	"strings"
 	"time"
@@ -99,7 +100,7 @@ func (s *Service) EnqueueLastSeen(ctx context.Context, userID uuid.UUID, occurre
 	}
 	idempotencyKey := fmt.Sprintf("%s.%d", userID.String(), version)
 	err := s.db.WithTx(ctx, func(tx db.Tx) error {
-		return s.outbox.InsertTx(ctx, tx, events.EventUserPresenceLastSeenRecord, payload, idempotencyKey)
+		return s.outbox.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey(events.EventUserPresenceLastSeenRecord, uuid.Nil, payload, idempotencyKey))
 	})
 	if err != nil {
 		s.log.Warn("presence last_seen enqueue failed",

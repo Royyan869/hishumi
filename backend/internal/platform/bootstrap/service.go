@@ -18,17 +18,22 @@ import (
 type Service struct {
 	db             *db.DB
 	capabilityRepo capabilityRepo.CapabilityRepository
-	auditLogger    audit.AdminAuditLogger
+	auditLogger    audit.Port
 	bootstrapSvc   *capability.BootstrapService
 }
 
 // NewService creates a bootstrap service.
-func NewService(database *db.DB, capRepo capabilityRepo.CapabilityRepository, auditLogger audit.AdminAuditLogger) *Service {
+func NewService(
+	database *db.DB,
+	capRepo capabilityRepo.CapabilityRepository,
+	auditLogger audit.Port,
+	processRef string,
+) *Service {
 	return &Service{
 		db:             database,
 		capabilityRepo: capRepo,
 		auditLogger:    auditLogger,
-		bootstrapSvc:   capability.NewBootstrapService(capRepo),
+		bootstrapSvc:   capability.NewBootstrapService(capRepo, auditLogger, processRef),
 	}
 }
 
@@ -208,11 +213,11 @@ func (s *Service) bootstrapInTx(ctx context.Context, resolve func(db.Tx) (uuid.U
 			if s.auditLogger != nil {
 				// LogTx expects actorID; we use targetID with bootstrap metadata. This is traceable but not impersonating system.
 				// If audit logger is nil (tests), skip.
-				if err := s.auditLogger.LogTx(ctx, tx, targetID, audit.ActionRoleChanged, audit.TargetTypeUser, targetID, map[string]interface{}{
+				if err := s.auditLogger.RecordTx(ctx, tx, audit.AdminEntry(targetID, audit.ActionRoleChanged, audit.TargetTypeUser, targetID, map[string]interface{}{
 					"old_role": prevRole,
 					"new_role": capabilityEntity.AdminRole,
 					"source":   "bootstrap-admin",
-				}); err != nil {
+				})); err != nil {
 					return fmt.Errorf("audit log failed: %w", err)
 				}
 			}

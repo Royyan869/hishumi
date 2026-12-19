@@ -27,7 +27,7 @@ type AdminSubscriptionConfigHandler struct {
 	repo             subscriptionRepo.SellerSubscriptionRepository
 	db               *db.DB
 	log              *zap.Logger
-	adminAuditLogger audit.AdminAuditLogger
+	adminAuditLogger audit.Port
 }
 
 // NewAdminSubscriptionConfigHandler constructs the handler.
@@ -43,7 +43,7 @@ func NewAdminSubscriptionConfigHandler(
 		repo:             repo,
 		db:               db,
 		log:              log,
-		adminAuditLogger: audit.NewAdminAuditLoggerDB(db.Pool()),
+		adminAuditLogger: audit.NewSQLPort(db.Pool()),
 	}
 }
 
@@ -209,15 +209,15 @@ func (h *AdminSubscriptionConfigHandler) UpdateConfig(c *gin.Context) {
 		return
 	}
 
-	h.adminAuditLogger.LogSafe(ctx, actor.ID,
-		"subscription_config_updated", "subscription_config", actor.ID,
-		map[string]interface{}{
-			"yearly_fee_rupiah":     req.YearlyFeeRupiah,
-			"duration_days":         req.DurationDays,
-			"renewal_reminder_days": req.RenewalReminderDays,
-			"enabled":               req.Enabled,
-		},
-	)
+	if err := h.adminAuditLogger.Record(ctx, audit.AdminEntry(actor.ID, "subscription_config_updated", "subscription_config", actor.ID, map[string]interface{}{
+		"yearly_fee_rupiah":     req.YearlyFeeRupiah,
+		"duration_days":         req.DurationDays,
+		"renewal_reminder_days": req.RenewalReminderDays,
+		"enabled":               req.Enabled,
+	})); err != nil {
+		response.InternalServerError(c, "Failed to record audit")
+		return
+	}
 
 	if updated != nil {
 		response.Success(c, gin.H{"config": updated, "message": "Subscription config updated"})

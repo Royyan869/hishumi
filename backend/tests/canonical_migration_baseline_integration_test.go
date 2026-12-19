@@ -19,7 +19,7 @@ func TestCanonicalMigrationBaseline_SchemaFromZero(t *testing.T) {
 	ctx := context.Background()
 	pool := tdb.Pool()
 
-	// Applied ledger: baseline + terms acceptance, with retired version 2 absent.
+	// Applied ledger: the single clean canonical baseline.
 	rows, err := pool.Query(ctx, `SELECT version, name FROM public.schema_migrations ORDER BY version`)
 	require.NoError(t, err)
 	defer rows.Close()
@@ -33,8 +33,8 @@ func TestCanonicalMigrationBaseline_SchemaFromZero(t *testing.T) {
 		names = append(names, name)
 	}
 	require.NoError(t, rows.Err())
-	require.Equal(t, []int{1, 3}, versions)
-	require.Equal(t, []string{"canonical_schema", "terms_acceptance"}, names)
+	require.Equal(t, []int{1}, versions)
+	require.Equal(t, []string{"canonical_schema"}, names)
 
 	// Legacy KYC authority columns must never have been created in their final
 	// users table (the retired 000002 drop migration is not in the chain).
@@ -156,7 +156,7 @@ func TestCanonicalMigrationBaseline_SchemaFromZero(t *testing.T) {
 	`).Scan(&withdrawalIndexExists))
 	require.True(t, withdrawalIndexExists)
 
-	// Terms acceptance migration applies after the baseline.
+	// Terms acceptance schema is part of the clean baseline.
 	var termsTableExists bool
 	require.NoError(t, pool.QueryRow(ctx, `
 		SELECT EXISTS (

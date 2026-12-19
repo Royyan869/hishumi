@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"testing"
 
 	"github.com/google/uuid"
@@ -50,7 +51,9 @@ type outboxSpyEvent struct {
 	IdempotencyKey string
 }
 
-func (m *outboxSpy) InsertTx(ctx context.Context, tx db.Tx, eventType string, payload any, idempotencyKey string) error {
+func (m *outboxSpy) Append(ctx context.Context, tx db.Tx, env outboxpkg.Envelope) error {
+	eventType := env.EventType
+	idempotencyKey := env.IdempotencyKey
 	m.events = append(m.events, outboxSpyEvent{EventType: eventType, IdempotencyKey: idempotencyKey})
 	return nil
 }

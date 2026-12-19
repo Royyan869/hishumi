@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 	"strings"
 	"time"
 
@@ -530,12 +531,7 @@ func (s *OrderCreationService) emitChatLinkRequestedEvent(
 		return fmt.Errorf("marshal chat-link payload: %w", err)
 	}
 
-	return s.outboxRepo.InsertEvent(
-		ctx, tx,
-		events.EventOrderChatLinkRequested,
-		order.ID,
-		payload,
-	)
+	return s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope(events.EventOrderChatLinkRequested, order.ID, payload))
 }
 
 // ============================================================================
@@ -779,13 +775,17 @@ func (s *OrderCreationService) consumeShippingQuoteForOrder(
 	if err != nil {
 		var rejection *shippingquoteEntity.CheckoutRejectionError
 		if errors.As(err, &rejection) && s.auditService != nil {
-			s.auditService.ShippingQuoteRejected(ctx, tx, in.QuoteID, in.BuyerID, rejection.Field, rejection.Reason)
+			if auditErr := s.auditService.ShippingQuoteRejected(ctx, tx, in.QuoteID, in.BuyerID, rejection.Field, rejection.Reason); auditErr != nil {
+				return fmt.Errorf("audit shipping quote rejection: %w", auditErr)
+			}
 		}
 		return err
 	}
 
 	if s.auditService != nil {
-		s.auditService.ShippingQuoteUsed(ctx, tx, in.QuoteID, in.BuyerID, quote.SellerID, quote.Cost.Int64())
+		if err := s.auditService.ShippingQuoteUsed(ctx, tx, in.QuoteID, in.BuyerID, quote.SellerID, quote.Cost.Int64()); err != nil {
+			return fmt.Errorf("audit shipping quote use: %w", err)
+		}
 	}
 	return nil
 }
@@ -1084,7 +1084,7 @@ func (s *OrderCreationService) requireAuctionWinningBidProof(
 //   - Settlement is derived from Auction state, never from a caller enum;
 //   - Bid-win requires ended/waiting_settlement + SettlementMethodBidWin +
 //     buyer is the winner + current winning bid has a matching auction_bids row
-//     + settlement deadline has not passed;
+//   - settlement deadline has not passed;
 //   - Pricing token is locked and authoritative: same buyer/product/auction/
 //     address/shipping, unit price equals the Auction price, caller snapshot matches;
 //   - The order is created with the authoritative snapshot and the Auction is
@@ -1498,12 +1498,7 @@ func (s *OrderCreationService) CreateFromAuction(
 	}
 	p, _ := json.Marshal(payload)
 
-	if err := s.outboxRepo.InsertEvent(
-		ctx, tx,
-		"auction.order.created",
-		finalized.ID,
-		p,
-	); err != nil {
+	if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope("auction.order.created", finalized.ID, p)); err != nil {
 		return nil, fmt.Errorf("failed to insert outbox event: %w", err)
 	}
 
@@ -1843,12 +1838,7 @@ func (s *OrderCreationService) finalizeOrderCreationTx(
 	// ============================================================
 	// EMIT OUTBOX EVENTS
 	// ============================================================
-	if err := s.outboxRepo.InsertEvent(
-		ctx, tx,
-		events.EventOrderCreated,
-		order.ID,
-		buildOrderPayload(order),
-	); err != nil {
+	if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelope(events.EventOrderCreated, order.ID, buildOrderPayload(order))); err != nil {
 		return nil, fmt.Errorf("failed to insert order.created event: %w", err)
 	}
 
@@ -1863,9 +1853,11 @@ func (s *OrderCreationService) finalizeOrderCreationTx(
 	// OBSERVABILITY: AUDIT EVENT LOGGING
 	// ============================================================
 	// Emit audit event AFTER all operations succeed.
-	// SAFETY: Audit failure is logged but does NOT break the flow.
+	// Mandatory audit: failure rolls back the order transaction.
 	if s.auditService != nil {
-		s.auditService.OrderCreated(ctx, tx, order.ID, order.BuyerID, order.SellerID, order.Subtotal.Int64())
+		if err := s.auditService.OrderCreated(ctx, tx, order.ID, order.BuyerID, order.SellerID, order.Subtotal.Int64()); err != nil {
+			return nil, fmt.Errorf("audit order creation: %w", err)
+		}
 	}
 
 	return order, nil
@@ -2265,8 +2257,7 @@ func (s *OrderCreationService) CreateFromSaleSurface(
 			Status:       string(forSale.Status),
 			LifecycleSeq: forSale.LifecycleSequence,
 		})
-		if err := s.outboxRepo.InsertEventWithSuffix(
-			ctx, tx,
+		if err := s.outboxRepo.Append(ctx, tx, outboxpkg.NewEnvelopeWithSuffix(
 			events.EventForSaleSold,
 			forSale.ID,
 			payload,
@@ -2274,7 +2265,7 @@ func (s *OrderCreationService) CreateFromSaleSurface(
 			// after stock is restored, which made the outbox dedupe swallow
 			// the next sold event and leave new negotiation sessions open.
 			fmt.Sprintf("%d", forSale.LifecycleSequence),
-		); err != nil {
+		)); err != nil {
 			return nil, fmt.Errorf("failed to insert for_sale.sold event: %w", err)
 		}
 	}

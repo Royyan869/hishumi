@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"fmt"
+	outboxpkg "github.com/hishumi/backend/internal/platform/outbox"
 
 	"github.com/google/uuid"
 	notificationentity "github.com/hishumi/backend/internal/interaction/notification/entity"
@@ -634,7 +635,7 @@ func (h *NotificationEventHandler) insertNotificationWithAudience(
 			// dedups never reaches this branch, and the outbox unique
 			// (idempotency_key) makes the emit itself idempotent.
 			idempotencyKey := "notification.created." + insertedID.String()
-			if outboxErr := h.realtimeOutbox.InsertTx(ctx, tx, realtime.EventTypeNotificationCreated, payload, idempotencyKey); outboxErr != nil {
+			if outboxErr := h.realtimeOutbox.Append(ctx, tx, outboxpkg.NewEnvelopeWithKey(realtime.EventTypeNotificationCreated, uuid.Nil, payload, idempotencyKey)); outboxErr != nil {
 				return fmt.Errorf("insert notification.created outbox event failed: %w", outboxErr)
 			}
 		}
